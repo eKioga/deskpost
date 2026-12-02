@@ -24,7 +24,7 @@ import type { PsJsonValue } from './psjson.ts';
 import { writeAtomicText } from './fsx.ts';
 import { readRegistry } from './workspace.ts';
 import { readSeatRegistry } from './desk.ts';
-import { getSeatClaimState, openShareNothing, readSeatClaimHolderPid, type ExclusiveHandle } from './seatclaim.ts';
+import { getSeatClaimState, openShareNothing, quoteReleaseWorkspace, readSeatClaimHolderPid, type ExclusiveHandle } from './seatclaim.ts';
 import { agentProcessIdentity, UNREADABLE_IDENTITY } from './procstart.ts';
 import { nativeProcessCalls, nativeProcessImagePath, nativeProcessTable, nativeStartDetached, runInstalledProcess } from './win32proc.ts';
 import { COMMAND_NAME, entryInvocation, installRootOf, isKernelBinary, powerShellScript, sourceKernelScript } from './machine.ts';
@@ -279,7 +279,7 @@ export function liveSessions(root: string, options: { excludePids?: number[]; li
         const claim = getSeatClaimState(state, row.seat);
         if (claim.state === 'free') continue;
         const holderPid = claim.state === 'held' ? readSeatClaimHolderPid(state, row.seat) : null;
-        found.seats.push({ library, seat: row.seat, agent_pid: claim.agentPid || null, holder_pid: holderPid, state: claim.state, label: seatSessionLabel(claim) });
+        found.seats.push({ library, seat: row.seat, agent_pid: claim.agentPid || null, holder_pid: holderPid, state: claim.state, label: seatSessionLabel(claim, library) });
       }
     } catch (error) {
       found.unreadable.push(`${library}: ${(error as Error).message}`);
@@ -305,8 +305,19 @@ export function liveSessions(root: string, options: { excludePids?: number[]; li
   return found;
 }
 
+/** Compatibility name for the Desk's release preview. */
+export function powerShellQuoted(text: string): string {
+  return quoteReleaseWorkspace(text);
+}
+
 /** What to close for a held or orphaned seat (D3): its open session, its launcher, or its orphaned session. */
-export function seatSessionLabel(claim: { state: string; bindingState: string; bindingStale: boolean; agentPid: number }): string {
+export function seatSessionLabel(claim: { state: string; bindingState: string; bindingStale: boolean; agentPid: number; agentAbsent?: boolean; seat?: string }, library?: string): string {
+  // A STALE RECORD IS NOT A SESSION TO END (kickoffs/s233): its agent is in no process list, so the label names the
+  // release, in the Library that holds it.
+  if (claim.state === 'orphaned' && claim.agentAbsent) {
+    const where = library ? ` --workspace ${quoteReleaseWorkspace(library)}` : '';
+    return `orphaned: its agent (process ${claim.agentPid}) is not running and the seat's record is stale; release it with deskpost seat release ${claim.seat ?? '<seat>'}${where} --preflight, then its --plan-id`;
+  }
   if (claim.state === 'orphaned') return `orphaned: its launcher is gone but its Claude Code or Codex session is still running (process ${claim.agentPid}); end that session`;
   return claim.bindingState === 'committed' && !claim.bindingStale && claim.agentPid > 0
     ? `held: its session is open (agent process ${claim.agentPid})`

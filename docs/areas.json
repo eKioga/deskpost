@@ -337,6 +337,7 @@
       "tools/Test-LibraryHooks.ps1"
     ],
     "tooling": [
+      "docs/powershell-gate-proof.md",
       "kernel/src/auditbalance.ts",
       "kernel/src/identityterms.ts",
       "kernel/src/releaseaudit.ts",
@@ -375,10 +376,13 @@
       "tools/ci-manifest.mts",
       "tools/ci-reap.py",
       "tools/ci/Dockerfile",
-      "tools/commit-subject.mts",
+      "tools/build-release.ts",
+      "tools/test-built-release.ts",
+      "tools/release-prepare.ts",
       "tools/docs-gate.ts",
-      "tools/gate-ledger.mts",
+      "tools/public-tree.json",
       "tools/gate-checks.ts",
+      "tools/gate-no-powershell-proof.ts",
       "tools/gate.ts",
       "tools/INVENTORY.md",
       "tools/inventory.mts",

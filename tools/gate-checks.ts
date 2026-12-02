@@ -9,6 +9,7 @@
  * copies its counts).
  */
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -92,52 +93,121 @@ export function codexProjectAccessConfig(root: string): Promise<CheckOutcome> {
   return row('codex.project-access-config', "Codex bindings that name a missing file or an event Codex rejects, so a Codex session runs with no Library hook (e75db29)", async () => {
     const configTemplate = read(root, '.codex/config.template.toml'), hooksTemplate = read(root, '.codex/hooks.template.json');
     const configText = read(root, '.codex/config.toml'), hooksText = read(root, '.codex/hooks.json');
-    if (configText === null && hooksText === null) return 'SKIP: both rendered Codex files are absent (a fresh clone or worktree); render them with tools/Initialize-CodexLibrary.ps1';
+    if (!fs.existsSync(path.join(root, '.codex/config.toml')) && !fs.existsSync(path.join(root, '.codex/hooks.json'))) return 'SKIP: both rendered Codex files are absent (a fresh clone or worktree); render them with node kernel/src/init.ts --checkout-codex';
     if (configTemplate === null) throw new Fault('.codex/config.template.toml is missing.');
     if (hooksTemplate === null) throw new Fault('.codex/hooks.template.json is missing.');
     if (configText === null) throw new Fault('.codex/config.toml is missing.');
     if (hooksText === null) throw new Fault('.codex/hooks.json is missing.');
     for (const [name, text] of [['config.template.toml', configTemplate], ['hooks.template.json', hooksTemplate]] as const)
       if (/(?:[a-z]:[\\/]|\/users\/|\/home\/|%userprofile%|\$env:userprofile)/i.test(text)) throw new Fault(`${name} contains a machine-specific filesystem binding.`);
-    const config = configText.replace(/\r\n/g, '\n');
-    const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&');
-    for (const section of ['features', 'mcp_servers.basic-memory', 'mcp_servers.validated-book-reader'])
-      if (!new RegExp(`^\\[${escape(section)}\\]\\s*$`, 'mi').test(config)) throw new Fault(`missing [${section}] in .codex/config.toml`);
-    if (!/^\[features\]\s+[\s\S]*?^hooks\s*=\s*true\s*$/mi.test(config)) throw new Fault('Codex project hooks are not enabled.');
-    for (const server of ['basic-memory', 'validated-book-reader']) {
-      if (!new RegExp(`^\\[mcp_servers\\.${escape(server)}\\]\\s+[\\s\\S]*?^enabled\\s*=\\s*true\\s*$`, 'mi').test(config)) throw new Fault(`${server} is not enabled for trusted Codex sessions.`);
-      if (!new RegExp(`^\\[mcp_servers\\.${escape(server)}\\]\\s+[\\s\\S]*?^required\\s*=\\s*true\\s*$`, 'mi').test(config)) throw new Fault(`${server} is not required for trusted Codex sessions.`);
+    const readerLabel = 'mcp_servers.validated-book-reader';
+    const { parse: parseToml } = createRequire(path.join(PROGRAM, 'kernel/package.json'))('smol-toml') as { parse(text: string): Record<string, unknown> };
+    let config;
+    try {
+      config = parseToml(configText);
+    } catch (error) {
+      throw new Fault('.codex/config.toml cannot configure ' + readerLabel + ': ' + (error as Error).message);
     }
-    if (/^cwd\s*=/m.test(config)) throw new Fault('Codex validated-reader startup must not depend on its process working directory.');
+    const { codexHookShapeFaults, codexRegistrationProblems, asList, isObject } = await kernel<typeof import('../kernel/src/hookregistry.ts')>('hookregistry.ts');
+    if (!isObject(config.features)) throw new Fault('missing [features] in .codex/config.toml');
+    if (config.features.hooks !== true) throw new Fault('Codex project hooks are not enabled.');
+    const servers = isObject(config.mcp_servers) ? config.mcp_servers : {};
+    const memory = servers['basic-memory'];
+    if (!isObject(memory)) throw new Fault('missing [mcp_servers.basic-memory] in .codex/config.toml');
+    if (memory.enabled !== true) throw new Fault('basic-memory is not enabled for trusted Codex sessions.');
+    if (memory.required !== true) throw new Fault('basic-memory is not required for trusted Codex sessions.');
+    const reader = servers['validated-book-reader'];
+    if (!isObject(reader)) throw new Fault('missing [' + readerLabel + '] in .codex/config.toml');
+    if (reader.enabled !== true) throw new Fault(readerLabel + ' requires enabled = true.');
+    if (reader.required !== true) throw new Fault(readerLabel + ' requires required = true.');
+    if ('cwd' in reader) throw new Fault(readerLabel + ' startup must not depend on its process working directory.');
+    const requiredEnv = ['LIBRARY_SEAT', 'LIBRARY_SEAT_CLAIM', 'DESKPOST_ASSISTANT', 'DESKPOST_LAUNCHER_PID'];
+    const forwarded = reader.env_vars;
+    if (!Array.isArray(forwarded) || !forwarded.every(name => typeof name === 'string')
+      || !requiredEnv.every(name => forwarded.includes(name))) {
+      throw new Fault(readerLabel + ' env_vars must forward ' + requiredEnv.join(', ') + '.');
+    }
+    const readerCommand = reader.command;
+    const args = reader.args;
+    if (typeof readerCommand !== 'string' || !readerCommand.trim()) {
+      throw new Fault(readerLabel + ' requires a nonempty command in its own table.');
+    }
     const hooks = parse(hooksText, '.codex/hooks.json');
-    const { codexHookShapeFaults, codexRegistrationProblems, hookEntryText, asList, isObject } = await kernel<typeof import('../kernel/src/hookregistry.ts')>('hookregistry.ts');
     const shape = codexHookShapeFaults(hooks, '.codex/hooks.json');
     if (shape.length) throw new Fault(shape.join('; '));
     const registration = codexRegistrationProblems(hooks);
     if (registration.length) throw new Fault(registration.join(' '));
-    // Every absolute .ps1 a generated binding names must exist: the render is gitignored, so a program that moved leaves it behind.
+    // Judge source and legacy launch paths in both hook fields, including quoted checkout paths.
+    const { entryInvocation, isKernelBinary, powerShellScript, sourceKernelScript } = await kernel<typeof import('../kernel/src/machine.ts')>('machine.ts');
     const missing: string[] = [];
-    const absent = (token: string) => token.endsWith('.ps1') && path.isAbsolute(token) && fs.statSync(token, { throwIfNoEntry: false })?.isFile() !== true;
+    const checkPath = (label: string, entry: unknown) => {
+      const invocation = entryInvocation(entry);
+      if (!invocation) return;
+      const file = sourceKernelScript(invocation) ?? powerShellScript(invocation)
+        ?? (isKernelBinary(invocation.program) ? invocation.program : null);
+      if (!file || !path.isAbsolute(file)) return;
+      const onDisk = process.platform === 'win32' && isKernelBinary(file) && !file.endsWith('.exe') && !fs.existsSync(file) ? file + '.exe' : file;
+      if (!fs.statSync(onDisk, { throwIfNoEntry: false })?.isFile()) missing.push(label + ' -> ' + file);
+    };
     const events = isObject(hooks) && isObject(hooks['hooks']) ? Object.entries(hooks['hooks']) : [];
-    for (const [event, blocks] of events)
-      for (const block of asList(blocks))
-        for (const entry of isObject(block) ? asList(block['hooks']) : [])
-          for (const token of hookEntryText(entry).split(/\s+/).map(text => text.replace(/^"+|"+$/g, ''))) if (absent(token)) missing.push(`${event} -> ${token}`);
-    const readerArgs = /^args\s*=\s*\[([^\n]+)\]\s*$/m.exec(config);
-    for (const token of readerArgs ? readerArgs[1]!.split(',').map(text => text.trim().replace(/^"+|"+$/g, '')) : []) if (absent(token)) missing.push(`mcp_servers.validated-book-reader -> ${token}`);
-    if (missing.length) throw new Fault(`a generated Codex binding names a file that is not there, so it cannot start: ${missing.join('; ')}. These files are generated and gitignored, so a program that moved leaves them behind: re-run tools/Initialize-CodexLibrary.ps1.`);
+    for (const [event, blocks] of events) {
+      for (const block of asList(blocks)) {
+        for (const entry of isObject(block) ? asList(block['hooks']) : []) {
+          if (!isObject(entry)) continue;
+          // The invocation reader expects PowerShell's doubled apostrophe.
+          const command = entry['command'];
+          checkPath(event, { ...entry, command: typeof command === 'string' ? command.replaceAll("'\"'\"'", "''") : command });
+          checkPath(event, { command: entry['commandWindows'] });
+        }
+      }
+    }
+    if (!Array.isArray(args) || !args.length || !args.every((arg): arg is string => typeof arg === 'string' && arg.trim() !== '')) {
+      throw new Fault(readerLabel + ' requires a nonempty array of nonempty string arguments.');
+    }
+    const fullyQualified = (file: string) => path.isAbsolute(file)
+      && (process.platform !== 'win32' || path.parse(file).root.length > 1);
+    const nodeName = /^node(?:\.exe)?$/i;
+    const qualifiedNode = fullyQualified(readerCommand) && nodeName.test(path.basename(readerCommand));
+    if (nodeName.test(readerCommand) || qualifiedNode) {
+      if (qualifiedNode && !fs.statSync(readerCommand, { throwIfNoEntry: false })?.isFile()) {
+        throw new Fault(readerLabel + ' -> ' + readerCommand + ': expected a Node executable file.');
+      }
+      const [script, verb, action, option, state] = args;
+      if (args.length !== 5 || !script || !state || verb !== 'mcp' || action !== 'serve' || option !== '--state-directory') {
+        throw new Fault(readerLabel + ' must run the checkout entry point with mcp serve --state-directory <checkout .claude>.');
+      }
+      if (!fullyQualified(script) || path.relative(path.join(root, 'kernel/src/cli.ts'), script) !== ''
+        || !fs.statSync(script, { throwIfNoEntry: false })?.isFile()) {
+        throw new Fault(readerLabel + ' -> ' + script + ': expected the absolute entry point for this checkout.');
+      }
+      if (!fullyQualified(state) || path.relative(path.join(root, '.claude'), state) !== '') {
+        throw new Fault(readerLabel + ' must pass the absolute checkout .claude path to --state-directory.');
+      }
+    } else {
+      const [profile, policy, bypass, fileFlag, adapter] = args;
+      const expected = path.join(root, '.claude/adapters/Validated-BookReader.ps1');
+      if (readerCommand.toLowerCase() !== 'powershell.exe' || args.length !== 5 || profile?.toLowerCase() !== '-noprofile'
+        || policy?.toLowerCase() !== '-executionpolicy' || bypass?.toLowerCase() !== 'bypass' || fileFlag?.toLowerCase() !== '-file'
+        || !adapter || !fullyQualified(adapter) || path.relative(expected, adapter) !== '') {
+        throw new Fault(readerLabel + ' must run the Node checkout reader or use powershell.exe -NoProfile -ExecutionPolicy Bypass -File <checkout adapter>.');
+      }
+      if (!fs.statSync(adapter, { throwIfNoEntry: false })?.isFile()) {
+        throw new Fault(readerLabel + ' -> ' + adapter + ': expected the legacy checkout adapter file.');
+      }
+    }
+    if (missing.length) throw new Fault(`a generated Codex binding names a file that is not there, so it cannot start: ${missing.join('; ')}. These files are generated and gitignored, so a program that moved leaves them behind: re-run node kernel/src/init.ts --checkout-codex.`);
     // The enabled-table rule init and the checkout renderer use, from the kernel: what the user's Codex turns on must be turned off here.
     try {
       const { codexTurnedOn, codexUserConfig, readCodexConfigTables } = await kernel<typeof import('../kernel/src/doctor.ts')>('doctor.ts');
       const user = codexUserConfig();
-      if (user.state === 'unreadable') return `WARN: could not check inherited Codex servers and plugins (cannot read the user Codex config: ${user.path}); re-run tools/Initialize-CodexLibrary.ps1.`;
+      if (user.state === 'unreadable') return `WARN: could not check inherited Codex servers and plugins (cannot read the user Codex config: ${user.path}); re-run node kernel/src/init.ts --checkout-codex.`;
       const template = readCodexConfigTables(configTemplate.replace(/^enabled\s*=.*$/gm, '')), rendered = readCodexConfigTables(configText);
-      if (!template || !rendered) return 'WARN: could not check inherited Codex servers and plugins (cannot read the checkout Codex tables); re-run tools/Initialize-CodexLibrary.ps1.';
+      if (!template || !rendered) return 'WARN: could not check inherited Codex servers and plugins (cannot read the checkout Codex tables); re-run node kernel/src/init.ts --checkout-codex.';
       const on = user.tables ? codexTurnedOn(user.tables) : { servers: [], plugins: [] };
       const left = [...on.servers.filter(entry => !template.servers.some(table => table.name === entry.name) && !rendered.servers.some(table => table.name === entry.name && table.enabled === false)).map(entry => `server ${entry.name}`),
         ...on.plugins.filter(entry => !rendered.plugins.some(table => table.name === entry.name && table.enabled === false)).map(entry => `plugin ${entry.name}`)];
-      if (left.length) return `WARN: inherited Codex entries are still enabled: ${left.join(', ')}; re-run tools/Initialize-CodexLibrary.ps1.`;
-    } catch (error) { return `WARN: could not check inherited Codex servers and plugins; re-run tools/Initialize-CodexLibrary.ps1. ${error instanceof Error ? error.message : String(error)}`; }
+      if (left.length) return `WARN: inherited Codex entries are still enabled: ${left.join(', ')}; re-run node kernel/src/init.ts --checkout-codex.`;
+    } catch (error) { return `WARN: could not check inherited Codex servers and plugins; re-run node kernel/src/init.ts --checkout-codex. ${error instanceof Error ? error.message : String(error)}`; }
     return 'both MCP servers required; events nested under hooks; Desk guard, shell guard, patch guard and context hook registered, and every path they name resolves';
   });
 }

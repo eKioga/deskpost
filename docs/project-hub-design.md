@@ -229,7 +229,7 @@ Every reader of a Hub page reads it one way (`shownText` in `kernel/src/hubedit.
 fenced block or an HTML comment is content, never a heading, an item or a Run pointer. A comment
 that opens at the start of a line hides everything up to its `-->`. A comment opened after text on
 its line hides only when it closes before the next blank line, as a Markdown viewer shows it
-(CommonMark); otherwise its `<!--` is plain text. `hub edit`, `hub status`, `kickoff next`,
+(CommonMark); otherwise its `<!--` is plain text. `hub edit`, `hub status`,
 `kickoff check --open` and `kickoff receive` all read `## Next` this one way (`nextShownLines`).
 Top-level item selection (`topLevelEntries`) uses this same reading for `hub tidy`, the Desk's
 ticked counts and `close-item`. Tidy and close-item also use it to find the `Closed items:` pointer.

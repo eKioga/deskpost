@@ -7,28 +7,37 @@ they do not grant Git or release authority.
 
 ## Four rules to start with
 
+For Deskpost seats, the signed loop governs hash-matched standing starts, builder handbacks and the queued
+lander.
+
 **Give each unit one Kickoff.** Write a page with the outcome, what it OWNS, what it must STAY
-OUT OF, its CHARTER, its stop rule and the handback it owes. Read it before starting and give
-one approval bound to the page and its content hash. When that unit ends, the builder hands
-back and stops. A letter or a list of ideas never starts the next unit.
+OUT OF, its CHARTER, its stop rule and the handback it owes. Post a start pointer that carries the
+page's content hash: a pointer whose hash matches the page is your standing approval for that page.
+You start each Kickoff yourself (Deskpost: type `Run <id>` in a fresh builder session), and the builder
+starts without asking again (with no matching pointer, it asks you once). When the unit ends, the
+builder hands back once and stops. A letter or a list of ideas never starts a unit.
 
-**Assign three roles.** Your orchestrator keeps the backlog and writes Kickoffs. Your builder
-implements one unit on its own branch and never merges as a builder. Your integrator combines
-finished units, checks the result and makes only the push you authorized. Name one integrator
-at a time, even when the same seat builds and integrates. With one seat you can assign these
-roles at different times.
+**Assign three roles.** Your orchestrator keeps the backlog, writes Kickoffs and reviews each
+handback. Your builder implements one unit at a time on its own branch: it commits its rows through
+the hooks, has a fresh reader review the whole diff, pushes its unit branch once to open the pull
+request, and never merges. Your lander (Deskpost's queued lander) updates each pull request against
+the main branch, runs its check and merges it. With one seat you can assign these roles at
+different times.
 
-**Decide within the approval and record the choice.** An open question inside the CHARTER is
-for the builder to decide and explain in its handback. Anything outside it parks with a
-reason. The builder neither waits for routine choices nor widens the work. Deskpost's
-[Decide and record](https://github.com/eKioga/deskpost/blob/v1.7.2/docs/dev-session-loop.md#work)
-is a worked example.
+**Decide within the approval.** An open question inside the CHARTER is
+for the builder to decide. Anything outside it parks with a
+reason. The builder neither waits for routine choices nor widens the work.
 
-**Have a second reader inspect sensitive changes.** Before a release or any credential step,
-someone else reads the sensitive diff and the combined final result. Include guards, hooks,
-launch permissions, secrets, release tooling and the prose that controls them. With one
-harness, you can be that reader. Record the base, candidate revision, paths, findings and
-what became of each. A changed covered path needs another read.
+**Have a second reader inspect sensitive changes before they land.** Someone else reads the
+sensitive diff before its pull request merges. Include guards, hooks, launch permissions, secrets,
+release tooling and the prose that controls them. For Deskpost, that reader is library-auditor, by
+letter; in another project with one harness, you can be that reader. Opening
+the pull request pushes a private branch but lands nothing. Until a pull request can be opened
+already held, the builder asks the orchestrator to hold it the moment the opener prints its number
+(Deskpost: a message to `deskpost-lead` with the number and a hold request), and the orchestrator
+holds it with its own credential before any merge. It stays held until the read is in and every
+required finding is resolved. Record the base, candidate revision, paths covered, findings and what
+became of each. A change to a covered path needs another read of that range.
 
 The menu suggests a usual permission level, and nothing is chosen without you: you choose each
 seat's sandbox and approval flags for your environment.
@@ -40,21 +49,13 @@ identifiers in OWNS before work starts. Shared files wait their turn unless the 
 explicitly gives each unit separate additions. A builder parks a row that needs a file it
 does not own.
 
-Build integration on `int/<kickoff>` from a pinned remote base. Merge the finished tips in
-the recorded order, check the combined tree and verify the remote base again before a
-fast-forward push. Resolve only independent additions with distinct identifiers allocated by the
+Each builder's pull request goes through the lander on its own. Combining finished branches
+yourself is separately authorized integration: build it on its own branch from a pinned remote
+base, merge the finished tips in the recorded order, check the combined tree and verify the remote
+base again before a fast-forward push. Resolve only independent additions with distinct identifiers allocated by the
 orchestrator, kept whole in ascending order. Abort any other conflict and charter a
 reconciliation. `git merge-tree --write-tree` diagnoses current tips; it writes Git objects
 but no refs or index, and cannot predict edits still to come.
-
-## When you use usage meters
-
-Usage is advice about where to put work. If you have Orca, its `orca account list --json`
-reports weekly use, reset times and update times; check that its account matches the seat.
-An old, missing, refused or expired reading is unknown. Without Orca, say unknown; a Codex
-session log can fill only Codex's reading. Deskpost's
-[usage rule](https://github.com/eKioga/deskpost/blob/v1.7.2/docs/dev-loop-orchestrator.md#assigning-work-by-usage)
-keeps its thresholds in one place. You can override the orchestrator's advice.
 
 ## When you use fixtures
 
@@ -90,7 +91,7 @@ upgrade rehearsal as the fallback; a source-fixture observation does not certify
 
 Every sensitive second read goes to library-auditor by letter, whichever harness wrote the
 change. Library-auditor audits every commit before a release (Decision, 2026-10-27). See the
-[second-reader rule](https://github.com/eKioga/deskpost/blob/v1.7.2/docs/dev-loop-orchestrator.md#the-second-reader).
+[second-reader rule](https://github.com/eKioga/deskpost/blob/v1.7.3/docs/dev-loop-orchestrator.md#the-second-reader).
 The following Claude Code reviewer profile is an optional proven profile: a fresh Claude
 session can read Codex-authored work from a staging folder containing clean review files. As orchestrator, write
 `claude-settings.json` with `{"permissions":{"allow":["Read","Grep","Glob"]}}` and
@@ -107,20 +108,21 @@ Grep/Glob outside the folder, links and aliases untested; the child inherits its
 but no tool can read it; built-in telemetry on. Stage no secrets.
 
 Codex failed k1e-r2 (Eric, 2026-10-12), so this profile is proven for a Claude reader only.
-Sensitive second reads use the auditor rule above. Review covers the whole
-candidate's sensitive diff, how its commits combine, and finding dispositions. It does not
-gate a private source push.
+Deskpost's sensitive second reads go to library-auditor by the rule above. The read covers the sensitive diff at the
+candidate revision and each finding's disposition. Pushing the unit branch to open the pull request
+lands nothing; the pull request stays held until the read is in and its required findings are
+resolved, and a later change to a covered path needs a fresh read of that range.
 
 ## When you use attempt pages and gates
 
 An attempt page keeps the approved Kickoff hash, yes time, branch, base and session identity.
-Numbered standing answers let you give routine choices in advance. A stall log names what
-stopped a step, whether it came from the product or the harness, and what remains parked.
+Numbered standing answers let you give routine choices in advance.
 
 Choose gates that catch the unit's defects. Deskpost uses targeted test sections while
-working, the pre-commit hook on each clean staged cut, and a full gate before a chartered
-private push. Record each commit and its hook result together. Its
-[development loop](https://github.com/eKioga/deskpost/blob/v1.7.2/docs/dev-session-loop.md)
+working, the pre-commit hook on each clean staged commit, a fresh reader's review of the whole
+diff before the pull request opens, and the pull request's own check before the lander merges.
+Record each commit and its hook result together. Its
+[development loop](https://github.com/eKioga/deskpost/blob/v1.7.3/docs/dev-session-loop.md)
 shows the full procedure; you need only the extras your project uses, but an adopted extra
 brings its safeguards with it.
 
@@ -129,24 +131,25 @@ brings its safeguards with it.
 ```markdown
 # Build <unit>: <outcome>
 
-author_seat: <orchestrator>; revision: r1; roles: builder <seat>, integrator <seat or none>
+author_seat: <orchestrator>; revision: r1; roles: builder <seat>, lander <seat or queue>
 
-WHY NOW: <why now; usage advice if used>
-SIZE: <time budget and gate minutes; stop rule: the time or evidence boundary, then hand back what is done>
+WHY NOW: <why now>
 OWNS: <files and new identifiers, or "none other open">
 STAY OUT OF: <other work, real homes, credentials, release unless separately chartered>
 WHERE THINGS STAND: <working tree, unit branch, pinned base, current state>
-MERGE: <finished tips and order, integration branch and base, or none>
+MERGE: <only for separately authorized integration: finished tips and order, branch and base; otherwise none>
 ROWS: <numbered rows, in order; each ends "Done when: <the check that proves it>">
 COMMANDS: <command families>
-CHARTER: <exact commits, fixtures and any private push approved by the reader>
+CHARTER: <row commits through the hooks, fixtures, and one push of the unit branch that opens its pull request>
 NOT CHARTERED: <what the yes does not cover>
-RULES: <written out in full, never "as the last Kickoff's">: decide inside the charter and record it; park
+RULES: <written out in full, never "as the last Kickoff's">: decide inside the charter; park
 anything outside it
 STANDING ANSWERS: <numbered choices the builder may decide>
-OPEN: a fresh session; read the page, verify the base, show title/author/revision/hash/charter, take one yes
-CLOSE: handback with each row against its "Done when", checks, decisions, stalls, a "Needs you" list and the
-next recommendation; write its letter to the orchestrator, supply the reader's paste line, then **Stop.**
+OPEN: a fresh session, started by the reader's `Run <id>`; read the page and verify the base; a
+start pointer whose hash matches is the standing yes, otherwise show title/author/revision/hash/charter and ask once
+CLOSE: open the pull request (for sensitive work, ask the orchestrator to hold it at once); handback with each
+row against its "Done when", the review's head, checks and a "Needs you" list; write its
+letter to the orchestrator; complete closeout; then **Stop.**
 ```
 
 Deskpost's own Kickoffs start from `docs/kickoff-template.md`, and `tools/kickoff-check.mts` checks a filled one

@@ -47,6 +47,7 @@ import { sha256OfBytes, sha256OfText } from './sha.ts';
 import { psConvertToJson } from './psjson.ts';
 import type { PsJsonValue } from './psjson.ts';
 import { psSortCompare } from './pssort.ts';
+export { psSortCompare } from './pssort.ts';
 import { readStrictUtf8 } from './notebook.ts';
 import { getShelfBook, listFilesRecursive } from './shelfbook.ts';
 import { ENTRY_NAME, invokeShelfCatalogRender, shelfCatalogEntryPath, singleTrailingNewline, testShelfCatalogEntryText } from './shelfcatalog.ts';
@@ -93,7 +94,14 @@ function refuse(message: string): never {
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const COLLECTIONS = ['Projects', 'Reference', 'Workflows'];
-const DEFAULT_DELETE_REASON = 'Published and verified in the shared collection.';
+/**
+ * THE DEFAULT DELETION REASON NAMES THE DESTINATION THE PUBLISH VERIFIED (s242): a Library on the local backend publishes
+ * into its own collection/, and putting the Book in a connected shared collection is the separate, gated shared promote,
+ * so its Shelf deletion must not say the shared collection holds it. A supplied --reason is used as given.
+ */
+export function defaultDeleteReason(local: boolean): string {
+  return local ? "Published and verified in this Library's own collection." : 'Published and verified in the shared collection.';
+}
 const READER_MAP_LABEL_MAX_LENGTH = 300;
 
 function isBlank(value: string | undefined | null): boolean {
@@ -105,8 +113,13 @@ function isWithin(child: string, parent: string): boolean {
   return child.toLowerCase().startsWith(parentPath.toLowerCase());
 }
 
+/** Hash the ordered manifest records of a publication or a live Book. */
+export function pageManifestDigest(records: readonly { path: string; sha256: string; source: string | null }[]): string {
+  return sha256OfText(records.map((record) => `${record.path}|${record.sha256}|${record.source ?? ''}`).join('\n'));
+}
+
 /** The candidate's `Split-Frontmatter`: a body with CRLF kept when there is no frontmatter block. */
-function splitFrontmatter(content: string): { frontmatter: string; body: string } {
+export function splitFrontmatter(content: string): { frontmatter: string; body: string } {
   const normalized = content.replace(/\r\n/g, '\n');
   if (!normalized.startsWith('---\n')) return { frontmatter: '', body: content };
   const closing = normalized.indexOf('\n---\n', 4);
@@ -364,9 +377,9 @@ function candidatePreflight(workspace: string, input: CandidateInput): Candidate
 
   const shelfRoot = path.resolve(workspace, 'shelf');
   let sourceFull = path.resolve(workspace, `shelf/${input.shelfSlug}`);
-  if (!isWithin(sourceFull, shelfRoot)) refuse('SourcePath must be inside shelf/ when -FromShelf is used.');
+  if (!isWithin(sourceFull, shelfRoot)) refuse(`Shelf slug '${input.shelfSlug}' must resolve to a folder inside shelf/.`);
   if (!fs.existsSync(sourceFull)) refuse(`Cannot find path '${sourceFull}' because it does not exist.`);
-  if (!fs.statSync(sourceFull).isDirectory()) refuse('SourcePath must name a Shelf Book folder, not a single file, when -FromShelf is used.');
+  if (!fs.statSync(sourceFull).isDirectory()) refuse(`Shelf slug '${input.shelfSlug}' must name a Shelf Book folder. '${sourceFull}' is a file.`);
   const shelfSlug = input.shelfSlug;
   let book;
   try {
@@ -424,7 +437,7 @@ function candidatePreflight(workspace: string, input: CandidateInput): Candidate
     { path: `${bookRoot}/_index.md`, source: null, content: indexBody, body: indexBody, sha256: sha256OfText(indexBody) },
     ...sources.map((source) => ({ path: source.path, source: source.source, content: source.content, body: source.body, sha256: source.sha256 })),
   ];
-  const manifestDigest = sha256OfText(records.map((record) => `${record.path}|${record.sha256}|${record.source ?? ''}`).join('\n'));
+  const manifestDigest = pageManifestDigest(records);
   const planId = `shelf-copy-${sourceDigest}-${manifestDigest}`;
   const leftBehind = local ? localPagesLeftBehind(workspace, input.bookSlug, records) : { pages: [], digest: '' };
   return {
@@ -1134,7 +1147,8 @@ interface PublishInput extends CandidateInput {
   topics: string;
   bookVersion: string;
   replaceExisting: boolean;
-  deleteReason: string;
+  /** The supplied --reason; when absent, publishPlan sets the default from its own backend read (s242). */
+  deleteReason?: string;
 }
 
 /** `[ValidateSet('Projects','Reference','Workflows')]`: matched case-insensitively, kept as typed. */
@@ -1162,6 +1176,9 @@ function publishPlan(workspace: string, input: PublishInput): Record<string, PsJ
   if (!SLUG.test(input.bookSlug)) refuse('BookSlug must use lowercase letters, digits, and single hyphens.');
   if (input.bookSlug === 'blog') refuse("The shared Book slug 'blog' is reserved and cannot be used by this workflow.");
   const publication = candidatePreflight(workspace, input);
+  // The default reason comes from the same backend read that names the destination, and stays on `input` for the
+  // confirmed run, so the preview, the bound delete plan and the deletion all say the one destination (s242).
+  input.deleteReason ??= defaultDeleteReason(local);
   const deletePlan = shelfDeletePreflight(workspace, input.shelfSlug, input.deleteReason);
   const digestLines = [
     local ? 'action=publish-shelf-book-to-collection' : 'action=publish-shelf-book-to-shared',
@@ -1281,7 +1298,7 @@ async function publishVerb(argv: string[], workspace: string): Promise<Record<st
     topics: parsed.options.get('topics') ?? 'local-notes',
     bookVersion: parsed.options.get('book-version') ?? '0.1.0',
     replaceExisting: parsed.flags.has('replace-existing'),
-    deleteReason: parsed.options.get('reason') ?? DEFAULT_DELETE_REASON,
+    deleteReason: parsed.options.get('reason'),
     lockTimeoutSeconds: lockTimeoutOption(parsed.options.get('lock-timeout')),
     acceptDrift: parsed.flags.has('accept-drift'),
   };
@@ -1358,7 +1375,8 @@ async function publishWorkflow(
     state = 'published-awaiting-local-delete';
     saveWorkflowJournal(state, '');
     const removed = removeVerb(
-      [shelfSlug, '--reason', input.deleteReason, '--plan-id', String(deletePlan['plan_id']), '--workspace', workspace],
+      // publishPlan set the reason; an unset one would not match the bound delete plan, so the remover refuses.
+      [shelfSlug, '--reason', input.deleteReason ?? '', '--plan-id', String(deletePlan['plan_id']), '--workspace', workspace],
       programRoot(),
       workspace,
     );
@@ -1534,7 +1552,6 @@ async function batchVerb(argv: string[], workspace: string): Promise<Record<stri
         bookVersion: optionalString(item, 'book_version') || '0.1.0',
         // The batch passes neither -ReplaceExisting nor -Reason to its child: a batch never replaces a Book.
         replaceExisting: false,
-        deleteReason: DEFAULT_DELETE_REASON,
       };
       // A RECALLED SHELF BOOK IS NOT A BATCH ITEM (S70): its return replaces a collection Book, and a batch never
       // replaces, so without this the item would fail only in its confirmed half, naming no route.

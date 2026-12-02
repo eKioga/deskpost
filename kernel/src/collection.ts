@@ -70,8 +70,8 @@ export interface Collection {
 export const SHARED_BACKEND_NOT_PORTED =
   'This workspace is attached to a shared collection through Basic Memory, and this verb does not speak to ' +
   "Basic Memory yet: of the shared half of S16's row only `library hub new`, `hub edit`, the `hub archive`, `hub copy-pages` and " +
-  '`library shared` preflights and the three `library publish` preflights are ported. Use the PowerShell helpers ' +
-  'for the shared collection until then. A workspace with no endpoint uses its local collection, which the kernel ' +
+  '`library shared` preflights and the three `library publish` preflights are ported. ' +
+  'A workspace with no endpoint uses its local collection, which the kernel ' +
   'does read and write.';
 
 export function localCollectionRoot(workspace: string): string {

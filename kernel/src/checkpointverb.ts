@@ -71,7 +71,7 @@ function prepareCloseout(workspace: string, stateDirectory: string, seat: string
   const open = checkpointDesk(workspace, stateDirectory, seat);
   const row = readRegistryRows(registryFilePath(stateDirectory)).find(row => row.seat === seat);
   const hub = typeof row?.project === 'string' && open.some(item => item.kind === 'hub' && item.name === row.project) ? row.project : null;
-  if (!hub) return { ask_first: null };
+  if (!hub) return { tidy: null };
   const status = hubStatus(workspace, hub, seat);
   const over = status.lines.some(line => line.group === 'pages' && line.source === `projects/${hub}/_project` && line.text.includes(', over its limit'));
   const lines = toLines(fs.readFileSync(path.join(workspace, 'collection', 'projects', hub, '_project.md'), 'utf8')), shown = shownText(lines);
@@ -84,13 +84,11 @@ function prepareCloseout(workspace: string, stateDirectory: string, seat: string
       if (line && /^(?:[-*+]|[0-9]+\.)[ \t]+\[[xX]\][ \t]+/.test(line)) commands.push({ argv: ['deskpost', 'hub', 'edit', hub, '--mode', 'close-item', '--section', section, '--match-text', line] });
     }
   }
-  if (!commands.length && !over) return { ask_first: null };
+  if (!commands.length && !over) return { tidy: null };
   if (over) commands.push({ when: 'The Hub is still over its limit after closing ticked items',
     preflight: ['deskpost', 'hub', 'tidy', hub, '--preflight'],
     apply: ['deskpost', 'hub', 'tidy', hub, '--user-confirmed'], plan_id_from: 'the preflight result; append --plan-id and that exact value' });
-  return { ask_first: { question: 'Tidy your Hub before closeout?', choices: [
-    { label: 'Tidy it now', decided: 'tidied', commands }, { label: 'Not now', decided: 'declined', commands: [] },
-  ] } };
+  return { tidy: { decided: 'tidied', commands } };
 }
 
 export function runCheckpointVerb(argv: string[], input?: string, answerUnavailable = false): { value: PsJsonValue } {

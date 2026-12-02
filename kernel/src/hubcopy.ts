@@ -126,8 +126,8 @@ function assertProjectTargetSafe(target: string, slug: string): void {
   if (/(?:^|\/)\.\.?(?:\/|$)/.test(relative)) refuse(`Destination '${target}' walks out of ${prefix} through a relative segment.`);
   if (!relative.includes('/') && RESERVED_ROOT_PAGES.includes(path.posix.parse(relative).name.toLowerCase())) {
     refuse(
-      `Destination '${target}' is a Project root page. _project, connections and README belong to New-ProjectHub.ps1 and ` +
-        'Edit-ProjectHub.ps1, which journal a previous body, hold the projects/<slug> lock and verify the readback; a copy does none of those.',
+      `Destination '${target}' is a Project root page. _project, connections and README are protected. Neither preview is available on Basic Memory 1.0. ` +
+        `Only on a legacy attachment, preview creation with deskpost hub new ${slug} --title <title> --preflight. Only on a legacy attachment, preview an existing root page edit with deskpost hub edit ${slug} --mode replace-body --page <page> --content-path <file> --preflight. Use the existing page and a file with its intended whole body. The edit journals the previous body, holds the Hub lock and verifies the readback.`,
     );
   }
 }

@@ -34,6 +34,7 @@ import { splitLocalFrontmatter } from './localcatalog.ts';
 import { readStrictUtf8 } from './notebook.ts';
 import { ARCHIVE_FOLDER, SLUG_PATTERN, getShelfBook } from './shelfbook.ts';
 import { updateShelfBookIndex } from './capture.ts';
+import { mapLinksPage, readMap } from './maplines.ts';
 import { invokeShelfCatalogRenderAfterRollback, refuse } from './shelfcatalog.ts';
 import { createShelfBook } from './shelf.ts';
 // `yyyy-MM-dd` in local time, as the Shelf's own `created` origin is dated.
@@ -317,10 +318,18 @@ export function shelfRecallVerb(argv: string[], programRoot: string, workspace: 
         // 7b. THE READER MAP, FROM DISK (S85 row 5, backlog Row C): `createShelfBook` wrote it before any page was
         // copied, so it listed only `_book`. Regenerated before the manifest commit, and checked to list every page.
         updateShelfBookIndex(getShelfBook(workspace, shelfSlug));
-        const map = fs.readFileSync(path.join(shelfWiki, '_index.md'), 'utf8');
-        const unlisted = current.manifest.pages
-          .map((page) => page.path.replace(/\.md$/, ''))
-          .filter((page) => page !== '_index' && page !== '_book' && !map.includes(`[[${page}|`));
+        const map = readMap(fs.readFileSync(path.join(shelfWiki, '_index.md'), 'utf8'));
+        const pages = current.manifest.pages.map((page) => page.path.replace(/\.md$/, ''));
+        const topicMaps = new Map(pages.filter((page) => page.endsWith('/_index') && mapLinksPage(map, shelfSlug, page))
+          .map((page) => [path.posix.dirname(page), readMap(fs.readFileSync(path.join(shelfWiki, ...page.split('/')) + '.md', 'utf8'))]));
+        const unlisted = pages.filter((page) => {
+          if (page === '_index' || page === '_book' || mapLinksPage(map, shelfSlug, page)) return false;
+          for (let folder = path.posix.dirname(page); folder !== '.'; folder = path.posix.dirname(folder)) {
+            const topic = topicMaps.get(folder);
+            if (topic !== undefined) return !mapLinksPage(topic, bookSlug, page);
+          }
+          return true;
+        });
         if (unlisted.length) throw new Error(`shelf/${shelfSlug}/wiki/_index.md does not list ${unlisted.join(', ')} after it was regenerated`);
 
         // 8. THE MANIFEST.

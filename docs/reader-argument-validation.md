@@ -71,16 +71,18 @@ including with that exact raw message.
 
 ## Where it runs
 
-Registered as `reader.dispatch-selftest` in `tools/Invoke-LibraryChecks.ps1`, in the spawned-suite
-group: it runs in the full gate and is skipped by `-Fast`, so the pre-commit hook does not pay for a
-process spawn. It is named in the `-Fast` skip list as well as in the `else` branch — per the
-`meter-status.selftest` lesson of 2026-08-20, **check where a new self-test runs, not only that it
-passes.**
+When this was written, the suite was registered as `reader.dispatch-selftest` in the PowerShell
+runner, `tools/Invoke-LibraryChecks.ps1`, in the spawned-suite group: it ran in the full gate and was
+skipped by `-Fast`, the mode the hook then ran, so a commit did not wait on a process spawn. It was
+named in the `-Fast` skip list as well as in the `else` branch — per the `meter-status.selftest`
+lesson of 2026-08-20, **check where a new self-test runs, not only that it passes.** For a code
+commit the hook now runs `node tools/gate.ts --tier commit`; the lesson holds for the sections it
+selects.
 
-Since 2026-09-08 that pairing is asserted rather than remembered.
+From 2026-09-08 that pairing was asserted rather than remembered.
 `gate.fast-roster-matches-suites` derives both sets from the runner's own AST -- the
 `Invoke-Check` names inside the `$Fast` else branch, and the string roster in the `$Fast` arm --
-and fails if either name is missing its twin, in whichever direction. The habit above is still
-the right one, because the check answers only half of it: it cannot say where a *static* check
-is registered, and a static check put in the else branch is skipped by the very run it exists to
-protect.
+and fails if either name is missing its twin, in whichever direction. The habit above was still
+the right one, because the check answered only half of it: it could not say where a *static* check
+was registered, and a static check put in the else branch was skipped by the hook's `-Fast` run,
+the very run it existed to protect.

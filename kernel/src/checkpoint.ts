@@ -122,9 +122,18 @@ export function checkCheckpoint(state: CheckpointState, id: string, answer: stri
         const written = state.writes.filter((w, i) => i >= state.savedWrites && w.kind === o.kind && w.name === o.name && (!o.where || w.where === o.where.toLowerCase()));
         if (!written.length) gaps.push(`${label}: said updated, but no successful write since the last clean save.`);
         else {
-          const page = v.detail.split(/[\s(;,:]/)[0]?.replace(/[.,;]+$/, '').replace(/^`|`$/g, '').replace(/\.md$/, '');
-          const canonical = canonicalWrite(page, at);
-          if (!page || !written.some(w => w.page === page || (canonical && canonical.kind === w.kind && canonical.name === w.name && canonical.page === w.page && canonical.where === w.where))) gaps.push(`${label}: named page does not match a successful write.`);
+          const token = v.detail.split(/[\s(;,:]/)[0]?.replace(/[.,;]+$/, '');
+          const page = token?.replace(/^`|`$/g, '').replace(/\.md$/, '');
+          const detail = v.detail.replace(/^`(.*)`$/s, '$1');
+          const path = v.detail.startsWith('`') ? /^`([^`]+)`/.exec(v.detail)?.[1] : token;
+          const canonical = [canonicalWrite(page, at), canonicalWrite(path, at)];
+          const matches = written.some(w => {
+            const named = page === w.page || (detail.startsWith(w.page) &&
+              /^(?:$|[\s,;]|\.(?:$|\s))/.test(detail.slice(w.page.length)));
+            return named || canonical.some(target => target && target.kind === w.kind && target.name === w.name &&
+              target.page === w.page && target.where === w.where);
+          });
+          if (!matches) gaps.push(`${label}: named page does not match a successful write.`);
         }
       }
       if (r.kind === 'save' && o.kind === 'hub' && o.name === r.hub && v.verdict === 'nothing new' && !v.detail && state.savedAt === null && state.turnsSince > 0)
@@ -168,7 +177,7 @@ export function checkpointPrompt(request: CheckpointRequest, state?: CheckpointS
   ].join(' ') : null;
   const writes = state?.writes.slice(state.savedWrites) ?? [];
   let text = fillText(displayed, request.hub, request.trouble, 0, since);
-  if (request.decided === 'tidied' || request.decided === 'declined') text = text.replace('close what is done (`hub edit --mode close-item`) and ', '');
+  if (request.decided) text = text.replace('close what is done (`hub edit --mode close-item`) and ', '');
   return command(text) + '\n' + [
     ...writes.map(w => `Recorded write: ${w.kind} ${w.name}${w.where ? '@' + w.where : ''} ${w.page}.`),
     ...displayed.filter(o => !writes.some(w => w.kind === o.kind && w.name === o.name && (!o.where || w.where === o.where)))
@@ -396,6 +405,8 @@ function writers(command: string): Writer[] {
       return [{kind:'book',name:literal(name),page:literal(page)?.startsWith('--') ? undefined : literal(page),where:'shelf'}];
     if(verb==='collection' && ['add-page','replace-page'].includes(action ?? ''))
       return [{kind:'book',name:literal(name),page:literal(page)?.startsWith('--') ? undefined : literal(page),where:'collection'}];
+    if(verb==='shared' && action==='refresh')
+      return [{kind:'book',name:literal(name),page:'_book',where:'shared'}];
     if(verb==='shared' && ['add-page','replace-page'].includes(action ?? ''))
       return [{kind:'book',name:literal(name),page:literal(page)?.startsWith('--') ? undefined : literal(page),where:'shared'}];
     if(verb==='capture') return [{kind:'capture',name:literal(action),where:'shelf'}];
@@ -406,7 +417,7 @@ function writers(command: string): Writer[] {
   });
 }
 
-function canonicalWrite(value: unknown, at: number): CheckpointWrite | null {
+function canonicalWrite(value: unknown, at: number, form?: 'file' | 'deleted'): CheckpointWrite | null {
   if(typeof value!=='string') return null;
   const p=value.replace(/\\/g,'/');
   if(/[\x00-\x1f\x7f]/.test(p) || p.startsWith('/') || /^[A-Za-z]:/.test(p) || p.split('/').some(s=>!s || s==='.' || s==='..')) return null;
@@ -414,9 +425,14 @@ function canonicalWrite(value: unknown, at: number): CheckpointWrite | null {
   if(hub) return {kind:'hub',name:hub[1]!,page:hub[2]!.replace(/\.md$/,''),at};
   const notebook = /^notebook\/(.+)$/.exec(p);
   if (notebook) return { kind: 'notebook', name: 'notebook', page: notebook[1]!.replace(/\.md$/, ''), at };
-  const book=/^(shelf(?:\/_archive)?|collection\/(?:books|archive)|books|archive|shared(?:\/archive)?)\/([a-z0-9][a-z0-9-]*)\/wiki\/(.+)$/.exec(p);
+  const book=/^(shelf(?:\/_archive)?|collection\/(?:books|archive)|books|archive|shared(?:\/archive)?)\/([a-z0-9][a-z0-9-]*)\/(.+)$/.exec(p);
   if(!book) return null;
-  return {kind:'book',name:book[2]!,page:book[3]!.replace(/\.md$/,''),where:book[1]!.startsWith('shelf')?'shelf':book[1]!.startsWith('collection/')?'collection':'shared',at};
+  const relative = book[3]!;
+  const page = form === 'deleted' ? 'deleted:' + relative
+    : relative.startsWith('wiki/') && relative.length > 5 ? relative.slice(5).replace(/\.md$/, '')
+      : form === 'file' && !relative.startsWith('wiki/') ? 'file:' + relative : null;
+  if (!page) return null;
+  return {kind:'book',name:book[2]!,page,where:book[1]!.startsWith('shelf')?'shelf':book[1]!.startsWith('collection/')?'collection':'shared',at};
 }
 
 /** Receipt decoder alone is useful for fixtures; observation also requires a matching command. */
@@ -545,7 +561,7 @@ export const LEDGER_WRITERS: Record<string, readonly string[]> = {
   hub: ['edit', 'new', 'copy-pages', 'rename', 'tidy', 'archive'], kickoff: ['receive'],
   letters: ['close'], reports: ['amend', 'withdraw', 'send-pending'], postbox: ['check'], notebook: ['render'],
   publish: ['', 'batch', 'refresh'], reset: ['', 'restore'],
-  shared: ['add-page', 'replace-page', 'remove-page', 'new-book', 'promote', 'catalog-line', 'archive', 'restore', 'sources'],
+  shared: ['add-page', 'replace-page', 'remove-page', 'new-book', 'promote', 'catalog-line', 'archive', 'restore', 'sources', 'upkeep', 'refresh'],
   shelf: ['new', 'rename', 'remove', 'stub', 'tidy', 'carry', 'recall', 'archive', 'restore', 'describe'],
   triage: ['batch'], undo: [''], redo: [''], 'basic-memory': ['import'],
 };
@@ -639,8 +655,98 @@ export function startWriteLedger(argv: string[]): LedgerRun | null {
   } catch { return null; }
 }
 
+function postboxFilingWrites(r: JsonObject, at: number): CheckpointWrite[] {
+  if (!Array.isArray(r.filed)) return [];
+  return r.filed.flatMap(filing => {
+    const note = object(filing)?.note_page;
+    if (typeof note !== 'string' || !/^shelf\/(reports|letters)\/wiki\//.test(note)) return [];
+    const target = canonicalWrite(note, at);
+    if (!target) return [];
+    return target.name === 'reports' ? [target, { ...target, kind: 'report' }] : [target];
+  });
+}
+
+function sharedUpkeepWrites(r: JsonObject, at: number): CheckpointWrite[] {
+  const book = typeof r.book === 'string' && /^shared\/[a-z0-9][a-z0-9-]*$/.test(r.book) ? r.book : null;
+  if (!book || r.verdict !== 'written' || r.shared_library_write !== true ||
+      r.note !== `_deskpost/upkeep/${book.slice('shared/'.length)}.md`) return [];
+  const target = canonicalWrite(book + '/' + r.note, at, 'file');
+  return target ? [target] : [];
+}
+
+function notebookResetWrites(r: JsonObject, at: number): CheckpointWrite[] {
+  if (r.status !== 'completed' || !Array.isArray(r.rebuilt_files) ||
+      typeof r.workspace !== 'string' || !path.isAbsolute(r.workspace) ||
+      typeof r.target !== 'string' || !path.isAbsolute(r.target)) return [];
+  const target = path.relative(r.workspace, r.target).split(path.sep).join('/');
+  if (target !== 'notebook' && !target.startsWith('notebook/')) return [];
+  return r.rebuilt_files.flatMap(file => {
+    const write = typeof file === 'string' ? canonicalWrite(target + '/' + file, at) : null;
+    return write ? [write] : [];
+  });
+}
+
+function shelfRemovalWrites(r: JsonObject, at: number): CheckpointWrite[] {
+  const book = typeof r.book === 'string' && /^shelf\/[a-z0-9][a-z0-9-]*$/.test(r.book) ? r.book : null;
+  if (!book || r.status !== 'deleted' || !Array.isArray(r.files)) return [];
+  return r.files.flatMap(file => {
+    const relative = object(file)?.relative;
+    const write = typeof relative === 'string' ? canonicalWrite(book + '/' + relative, at, 'deleted') : null;
+    return write ? [write] : [];
+  });
+}
+
+function shelfDescriptionWrites(r: JsonObject, at: number): CheckpointWrite[] {
+  const book = typeof r.book === 'string' && /^shelf\/[a-z0-9][a-z0-9-]*$/.test(r.book) ? r.book : null;
+  if (!book || r.status !== 'described' || !Array.isArray(r.files)) return [];
+  return r.files.flatMap(file => {
+    const write = typeof file === 'string' && file.startsWith(book + '/') ? canonicalWrite(file, at, 'file') : null;
+    return write ? [write] : [];
+  });
+}
+
+function publicationWrites(r: JsonObject, at: number): CheckpointWrite[] {
+  const book = typeof r.book_path === 'string' && /^books\/[a-z0-9][a-z0-9-]*\/wiki$/.test(r.book_path) ? r.book_path : null;
+  if (!book || r.publication_complete !== true || !Array.isArray(r.created_records)) return [];
+  if (r.destination !== 'collection' && r.destination !== 'shared') return [];
+  if (r.created_records.length === 0) {
+    return [{ kind: 'book', name: book.split('/')[1]!, page: 'Book (completion)', where: r.destination, at }];
+  }
+  const prefix = r.destination === 'collection' ? 'collection/' : '';
+  return r.created_records.flatMap(file => {
+    const write = typeof file === 'string' && file.startsWith(book + '/') ? canonicalWrite(prefix + file, at) : null;
+    return write ? [write] : [];
+  });
+}
+
+function sharedPromotionWrites(r: JsonObject, at: number): CheckpointWrite[] {
+  const book = typeof r.book === 'string' && /^shared\/[a-z0-9][a-z0-9-]*$/.test(r.book) ? r.book : null;
+  if (!book || r.verdict !== 'written' || !Array.isArray(r.records)) return [];
+  const slug = book.slice('shared/'.length);
+  const targets = r.records.flatMap(record => {
+    const page = object(record)?.page;
+    if (page === 'books/README.md') return [{ kind: 'book' as const, name: slug, page: 'file:/books/README.md', where: 'shared', at }];
+    const write = typeof page === 'string' && page.startsWith(`books/${slug}/`) ? canonicalWrite(page, at, 'file') : null;
+    return write ? [write] : [];
+  });
+  if (r.records.length === 0) targets.push({ kind: 'book', name: slug, page: 'Book (completion)', where: 'shared', at });
+  const moved = object(r.archive)?.moved_note;
+  if (moved === `collection/archive/${slug}/wiki/_moved.md`) {
+    const write = canonicalWrite(moved, at);
+    if (write) targets.push(write);
+  }
+  return targets;
+}
+
+function sharedSourcesWrites(r: JsonObject, at: number): CheckpointWrite[] {
+  const book = typeof r.book === 'string' && /^shared\/[a-z0-9][a-z0-9-]*$/.test(r.book) ? r.book : null;
+  if (!book || r.verdict !== 'written' || r.shared_library_write !== true || r.page !== `books/${book.slice('shared/'.length)}/_sources.md`) return [];
+  const write = canonicalWrite(r.page, at, 'file');
+  return write ? [write] : [];
+}
+
 /** Decodes the verb's emitted receipt, including compound receipts and undo/redo paths. */
-export function ledgerReceipt(value: unknown, at: number): { written: boolean; targets: CheckpointWrite[] } {
+export function ledgerReceipt(value: unknown, at: number, command?: Pick<LedgerRecord, 'verb' | 'action'>): { written: boolean; targets: CheckpointWrite[] } {
   const r = object(value);
   if (!r || r.written === false || r.preflight === true || r.error || r.refusal ||
     ['planned', 'preview', 'refused', 'failed', 'error', 'unchanged'].includes(String(r.status))) return { written: false, targets: [] };
@@ -659,6 +765,19 @@ export function ledgerReceipt(value: unknown, at: number): { written: boolean; t
     r.publication_complete === true || Array.isArray(r.created_records) && r.created_records.length > 0 || Array.isArray(r.filed) && r.filed.length > 0 ||
     ['added', 'written', 'captured', 'closed', 'amended', 'undone', 'redone', 'withdrawn', 'sent', 'rendered', 'complete', 'completed', 'published', 'refreshed', 'restored', 'archived', 'removed', 'deleted', 'renamed', 'created', 'carried', 'recalled', 'described', 'stubbed', 'tidied', 'sent-pending', 'received'].includes(String(r.status));
   const targets = [...checkpointWrites(r, at), ...triage];
+  if (command?.verb === 'postbox' && command.action === 'check') targets.push(...postboxFilingWrites(r, at));
+  if (command?.verb === 'shared' && command.action === 'upkeep') targets.push(...sharedUpkeepWrites(r, at));
+  if (command?.verb === 'reset' && command.action === '') targets.push(...notebookResetWrites(r, at));
+  if (command?.verb === 'shelf' && command.action === 'remove') targets.push(...shelfRemovalWrites(r, at));
+  if (command?.verb === 'shelf' && command.action === 'describe') targets.push(...shelfDescriptionWrites(r, at));
+  if (command?.verb === 'publish' && ['', 'refresh'].includes(command.action)) {
+    const publication = r.status === 'complete' ? object(r.publication) : null;
+    const deletion = publication && r.local_book_deleted === true ? object(r.deletion) : null;
+    targets.push(...publicationWrites(publication ?? r, at));
+    if (deletion) targets.push(...shelfRemovalWrites(deletion, at));
+  }
+  if (command?.verb === 'shared' && command.action === 'promote') targets.push(...sharedPromotionWrites(r, at));
+  if (command?.verb === 'shared' && command.action === 'sources') targets.push(...sharedSourcesWrites(r, at));
   for (const candidate of [...(Array.isArray(r.paths) ? r.paths : []), ...(Array.isArray(r.written) ? r.written : []), r.note, r.capture_note, r.path, r.page_file, r.kickoff, r.reader_map, r.article_path, r.topic_index_path, r.master_index_path,
     ...(r.status === 'withdrawn' && typeof r.book === 'string' && typeof r.report === 'string' ? [r.book + '/wiki/' + r.report] : [])]) {
     const p = object(candidate);
@@ -672,7 +791,7 @@ export function ledgerReceipt(value: unknown, at: number): { written: boolean; t
 export function finishWriteLedger(run: LedgerRun | null, exit: number, beforeDispatch = false): void {
   if (!run) return;
   try {
-    const at = Date.now(), receipts = run.receipts.map(value => ledgerReceipt(value, at));
+    const at = Date.now(), receipts = run.receipts.map(value => ledgerReceipt(value, at, run.record));
     const written = receipts.some(r => r.written), targets = receipts.flatMap(r => r.targets);
     const evidence = run.journalEvidence, after = evidence ? ledgerJournalSnapshot(evidence.paths) : null;
     const state = written ? 'committed' : exit === 0 || beforeDispatch ? 'unchanged' : evidence

@@ -176,10 +176,9 @@ async function holderIdentity(): Promise<string> {
   // SELF-TEST ONLY: force an unreadable OS start in an isolated fixture namespace.
   if (process.env['DESKPOST_GATE_LOCK_NAME'] && process.env['DESKPOST_GATE_TEST_START_UNREADABLE'] === '1') return 'unreadable: forced self-test case';
   try { return await (await import('./run-parallel.ts')).startIdentity(process.pid) ?? 'unreadable: operating system returned no start time'; }
-  catch (error) { return `unreadable: ${String(error)}`; }
+  catch (error) { if (process.platform === 'win32') throw error; return `unreadable: ${String(error)}`; }
 }
 interface Waiter { id: string; seat: string; tier: string; pid: number; processStart: string; arrived: string }
-const WAITS_LIMIT = 1024 * 1024;
 function publicHolder(holder: Holder): Omit<Holder, 'token'> {
   return {seat:holder.seat,tier:holder.tier,pid:holder.pid,start:holder.start,
     processStart:holder.processStart ?? 'unreadable: legacy holder did not report process start'};
@@ -237,36 +236,9 @@ export async function liveWaiters(folder: string, sweep = true, reads?: WaiterRe
   }
   return live.sort((a,b) => a.arrived.localeCompare(b.arrived) || a.id.localeCompare(b.id));
 }
-/** A bounded append under its own short pipe hold avoids concurrent append/trim losing another wait. */
-async function writeWait(holder: Holder, wait: GateWait, slotsAsked: number, queuePosition: number | null, say: (line:string)=>void): Promise<void> {
-  const folder = gateDirectory();
-  if (!folder) return;
-  let lease: PipeLease | null = null;
-  try {
-    const until = Date.now() + HANDSHAKE;
-    while (!(lease = await tryPipe(lockAddress() + '-waits-file',holder))) {
-      if (Date.now() > until) throw Error('waits-file writer exceeded 5 seconds');
-      await new Promise(resolve => setTimeout(resolve,25));
-    }
-    fs.mkdirSync(folder,{recursive:true});
-    const file = path.join(folder,'waits.jsonl');
-    const line = JSON.stringify({seat:holder.seat,tier:holder.tier,pid:holder.pid,processStart:holder.processStart,
-      slotsAsked,seconds:wait.seconds,holders:wait.holders,queuePosition,started:wait.started,ended:wait.ended}) + '\n';
-    if (Buffer.byteLength(line) > WAITS_LIMIT) throw Error('one wait record exceeds the 1 MiB bound');
-    fs.appendFileSync(file,line,{flush:true});
-    if (fs.statSync(file).size > WAITS_LIMIT) {
-      const lines=fs.readFileSync(file,'utf8').split('\n');
-      let size=Buffer.byteLength(lines.join('\n')), first=0;
-      while (size>WAITS_LIMIT && first<lines.length-1) { size-=Buffer.byteLength(lines[first++]!)+1; }
-      fs.writeFileSync(file,lines.slice(first).join('\n'),{flush:true});
-    }
-  } catch (error) { say(`warning: gate waits file not written: ${String(error)}`); }
-  finally { if (lease) await lease.release().catch(error => say(`warning: gate waits file release: ${String(error)}`)); }
-}
-
 export async function acquireGateLock(tier: string, noWait = false, say = (line: string) => process.stdout.write(line + '\n'), options: {exclusive?: boolean} = {}): Promise<GateLock> {
   const exclusive = options.exclusive === true || tier === 'cut' || tier === 'push' || tier === 'release';
-  const everySectionCommit = options.exclusive === true && (tier === 'commit' || tier === 'commit comparison');
+  const everySectionCommit = options.exclusive === true && tier === 'commit';
   const inherited = process.env['DESKPOST_GATE_LOCK'];
   const enabled = process.env['DESKPOST_GATE_SERIAL'] !== '0' && !(inherited === 'off' && !process.env['DESKPOST_GATE_LOCK_NAME']);
   if (!enabled && (!inherited || inherited === 'off')) {
@@ -291,7 +263,7 @@ export async function acquireGateLock(tier: string, noWait = false, say = (line:
   let lastNotice = '', warningSaid = false, waitStarted = 0, testPaused = false;
   const seen: {holder: Holder; seconds: number}[] = [];
   const setting = () => readSlots(line => { if (!warningSaid) { say(line); warningSaid = true; } });
-  let registration: string | null = null, request: Waiter | null = null, queuePosition: number | null = null, slotsAsked = 1;
+  let registration: string | null = null, request: Waiter | null = null;
   let lastObserved = 0;
   let blockers: Holder[] = [];
   const charge = (now: number) => {
@@ -328,7 +300,6 @@ export async function acquireGateLock(tier: string, noWait = false, say = (line:
       if (!waiters.some(entry=>entry.id===request!.id)) waiters.push(request);
       waiters.sort((a,b)=>a.arrived.localeCompare(b.arrived)||a.id.localeCompare(b.id));
       const position=queueKnown ? waiters.findIndex(entry=>entry.id===request!.id)+1 : null;
-      if (firstRequest) queuePosition=position;
       const notice=previous ? `waiting: ${previous.seat}'s ${previous.tier} gate, started ${previous.start} (pid ${previous.pid}, process start ${publicHolder(previous).processStart})`
         : "waiting: unobserved holder's unobserved gate (holder ended before a reply)";
       const queue='gate queue: '+JSON.stringify({position,holders:blockers.map(publicHolder),waiters});
@@ -353,7 +324,6 @@ export async function acquireGateLock(tier: string, noWait = false, say = (line:
       if (!door) { await blocked(await contender(address)); continue; }
       // Every retry reads the setting UNDER the legacy door (R9). Never cache admission mode.
       const config = setting();
-      slotsAsked=exclusive ? config?.slots ?? 1 : 1;
       // SELF-TEST ONLY: yield the door across a setting change, then retry the read under it (R9).
       const testPause = process.env['DESKPOST_GATE_LOCK_NAME'] && process.env['DESKPOST_GATE_TEST_PAUSE'];
       if (testPause && !testPaused) {
@@ -390,7 +360,6 @@ export async function acquireGateLock(tier: string, noWait = false, say = (line:
       started:new Date(waitStarted).toISOString(),ended:new Date(acquired).toISOString(),
       holders:seen.map(entry=>({...publicHolder(entry.holder),seconds:entry.seconds}))} : null;
     unregister();
-    if (wait) await writeWait(holder,wait,slotsAsked,queuePosition,say);
     process.env['DESKPOST_GATE_LOCK'] = holder.token;
     const release = async () => { delete process.env['DESKPOST_GATE_LOCK']; await releasePipes(); };
     await warnLeftovers(say);

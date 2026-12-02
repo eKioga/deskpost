@@ -1,5 +1,7 @@
 # The Dev Session Loop
 
+The Deskpost Standard governs its contracts, and Eric's signed `orchestrator-handbook/the-loop` governs the manifest loop wherever these repository instructions still describe an earlier procedure.
+
 How a development Hub (one with `## Repo`) runs its seats: **build seats** that work long,
 uninterrupted sessions from a Kickoff, and an **orchestrator seat** that stays open for conversation,
 triages, makes small fixes, keeps the backlog and writes the Kickoffs. It is the default for any dev
@@ -19,9 +21,8 @@ rest moved to two pages, each section whole and under its old heading:
 
 - "The Kickoff": [the orchestrator's page](dev-loop-orchestrator.md#the-kickoff).
 - "The second reader", with "The mirror source": [the orchestrator's page](dev-loop-orchestrator.md#the-second-reader).
-- "The orchestrator's code: one integration branch per Kickoff" (until s148, "B's code: one integration branch per
-  Kickoff"): [the orchestrator's page](dev-loop-orchestrator.md#the-orchestrators-code-one-integration-branch-per-kickoff).
-- "Assigning work by usage": [the orchestrator's page](dev-loop-orchestrator.md#assigning-work-by-usage).
+- "Separately authorized integration" (until s237 named for an integration branch per Kickoff, and until s148
+  "B's code"): [the orchestrator's page](dev-loop-orchestrator.md#separately-authorized-integration).
 - "Setting up an orchestrator seat": [the orchestrator's page](dev-loop-orchestrator.md#setting-up-an-orchestrator-seat).
 - "What remains unproved": [history and limits](dev-loop-history.md#what-remains-unproved).
 - "Limits": [history and limits](dev-loop-history.md#limits).
@@ -64,7 +65,7 @@ list, not in `## Next`, so no standing order can compete with the Kickoff.
 
 The loop needs **no kernel change** (Decision, 2026-09-29). It runs on existing verbs (`hub edit --mode new-page`,
 `append-section`, `check-item`, `add-section`, `seat status`), the policy in AGENTS.md item 2, and
-this page. Extras are built only when a logged stall names one.
+this page.
 
 **No new PowerShell (since S73).** (Eric, 2026-09-30) AGENTS.md's "No new PowerShell" rule applies to every Kickoff.
 The loop's extras, checks and tools are TypeScript. A row that changes a `.ps1` says in its
@@ -93,20 +94,24 @@ A Kickoff requires TRAIN, WHY NOW, OWNS PATHS, STAY OUT OF, ROWS, CHARTER and CL
 0. **Required reads.** (Eric, 2026-10-11) Both harnesses start a seat in the Library folder, so neither loads the checkout's
    rules on its own. Before the gate, the builder reads the checkout's `AGENTS.md` and this page (the roles,
    the builder steps, and, in Codex, "The Codex build seat"). If the checkout's base lacks the loop-doc SHA
-   the Kickoff names, it stops and says so. **A Kickoff starts in a fresh session, with one exception:** (Report, 2026-10-13) if this session has already
-   run a Kickoff, the builder stops and asks the reader to `/clear` first, so one unit's context is not re-read on
-   every call of the next (S118 ran in S117's session, 2026-10-12; Report of 2026-10-13). This holds under Eric's
-   standing yes too: the hash replaces his typed yes, not the fresh session. **The one exception is a chained start**
-   (`PLAN-hub-redesign.md` amendment A1, 2026-11-17): when `deskpost kickoff next` answers start at Close step 7, the
-   builder runs that Kickoff's whole OPEN in the same session, as a fresh session would.
+   the Kickoff names, it stops and says so. **A Kickoff starts in a fresh session.**
+   If this session has already run a Kickoff, ask the reader to `/clear` first.
+   This keeps one unit's context from being read on every call in the next. S118 ran in S117's session on
+   2026-10-12 (Report, 2026-10-13). This holds under Eric's standing yes too: the hash replaces his typed yes,
+   not the fresh session.
 
-   A required read the builder cannot open **before the yes** is asked of the reader in the builder's own session ("page X is missing: continue without it?"), not handed back; **after the yes**, a missing page or reference parks only the step that needs it, and the run continues.
+   At every OPEN, compare the Hub's `## Standard` number with the newest one
+   in `deskpost-standard` and follow its read path for missed entries. Record an unavailable Standard read
+   as pending, ask its keeper, and continue the remaining reads and any already authorized OPEN.
+   If a read is essential to a row and is unavailable,
+   record the missing premise for that row and continue with independent rows. For other required reads
+   needed before authorization, ask the reader in the builder's session.
 
-1. **Find exactly one Kickoff.** (Decision, 2026-09-29) The reader either pastes one ("Run kickoffs/s68 on the
-   deskpost-dev Hub", or the full text), or says "run the next kickoff", and the builder takes the first
-   unticked pointer. A dev Hub queues up to three, run in page order (`PLAN-hub-redesign.md` amendment A1): the builder
-   runs `deskpost kickoff check --open <id>` and starts only when it exits 0; otherwise it names the first and asks.
-   A pointer older than the newest revision, or
+1. **Find exactly one Kickoff.** (Decision, 2026-09-29; Eric, 2026-11-29) **Eric starts each Kickoff with `Run <id>`;
+   the builder runs `deskpost kickoff check --open <id>` for queue order, then compares the page's hash with the Run
+   pointer's sha256 (step 2) before it records Eric's standing yes.** A dev Hub queues up to three, run in page order
+   (`PLAN-hub-redesign.md` amendment A1): the builder starts only when `kickoff check --open` exits 0 naming `<id>` as
+   the first pending pointer; otherwise it names the first and asks. A pointer older than the newest revision, or
    pasted text that differs from the Hub page, are cases to **ask** about. The builder asks rather than guesses.
    **With no unticked pointer** (Eric, 2026-10-11), the builder looks at its Hub's attempt pages that have `## Run`, no `## Handback`,
    and no newer attempt (newer by yes time):
@@ -125,7 +130,7 @@ A Kickoff requires TRAIN, WHY NOW, OWNS PATHS, STAY OUT OF, ROWS, CHARTER and CL
    Kickoff names, and takes **one yes**. The yes covers exactly that path and that hash. The builder works
    from the snapshot it read, without re-reading the Kickoff for instructions; a different hash on a
    restart is a new gate. With no yes, nothing in the CHARTER happens.
-   An unticked `Run <unit>` pointer that deskpost-lead posted on the builder's Hub with the page's sha256 is that yes when the hash matches the page (Decision 2026-11-08, Eric's standing yes): the builder records "Yes: Eric's standing yes (Decision 2026-11-08)" with the time and starts without asking for a yes. The session that handed back the previous unit has stopped (Close, step 8) unless `kickoff next` answered start at Close step 7; otherwise the next Kickoff starts when Eric opens a fresh builder session or types `Run <unit>` in one. `CHAIN: yes` never stands in for this yes: a chained start records the standing yes against the matching hash the same way, and every typed-yes exception below still holds. A hash that does not match is no yes: the builder shows the lines above and asks.
+   An unticked `Run <unit>` pointer that deskpost-lead posted on the builder's Hub with the page's sha256 is that yes when the hash matches the page (Decision 2026-11-08, Eric's standing yes): the builder records "Yes: Eric's standing yes (Decision 2026-11-08)" with the time and starts without asking for a yes. The session that handed back the previous unit has stopped (Close, step 7). A hash that does not match is no yes: the builder shows the lines above and asks.
    Eric typing `Run <p><NN>` in this session is also that yes (Eric, 2026-10-31): show the same lines, record the page hash and the yes time, and go on without asking again.
    A unit parked only to wait for the other builder's unit resumes by itself once that unit is on `master` (Decision 2026-11-08).
    Still only Eric's typed yes (Decision 2026-11-08): publishing or releasing, anything on his reserved list, anything outside the Kickoff's CHARTER, and writes Deskpost itself gates on his yes.
@@ -172,22 +177,34 @@ A Kickoff requires TRAIN, WHY NOW, OWNS PATHS, STAY OUT OF, ROWS, CHARTER and CL
    also allows what the merged branch changed. Train item
    `kickoff-open-close` will run this at OPEN.
 
-4. Reconcile the plan ledger with `git log` (Decision, 2026-09-29).
+4. Create `## Progress` on the attempt page. On recovery, read the saved Kickoff and that section.
+   Check `git log` for the rows that committed. The plan-ledger instruction dates to 2026-09-29.
+   The attempt page and Git history now carry the recovery record.
 
 ### Work
 
 The builder works the rows in order, committing per cut through the pre-commit gate (rows a cut tests together go in
 one commit unless the Kickoff names a reason to split them; see "The gates") (Eric, 2026-10-11).
+Update `## Progress` after each commit and after the whole-diff review.
 
-**When the builder stops** (PLAN-features-ship, 2026-11-20): a change would touch a Library's real data,
-a published release, `master` directly, a protected branch or a signed plan outside the Kickoff's charter;
-a product question needs a decision; a required check fails at the base or on a file the Kickoff does
-not own, with no standing answer for it; or the tools or platform block every remaining row.
-Anything else is noted in the handback and the run goes on.
+**Check the premise of each row.** A false premise leaves that row `left`. If a required check fails
+at the pinned base or on a file outside OWNS, apply any standing answer for that failure. Record why
+any row is `left` and give the evidence in `## Progress` and the Handback. The orchestrator records
+a durable disposition through `deskpost-handback`. Continue independent rows.
 
-**A stop's follow-up** is written by the orchestrator the same day, fresh and short, carrying finished
-rows as done. The builder writes no Context lines in its handback; it still gives `kickoff next` its
-reading when the harness shows one (Close step 7).
+**When the builder stops** (PLAN-features-ship, 2026-11-20, updated by the signed loop): it hands back when a
+change would touch a Library's real data, a published release, `master` directly, a protected branch or a
+signed plan outside the Kickoff's charter; when a product decision is needed for all remaining work; or when
+the tools or platform block every remaining row. Anything else is noted in the handback and the run goes
+on. Use the quick stop only when a prerequisite fails before any owned file changes and no
+row can start. Write `## Handback` with `Outcome: parked`, `Ran:`, the failing command, its last 20
+lines, the evidence path, `Changed: nothing`, `Lessons for the Standard` and "Needs you". Send those
+lines by letter, using the letter alone if there is no attempt page. Skip the other CLOSE steps.
+
+**Correct a Must while the pull request is open.** A correction is the only follow-up Kickoff: a Must found
+after handback while its pull request is open goes through the correction route, on the existing branch from the
+exact candidate tip, and its `land.mts --open` updates that pull request. Each row left gets a durable disposition at review;
+candidates for further work go through intake, not a follow-up.
 
 **The least code that works** (Decision, 2026-10-21, after Ponytail's ladder, `DietrichGebert/ponytail`, MIT). Before
 writing code for a row, the builder asks in order: does it need to exist at all; does the codebase already do it
@@ -196,27 +213,26 @@ that works. Never cut to save lines: validation at trust boundaries, error and d
 section's negative control. The Handback reports the measured `git diff --shortstat <base>..<tip> -- kernel/src`
 beside the Kickoff's `NET LINES:`.
 
-**Decide and record (the default since 2026-10-03).** (Decision, 2026-10-03) Every Kickoff carries STANDING ANSWERS, so a
+**Decide inside the charter (the default since 2026-10-03).** (Decision, 2026-10-03) Every Kickoff carries STANDING ANSWERS, so a
 session runs to its close without waiting on anyone. The reader's reason: they are not the developer,
 they take the recommended option almost every time, and resuming a cold session the next day only to
 say "the recommendation" costs tokens and a day. A problem found later in testing is handled then.
 S82 was the first session run this way.
 - **A spec question the Kickoff leaves open:** (Decision, 2026-10-03) the builder takes the option it would recommend, if it stays
-  inside the CHARTER and the plan's intent, and goes on. It messages no one and does not wait. When no option inside the CHARTER is one it would recommend, it uses the spec-question route under "Messages between the seats" instead. The
-  attempt page records each one under `## Standing answers applied` (the question, the options, the
-  choice and why), and the orchestrator reviews them all from the Handback before writing the next Kickoff.
+  inside the CHARTER and the plan's intent, and goes on. It messages no one and does not wait. When no option inside the CHARTER is one it would recommend, it uses the spec-question route under "Messages between the seats" instead.
 - **What a standing answer cannot do:** (Decision, 2026-10-03) anything under NOT CHARTERED, widen the CHARTER, change a
   plan's decision or the orchestrator's rulings, or add PowerShell. A question that needs one of those parks **that
   piece only**, on the attempt page, and the builder continues with the next piece or row.
 - **The yes at OPEN is the only one** (Eric, 2026-10-15: "the yes that starts the session be the standing
   yes that carries the session all the way through to finish"). A builder goes on without stopping mid-session to ask the
-  reader; what it would have asked goes under `## Standing answers applied` or the Handback's "Needs you".
-  So the orchestrator names in OWNS, before writing, every existing test, fixture or generated file that pins
-  what the rows change (a count, an inventory, a probe table, a fixture's copy list), as the template says:
-  c21 and c22 each stopped for a narrow OWNS extension of exactly this kind. Eric's named "publish X" before
-  a release push is a separate gate, unchanged.
+  reader; what only Eric can decide goes in the Handback's "Needs you".
+  For a drafted manifest, the builder traces tests, fixtures and generated files that pin a change while
+  planning its rows. For a hand-written Kickoff, the orchestrator traces those pins before posting.
+  Look for counts, inventories, probe tables and fixture copy lists. c21 and c22 each stopped for a
+  narrow OWNS extension for such a pin (2026-10-15). Eric's named "publish X" before a release push
+  is a separate approval.
 - **A refusal is a park, not a wait:** (Decision, 2026-10-03) a permission prompt, the auto-mode classifier or a guard
-  refusing a step is recorded as a stall and that step parks. The builder does not retry it another way.
+  refusing a step parks that step. The builder does not retry it another way.
   CLOSE is the one exception, because parking the Handback leaves the orchestrator nothing to review (c22,
   2026-10-15): a refused CLOSE write (the Handback, a `## Now` line, the handback letter) is tried once
   more the plain way, the text written with the file editor and then the same Deskpost command run
@@ -238,11 +254,27 @@ instruction: the reader still decides whether to interrupt the builder.
 
 ### Close
 
-1. Run the gate and commit by the gate recipe ("The gates").
+1. Run the gate and commit by the gate recipe ("The gates"). A green gate alone never opens the pull request.
+   **Open only after the whole-diff read reaches the outgoing head** (the signed loop): a fresh reader reviews the
+   whole diff from the unit's base to the head being opened (for a correction, the whole unit diff with the
+   correction's range read first); the builder fixes each confirmed Must inside the charter, reruns its proofs and
+   has the reader read the fix range, so the reviewed head is the head opened. A Must that needs work outside the
+   charter stops the opener, for a correction as for a new unit. A stopped opener does not run (no new pull request, and no update to one already open), and the builder hands back
+   with the finding and its evidence.
+   The handback carries the reviewed range, its head and the review's receipt.
    `DESKPOST_SECRETS_DIR` must name the folder holding `deskpost_secrets.py`, and the interpreter must be on PATH (`python` on Windows, `python3` on Linux); then
    end the unit at "pull request open" with `node tools/land.mts --open int/<unit> --token-item "<1Password item title>"`, without the push tier: it runs
    the `windows` sections on the head, pushes `int/<unit>`, opens or finds the pull request, comments the head and the
-   `windows` result, prints the pull request's number and returns. Put that number in the handback. The queued lander
+   `windows` result, prints the pull request's number and returns.
+   **A sensitive Kickoff asks the hold at the number.** When the Kickoff changes a sensitive path ([the second
+   reader](dev-loop-orchestrator.md#the-second-reader)), the moment the opener prints the number (`Opened pull
+   request <n>` or `Using pull request <n>`, or its head line, whichever comes first, even if a later step fails)
+   and before anything else, the builder asks deskpost-lead to hold it: a Claude seat by `SendMessage` to
+   `deskpost-lead`, first line `From <seat>: pull request <n> open for <unit>, sensitive: hold it`; a Codex seat by a
+   letter to deskpost-lead titled `<unit>: pull request <n> open, sensitive: hold it`. deskpost-lead holds it with
+   its own credential and releases it only when library-auditor's read covers the current head and its required
+   findings are resolved or Eric has accepted them in writing. Then the handback.
+   Put the number in the handback. The queued lander
    checks and merges it; a red check comes back as the `lander: red` label and its comment, a fix item for a later
    Kickoff (`PLAN-build-regroup.md` point 8). The Linux check and the `windows` sections `--open` runs are the evidence;
    the push tier is for release and cut units only (Decision, 2026-09-29).
@@ -251,9 +283,11 @@ instruction: the reader still decides whether to interrupt the builder.
    before reporting completion (Decision, 2026-09-29). It opens with two fixed lines, `Outcome: <pushed | published | parked |
    stopped>` and `Ran: kickoffs/<unit> r<N>, sha256 <the page hash the yes covered>; attempt <attempt page>`, so the
    orchestrator's review and `/meanwhile` read the outcome and the attempt without parsing prose; a Handback whose `Ran:`
-   hash is not the pointer's page is reviewed as a different Kickoff (Eric, 2026-10-14). It holds: state `completed`, what shipped, what parked, the
-   Reports filed (every closeout Report, each filed before the Handback), merge state, the branch with its base and tip, the hook's gate line and the commit SHA it ran
-   for, where any set-aside work went, the stall log, and a draft scope for the next Kickoff.
+   hash is not the pointer's page is reviewed as a different Kickoff (Eric, 2026-10-14). It holds state
+   `completed`, what shipped, what parked, each row's outcome and its evidence, the Reports filed,
+   merge state, the branch with its base and tip, the hook's gate line and the commit it ran for,
+   and where any set-aside work went. The orchestrator reviews the Handback through
+   `deskpost-handback` and dispatches ready independent work through the queue.
 3. Make additive orientation edits to `## Now` on the build Hub. Also tick its own `## Now` items whose
    closing condition this run met, naming the receipt. Never tick `## Next` or a Run pointer at CLOSE;
    OPEN step 3 already ticks the unit's pointer. (Eric, 2026-10-11; Two Builders rules, 2026-11-10.)
@@ -263,7 +297,7 @@ instruction: the reader still decides whether to interrupt the builder.
    every parked piece, and every step only the reader can take. The reader or the orchestrator takes it from there.
 5. **The handback letter** (Eric, 2026-10-11), after the readback: every builder writes to its orchestrator,
    `--for deskpost-lead` here, naming the attempt page, branch, base, tip, changed files, hook line
-   and its commit SHA, parked pieces, standing answers and "Needs you" list. A Kickoff may name copies
+   and its commit SHA, parked pieces and "Needs you" list. A Kickoff may name copies
    to other builders; write none to yourself. Codex cannot ring.
 6. **Ring, then the reply.** (Decision, 2026-10-09) Right after its letter, the builder messages the orchestrator, as "Messages between the
    seats" says, if it is listed by name: the message names the letter and the attempt page and nothing else
@@ -278,24 +312,16 @@ instruction: the reader still decides whether to interrupt the builder.
      orchestrator's Desk makes it stop and ask, and the builder cannot open it there while the orchestrator has no live session:
 
    ```
-   Open projects/<build hub> on your Desk, read the <P>NN handback there, and write kickoffs/<p><NN+1>.
+   Open projects/<build hub> on your Desk and review the <P>NN handback there.
    ```
 
-   `<P>`/`<p>` is the Kickoff prefix: `S`/`s` for `deskpost-dev`, `C`/`c` for `deskpost-codex-dev`.
+   `<P>` is the Kickoff prefix in the notice, `S` for `deskpost-dev` or `C` for `deskpost-codex-dev`.
 
-   Every follow-up (reviews and second reads, the next unit, Reports to file, cleanups, ideas) goes only in
-   the handback letter's "Needs you" for deskpost-lead, which arranges it; the reply never lists one as open
-   or offers to do it (Eric, 2026-11-09).
-7. **Chain or stop.** (`PLAN-hub-redesign.md` amendment A1, 2026-11-17) After the closeout, take a fresh context reading
-   and run `deskpost kickoff next --context <percent|unknown> [--compacted] --json` (add `--compacted` when the harness
-   compacted this session). It answers start only when the Handback says `Outcome: pushed` or `published`, this session's closeout record
-   is complete, the next pending pointer's page hashes to the sha256 it carries, both Kickoffs say `CHAIN: yes`, and the
-   reading is below 60% or `unknown`, with no compaction (a program older than this change still stops on `unknown`). On **start**, the builder runs the next Kickoff's whole OPEN as a fresh session
-   would: the standing yes recorded against its hash, a clean checkout, `git fetch`, and its own row 0 from its own pinned
-   base, never from the previous branch's head; a row 0 refusal ends the chain. On **stop**, the turn ends.
-8. **Stop.** (Eric, 2026-10-11) The turn ends with the reply above. Nothing after it builds, and a later prompt is answered by
-   OPEN step 1's rules. A pointer posted meanwhile, standing yes or not, waits for a fresh session (Open, step 0), unless
-   `kickoff next` answered start at step 7.
+   Record required reviews, Reports to file, cleanups and ideas only in the handback letter's "Needs you"
+   for deskpost-lead, which arranges them; the reply never lists one as open or offers to do it (Eric, 2026-11-09).
+7. **Stop.** (Eric, 2026-10-11) The turn ends with the reply above. Nothing after it builds, and a later prompt is
+   answered by OPEN step 1's rules. A pointer posted meanwhile, standing yes or not, waits for a fresh session
+   (Open, step 0).
 
 ### Running vs. interrupted
 
@@ -360,16 +386,18 @@ messaged.
 
 - **Builder → orchestrator at close.** (Eric, 2026-09-30) After the Handback is read back and its letter written, the builder messages the
   orchestrator: "S<NN> handback
-  written: `projects/<build hub>/notes/<page>`, readback matched; letter `notes/<letter page>`." The builder's
-  paste line stays as the reader's go-ahead (Close, step 6). On the notice, the orchestrator reads the Handback and tells the reader what
-  arrived; it writes the next Kickoff only on the reader's word. **With every build seat's Handback, from either harness, the orchestrator
-  asks the reader to type `/retro <session id>`** (Report, 2026-10-13) in the orchestrator's session (the reader's `retro` skill, Eric 2026-10-13; the
-  skill sets `disable-model-invocation`, so a seat cannot start it itself): the retro reads the attempt page, the Reports it
-  filed, and the session's own log, whose cost and idle wake-ups no Handback shows. The orchestrator lists what it finds beside what
-  arrived, marks what is already reported, and files nothing without the reader's yes.
-- **Builder → orchestrator or planner, a spec question.** (Decision, 2026-10-27) Only when the item "A spec question the Kickoff leaves open" cannot settle it, because no reading inside the CHARTER is one the builder would recommend: a builder-level question (how to build it, which file, what the gate needs) goes to the orchestrator; a question about what Eric wants goes to the planner. The builder parks that row, names the question on its attempt page and continues with the next row it owns. The answer is a page on the answering seat's Hub, read through the validated reader, with `author_seat:` and one of `(orchestrator)`, `(planner, standing in for Eric)` or `(Eric)`. The builder records the page and its hash on the attempt page, and the Handback lists every applied answer under its own heading. The bound is the signed CHARTER: an answer may only choose between readings the Kickoff text already supports. Anything that widens the CHARTER, changes a named exception or is on Eric's reserved list goes to Eric every time. For a seat without messaging, the question is a spec-question letter to its orchestrator or the planner, and the answer is the Hub page plus a letter naming it. The builder checks its letters only at OPEN, after each row's commit and before the handback: one read each, never a wait. If no independent row remains and no answer has arrived, or the answering seat is unavailable, the builder hands back with that row parked.
+  written: `projects/<build hub>/notes/<page>`, readback matched. Letter: `notes/<letter page>`." The
+  paste line (Close step 6) delivers the same notice when a message cannot go through. The orchestrator
+  reviews the Handback, tells the reader what arrived, and dispatches ready independent manifests from
+  the queue under the signed loop.
+  The Report of 2026-10-13 prompted a retrospective at each handback. Since Eric's 2026-11-28 decision,
+  `/retro <session id>` runs in the orchestrator's session only when Eric asks for it, and never holds dispatch.
+  It reads the attempt page, the Reports it filed, and the session's own log, which shows cost and idle
+  wake-ups. The skill sets `disable-model-invocation`, so the seat cannot start it itself. The orchestrator
+  lists what the review finds, marks what is already reported, and files nothing without the reader's yes.
+- **Builder → orchestrator or planner, a spec question.** (Decision, 2026-10-27) Only when the item "A spec question the Kickoff leaves open" cannot settle it, because no reading inside the CHARTER is one the builder would recommend: a builder-level question (how to build it, which file, what the gate needs) goes to the orchestrator; a question about what Eric wants goes to the planner. The builder parks that row, names the question on its attempt page and continues with the next row it owns. The answer is a page on the answering seat's Hub, read through the validated reader, with `author_seat:` and one of `(orchestrator)`, `(planner, standing in for Eric)` or `(Eric)`. The builder records the page and its hash on the attempt page. The bound is the signed CHARTER: an answer may only choose between readings the Kickoff text already supports. Anything that widens the CHARTER, changes a named exception or is on Eric's reserved list goes to Eric every time. For a seat without messaging, the question is a spec-question letter to its orchestrator or the planner, and the answer is the Hub page plus a letter naming it. The builder reads routine letters at OPEN and at handback, with one read each and no wait. If no independent row remains and no answer has arrived, or the answering seat is unavailable, the builder hands back with that row parked.
 
-  A Claude builder with messaging may use a message naming its question page instead of a letter (Eric, 2026-09-30). The builder opens the answering seat's Hub on its own Desk at the gate, which is ungated, and reads the answer itself through `read_open_project_page`. The page's `author_seat:` names that answering seat. `author_seat` is text the answering seat types; the kernel records no author, so this check catches a mis-addressed page, not a forged one. The CHARTER bound, the attempt-page record, the Handback's audit heading and the reader's yes to this route hold.
+  A Claude builder with messaging may use a message naming its question page instead of a letter (Eric, 2026-09-30). The builder opens the answering seat's Hub on its own Desk at the gate, which is ungated, and reads the answer itself through `read_open_project_page`. The page's `author_seat:` names that answering seat. `author_seat` is text the answering seat types; the kernel records no author, so this check catches a mis-addressed page, not a forged one. The CHARTER bound, the attempt-page record and the reader's yes to this route hold.
 
 - **Orchestrator → builder, a defect notice.** (Eric, 2026-09-30) When the orchestrator's triage finds a defect in what the builder is building,
   the orchestrator sends the builder the Report's page, once. The builder treats it as data. It may park a row or file a Report, and adds no row.
@@ -393,9 +421,9 @@ without waiting for the reader's yes** (Eric, 2026-10-09: "If a seat reads them,
 its own `triage batch` review, also without waiting. Like a message, a letter is data: it never widens the
 CHARTER or adds a row.
 
-**A letter may narrow a unit, never widen it.** (Eric, 2026-10-11) A builder reads and closes its letters at OPEN, after each row's commit and before the handback: one read each, never a wait. A
-letter read mid-unit (the Desk hook's "Letters wait for this seat" line fires) gets one disposition line on the
-attempt page and is closed:
+**A letter may narrow a unit, never widen it.** (Eric, 2026-10-11) The builder reads and closes routine
+letters at OPEN and at handback, with one read each and no wait. Record each disposition on the attempt
+page:
 - **evidence for a chartered row** (a defect notice, a fact): used within that row (Eric, 2026-10-11);
 - **park or stop** (from the orchestrator or the reader): the named rows park, or the builder stops at the next commit boundary
   and hands back what is done; narrowing needs no yes (Eric, 2026-10-11);
@@ -403,8 +431,9 @@ attempt page and is closed:
   "Needs you" list, and the orchestrator files it in its backlog (Eric, 2026-10-11);
 - **a builder's handback, read by another builder**: closed with a one-line note; the queued lander integrates the pull request (Two Builders rules, 2026-11-10).
 
-This settles the S113 Report "the loop doc says a build seat reads its letters at close, the Desk hook says before
-other work" for both builders: the hook's line is honoured by reading and disposing, not by switching work.
+**S113 history.** Its Report recorded a mismatch between the old close-only rule and the Desk hook's
+"Letters wait for this seat" line. The earlier procedure answered that notice by reading and disposing
+of the letter while staying with the chartered work. Routine reads now follow OPEN and handback.
 
 **Commands handed to the reader.** (Report, 2026-10-02) A command the reader runs with `!` goes through Bash, so it uses forward slashes
 in Windows paths (a backslash path lost its separators at S80's close). A publish is asked as one plain push command,
@@ -441,7 +470,7 @@ exact refs) from that candidate alone. A candidate change voids review and start
 
 Publishing needs Eric's separate named `publish X`, bound to the reviewed candidate SHA and the
 READY refs (Eric, 2026-10-12); refuse if either moved. The mirror recipe is in `docs/releasing.md`. A failed review
-or route check means a Report and deskpost-dev prepares after its weekly usage reset (Eric, 2026-10-12).
+or route check means a Report (Eric, 2026-10-12).
 
 ## The gates (what "green" means)
 
@@ -481,8 +510,6 @@ Children blank the seat variables and remove installed program shims from their 
 time: "we need to design kickoffs with how long it takes to clear these gates in mind. We should always ask
 ourselves, do we need this gate?"). As measured in S103: a `-Fast` gate about 17 minutes, a full kernel
 self-test about 17, the full gate about 35. Since c2's eight-worker self-test (S118, 2026-10-12), see "Measured times" below. So:
-- every Kickoff's SIZE gives gate minutes per row and per cut, and asks of each gate what
-  defect it catches that an earlier one did not (Eric, 2026-10-08);
 - rows a cut tests together are committed together, one commit per cut, unless the Kickoff names a
   reason to split them (Eric, 2026-10-08). The commit hook runs the selected checks once for the cut. Before the commit, run only
   focused checks needed to settle implementation questions; no separate full self-test is required;
@@ -542,10 +569,7 @@ attempt reads the slot setting under the door. [c93; `PLAN-two-builders.md`, U2]
 
 A waiter prints `waiting: ...` and a `gate queue:` line naming the holders and waiters, with pid and
 process start beside each identity; it prints again when the view changes. Queue order shows arrival,
-with no FIFO promise among one-slot takers. Every finished wait is one JSON line in `waits.jsonl`:
-seat, tier, pid and process start, slots asked, seconds, holders and their seconds, initial queue
-position (or `null` when unavailable), and start and end UTC. The file is bounded at 1 MiB, oldest
-complete lines dropped; a failed write only warns. [c93; `PLAN-two-builders.md`, U2 steps 2, 3 and 3a]
+with no FIFO promise among one-slot takers. [c93; `PLAN-two-builders.md`, U2 steps 2, 3 and 3a]
 
 The machine files live in `%LOCALAPPDATA%\deskpost\gate` on Windows and
 `~/.local/state/deskpost/gate` on Linux. `slots` is JSON with `slots` (a positive integer) and `u2Tip`
@@ -639,11 +663,6 @@ When the PC cannot support another gate within the existing limits, move gates o
 proposal on Hub `projects/deskpost-dev`, page `notes/2026-10-10-gate-runner-proposal`, or a builder on
 Webtop (`car:webtop-builder`), are the named routes. [Decision, 2026-10-29; `PLAN-two-builders.md`, U3]
 
-The measurement deciding N is train item `host-trial-n-seats`: a repeatable
-`node tools/lock-trial.ts --runs N` host trial, reading the waits file. It is built after Eric's
-side-by-side test; it is not built by c94. ADR-0092 assigns the third slot to the Windows runner. Test a further increase with that trial first. [Decision, 2026-10-29; `PLAN-two-builders.md`, U3 step 5]
-
-
 ## The Codex build seat
 
 `deskpost-codex-dev` runs this builder loop exactly as `deskpost-dev` does (see "Roles") (Eric, 2026-10-11). These are the
@@ -651,12 +670,11 @@ only differences, and they come from the harness, not the role:
 
 | | Claude Code (`deskpost-dev`) | Codex (`deskpost-codex-dev`) |
 |---|---|---|
-| Messages | has an inbox; CLOSE step 6's message (the letter's Ring) applies | no inbox: letters only, read at OPEN, after each row's commit and before the handback; no Ring; CLOSE step 6's message is skipped, its summary and paste line are not (Eric, 2026-10-27) |
+| Messages | has an inbox; CLOSE step 6's message (the letter's Ring) applies | no inbox: reads routine letters at OPEN and at handback; no Ring; CLOSE step 6's message is skipped, its summary and paste line are not (Eric, 2026-10-27) |
 | Skills | `/name` | `$name` |
 | `## Run` agent line | `CLAUDE_PID` from its environment | `- Agent: unrecorded.` plus `- Harness: codex.` and `- Binding agent_pid:` (OPEN step 3) (Eric, 2026-10-11) |
 | Rules file | Claude Code loads the Library's `CLAUDE.md`, not the checkout's | Codex loads the Library's `AGENTS.md` and `~/.codex/AGENTS.md`, not the checkout's; OPEN step 0 covers both |
 | Launch | saved seat settings | since 1.4.4 the launcher adds `--no-daemon`; choose sandbox and approval flags with `seat settings`, with no permission level a default (Eric, 2026-10-12) |
-| Usage | both weekly meters at OPEN and CLOSE | see ["Assigning work by usage"](dev-loop-orchestrator.md#assigning-work-by-usage) for readings, unknowns and thresholds |
 
 **Branches.** Codex works on `int/<unit>`, created once at OPEN from the base its Kickoff pins, in
 its own checkout. It never commits to `master` or rebases to land its unit. A restart continues the
@@ -680,18 +698,7 @@ approves it, and the proof restores it and shows restoration by path and matchin
 comparison, never contents (Eric, 2026-10-12). The program that makes a fixture removes it in `finally`, under its
 session's temp folder (Eric, 2026-10-12). After an abnormal end, the handback names residue paths and their contents'
 kind; the reader or a later run of that same program removes them, never a shell delete. A refused
-cleanup is a stall, not permission to retry another way (Eric, 2026-10-29).
-
-## The stall log
-
-The builder keeps a stall log on each handback, and the orchestrator collects it on the support Hub (Decision, 2026-09-29). Each entry names what
-stopped the session and its cause: **Deskpost**, or **the harness** (a Claude Code permission prompt
-or the classifier). An extra is built as soon as a logged stall names it (Decision, 2026-09-29). Candidates:
-
-- a `deskpost kickoff` verb (preview, `new-page` and pointer in one step);
-- a Desk-overview line for the unticked Kickoff;
-- a `kickoffs/` size exemption.
-
+cleanup is not permission to retry another way (Eric, 2026-10-29).
 
 ## A builder in another office
 
@@ -719,9 +726,11 @@ Handback between offices; the queued lander checks and merges the builder's pull
 3. Follow OPEN, including the page hash and one yes, the attempt page on your own Hub and ticking
    its Run pointer. At every OPEN, run `git config core.hooksPath` and check that it prints
    `.githooks`; if absent, run `git config core.hooksPath .githooks` and record that setup.
-   Check the clone is clean, fetch `origin` and branch `int/<unit>` from `origin/master` as the
-   Kickoff specifies. Install the locked dependencies with `npm ci` in `kernel/` and record OWNS PATHS
-   with `node tools/owns.mts start` against the byte copy and approved hash.
+   Check the clone is clean and fetch `origin`. For a new run, verify the Kickoff's exact pinned base
+   and create `int/<unit>` at that commit. For a correction of a Must found after handback while the
+   pull request is open, continue the existing branch from the exact candidate tip named in the
+   correction; its `land.mts --open` updates the open pull request instead of opening another. Install the locked dependencies with `npm ci` in `kernel/` and record OWNS PATHS with
+   `node tools/owns.mts start` against the byte copy and approved hash.
 4. Work the rows and commit each cut through the hook, with the working tree equal to the index.
    Record the hook verdict, its commit SHA and named platform skips on the attempt page.
    These local runs are evidence; the Linux check on the pull request is the pass mark.

@@ -155,6 +155,9 @@ const droppedTool = option('drop-tool', '');
 const toolsList = option('tools-list', '');
 // THE CALL LOG ONLY WHEN ASKED: a folder some sections hash and import from must hold no file the fake made unasked.
 const callLog = rest.includes('--call-log');
+const staleBookField = option('stale-book-field', '');
+const lateBookPage = option('late-book-page', '');
+const staleBookMetadata = rest.includes('--stale-book-metadata');
 const LEGACY_TOOLS = ['list_memory_projects', 'read_note', 'write_note', 'create_memory_project', 'list_directory', 'read_content', 'move_note'];
 const BM_TOOLS = ['bm_read', 'bm_write', 'bm_edit', 'bm_move', 'bm_delete', 'bm_list', 'bm_find', 'bm_search', 'bm_context', 'bm_project', 'bm_schema', 'bm_man'];
 /** The 1.0 tools this stand-in lists: the twelve, and `bm_project_delete` with `--offer-project-delete`. */
@@ -365,7 +368,22 @@ function writeAt(root: string, key: string, args: Record<string, unknown>, bm: b
   fs.mkdirSync(path.dirname(file), { recursive: true });
   let permalink = exists ? (permalinkOf(root, relative) ?? base) : base;
   for (let n = 1; !exists && taken.has(permalink); n += 1) permalink = `${base}-${n}`;
-  fs.writeFileSync(file, storedNote(args, title, permalink));
+  const stored = storedNote(args, title, permalink);
+  if (staleBookMetadata && guarded && title === '_book') {
+    const frontmatter = /^---\n[\s\S]*?\n---\n/;
+    const before = fs.readFileSync(file, 'utf8').match(frontmatter);
+    if (before) {
+      fs.writeFileSync(file, stored.replace(frontmatter, () => before[0]));
+      return refusal('OUTCOME_UNKNOWN', 'The stand-in retained stale Book metadata.', args);
+    }
+  }
+  if (staleBookField && guarded && title === '_book') {
+    const field = new RegExp(`^${staleBookField}:.*$`, 'm');
+    const previous = fs.readFileSync(file, 'utf8').match(field)?.[0];
+    fs.writeFileSync(file, previous ? stored.replace(field, () => previous) : stored);
+  } else {
+    fs.writeFileSync(file, stored);
+  }
   if (form?.[3] === 'landed') return DROPPED;
   if (fault === 'conflict-landed') {
     if (bm) return refusal('ALREADY_EXISTS', `A note already exists at '${relative}'. Nothing was written.`, args);
@@ -791,6 +809,9 @@ const server = http.createServer((request, response) => {
         const nth = (callCounts.get(name) ?? 0) + 1;
         callCounts.set(name, nth);
         const hit = (list: { tool: string; n: number; lost: boolean }[]) => list.find((fault) => fault.tool === name && fault.n === nth);
+        if (lateBookPage && name === 'bm_write' && nth === 1) {
+          changeNamedNote('bm_read', { ...args, identifier: lateBookPage });
+        }
         if (hit(changeBefore)) changeNamedNote(name, args);
         const unknownFault = hit(outcomeUnknown);
         let result: unknown = unknownFault?.lost

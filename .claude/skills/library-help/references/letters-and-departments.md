@@ -50,6 +50,18 @@ with groups requires an orchestrator in the parent itself. If the parent has non
 capture refuses and lists the groups and their destinations. `seat cards` shows the groups
 under the parent. An older Deskpost version reads a letter addressed to a group as malformed.
 
+## Check the post
+
+Run `deskpost postbox check` to file incoming letters and see what is waiting in the local outbox, even
+when the Postbox is unreachable. The result includes the counts `outbox_unsent` and `outbox_held` and
+their matching arrays `outbox_unsent_delivery_ids` and `outbox_held_delivery_ids` in outbox order.
+Held deliveries are included in the unsent count and its array. To try sending before checking,
+run `deskpost postbox check --send-first`.
+
+Run `deskpost letters list --sent` to see the known delivery state of each pending letter you wrote.
+The states are `unsent`, `held`, `sent` and `refused`. If the local outbox has no matching delivery,
+the listing shows `unknown` and JSON gives `null` for `delivery_state`.
+
 ## Answering and routing
 
 Both need the letters Book open on your Desk (`deskpost desk open book letters --location shelf`), and

@@ -1,5 +1,7 @@
 # Capture and triage
 
+For Deskpost Reports, the Standard and the `report-triage` intake procedure govern admission and placement.
+
 ## What the Holding Shelf is for
 
 A session produces a finding worth keeping, but the reader is not ready to sort it and wants the
@@ -274,7 +276,7 @@ There are two capture Books, and which one a note belongs in is decided by **wha
 | Book | What a page is | Disposition |
 | --- | --- | --- |
 | **Holding Shelf** (`shelf/holding`) | a finding set aside unvetted | graduate it, or discard it |
-| **Report Inbox** (`shelf/reports`) | an agent's claim about the Library itself | investigate, then route to a Hub or close |
+| **Report Inbox** (`shelf/reports`) | an agent's claim about the Library itself | verify and record the verdict; for a confirmed Deskpost defect, record the intake decision and place admitted work on the map that turn; then close |
 
 An agent at any seat that hits a Library defect files it here instead of interrupting its own task
 or asking the reader to carry it. Examples are a refusal that names the wrong thing, a check that
@@ -283,8 +285,11 @@ File a Report only when a tool stopped your run, gave a wrong answer, or would m
 
 **Who triages it.** A local Report Inbox stays unaddressed. For cross-Library Reports, the triaging
 seat is named in that Library's Postbox entry and the filer pins it; `postbox status` shows the cached
-destination. Verify each claim, record the verdict on the fitting Hub, then close it with the applicable
-local or cross-Library workflow below. With no configured destination, use the local support seat/card and
+destination. Verify each claim and record its verdict on the fitting Hub. A confirmed Deskpost defect
+is a candidate for the train: record the decision on it, and place admitted work (a new item, or a widened
+item that already covers it) on the map in the same turn, through the `report-triage` skill; a candidate
+that is not admitted stays on the record with the reason. Then close the Report with the applicable local
+or cross-Library workflow below. With no configured destination, use the local support seat/card and
 ask the reader if it is unclear (`kernel/src/postbox.ts`, `triage.ts`, `triagebatch.ts`).
 
 ```
@@ -308,7 +313,7 @@ so whoever reads it verifies it against the code before acting. It licenses an i
 it is never a task. Reading one means opening `reports` on the Desk, like any other Shelf Book.
 Triage reaches it as `source: "holding"` with `source_slug: "reports"` (the slug defaults to `holding`),
 for example `{"kind":"review","source":"holding","source_slug":"reports","source_match":"<title>"}`.
-Full design: [cross-seat reports](https://github.com/eKioga/deskpost/blob/v1.7.2/docs/cross-seat-reports.md).
+Full design: [cross-seat reports](https://github.com/eKioga/deskpost/blob/v1.7.3/docs/cross-seat-reports.md).
 
 ## Reports across Libraries
 

@@ -31,7 +31,7 @@ import { argumentTable } from './verbs.ts';
 import { requireWorkspace } from './workspace.ts';
 import { enterSeatRegistryLock, exitBookLock, type BookLock } from './locks.ts';
 import { readRegistryRows, registryFilePath, writeSeatRegistry } from './seatregistry.ts';
-import { getSeatClaimState } from './seatclaim.ts';
+import { getSeatClaimState, readSeatClaimHolderPid } from './seatclaim.ts';
 import { captureBookRows, readSeatRetirementRecords } from './desk.ts';
 import { readNotebookLayout, notebookScope } from './notebooklayout.ts';
 import { invokeNotebookRender } from './notebook.ts';
@@ -385,9 +385,11 @@ function planRename(workspace: string, oldName: string, newName: string): Rename
   if (!SEAT_ID_PATTERN.test(seatId) || rows.filter((candidate) => String(candidate['seat_id'] ?? '') === seatId).length !== 1) {
     refuse(`Seat '${oldName}' has no valid seat_id of its own (32 lowercase hex characters, unique), so it cannot be renamed by id. deskpost doctor names the fault. Nothing was renamed.`);
   }
-  const claim = getSeatClaimState(stateDirectory, oldName).state;
-  if (claim !== 'free') {
-    refuse(`Seat '${oldName}' is ${claim}: a seat is renamed only while no session holds it. Close its session first. Nothing was renamed.`);
+  const claim = getSeatClaimState(stateDirectory, oldName);
+  if (claim.state !== 'free') {
+    const pid = claim.state === 'held' ? readSeatClaimHolderPid(stateDirectory, oldName) : claim.agentPid;
+    const holder = pid ? ` (process ${pid})` : '';
+    refuse(`Seat '${oldName}' is ${claim.state}${holder}: a seat is renamed only while no session holds it. Run deskpost seat status ${oldName}, then close its session. Nothing was renamed.`);
   }
   const unfinished = seatRenameJournals(workspace).find((journal) => journal.seat_id === seatId || [journal.old, journal.new].some((name) => name === oldName || name === newName));
   if (unfinished) {

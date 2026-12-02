@@ -1,14 +1,16 @@
 <#
 .SYNOPSIS
-    Run every Library self-test and static check.
+    Run every Library self-test and static check: the legacy PowerShell runner.
 
 .DESCRIPTION
-    One tracked entry point, invoked by the pre-commit hook and used as the acceptance gate for each
-    implementation phase. Read-only: it makes no shared-collection write and does not modify the
-    workspace.
+    Neither the pre-commit hook nor any tools/gate.ts tier runs this file. The pre-commit hook
+    runs `node tools/docs-gate.ts` and, for a code commit, `node tools/gate.ts --tier commit`; the
+    full phase gate is `node tools/gate.ts --tier cut`. This runner stays for legacy runs by hand
+    and for the helpers that still launch it, such as tools/Test-HubMigrationAcceptance.ps1.
+    Read-only: it makes no shared-collection write and does not modify the workspace.
 
     Checks that reach the NAS are skipped unless -IncludeShared is passed, so the default run works
-    offline and in a pre-commit hook.
+    offline.
 #>
 [CmdletBinding()]
 param(
@@ -45,8 +47,9 @@ param(
     # those are suites, PowerShell test harnesses that drive PowerShell helpers, and a doctor is not a
     # test runner. So a workspace-only report is the same with or without -Fast.
     [switch]$WorkspaceOnly,
-    # ONE CHECK, BY NAME (PLAN-fast-gates.md Unit B step 1): `gate.ts --tier push` runs each suite as its own
-    # child through this. A filter that adds no check: every other check is not run, every result path
+    # ONE CHECK, BY NAME (PLAN-fast-gates.md Unit B step 1): added when `gate.ts --tier push` ran each suite as its
+    # own child through this; the tiers now run in Node, and it stays for a hand run of one check.
+    # A filter that adds no check: every other check is not run, every result path
     # (Invoke-Check, Invoke-WorkspaceCheck, the -Fast roster and the -IncludeShared stand-ins) keeps only this
     # name, and a run reports exactly one result for it. A name nothing registers is a FAIL, not an empty pass.
     # One name per invocation: a list would not survive `powershell.exe -File` and the console relaunch below.
@@ -752,7 +755,7 @@ Invoke-Check 'skill.library-help-pointers-resolve' {
 if ($Fast) {
     foreach ($name in @('plugin.generated-files-match', 'workspace-init.selftest')) {
         # This roster is the -Fast summary's only record that these suites exist. A check absent from
-        # it does not run in -Fast AND is not reported skipped, so the pre-commit hook's line silently
+        # it does not run in -Fast AND is not reported skipped, so the -Fast summary line silently
         # counts one fewer -- the same shape as a suite nothing runs, one step quieter. The three
         # token-efficiency suites were added here for that reason, not because they behave differently.
         Add-Result $name 'skipped' 'suite skipped in -Fast mode'

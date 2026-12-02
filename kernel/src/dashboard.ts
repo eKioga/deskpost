@@ -486,8 +486,8 @@ function repoWorkingTree(body: string): string | null {
 
 /**
  * Every dev Hub builder's run state, as the caller's Desk can see it (kickoffs/s220 row 1; trains meanwhile-review-records,
- * meanwhile-tree-exists). The queue is read as `hub status` reads it (`nextShownLines`), the Outcome as `kickoff next`
- * reads it (`handbackOutcome`). A Hub closed on the caller's Desk is a problem row, never a guessed state.
+ * meanwhile-tree-exists). The queue uses the same reading as `hub status` (`nextShownLines`). The Outcome comes
+ * from the attempt page's Handback (`handbackOutcome`). A Hub closed on the caller's Desk is a problem row, never a guessed state.
  */
 export function builderRunStates(workspace: string, seat: string, now: number = Date.now()): BuilderRunState[] {
   const stateDirectory = path.join(workspace, '.claude');

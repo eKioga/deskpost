@@ -1,7 +1,7 @@
 /**
  * THE GATE BY TIERS (PLAN-powershell-free-development.md, Session 1 items 1-3; kickoffs/s113 rulings 14-15):
  *
- *   node tools/gate.ts --tier commit|cut|push|release [--json] [--no-wait] [--commit <sha>] [--compare-with <old-report-json>]
+ *   node tools/gate.ts --tier commit|cut|push|release [--json] [--no-wait] [--commit <sha>]
  *   npm --prefix kernel run gate -- --tier <tier> ...
  *
  * One line per check with its time (`PASS 6.3s kernel.typecheck`), then the total against the tier's budget
@@ -13,14 +13,11 @@
  *   exit 2  the gate itself failed (an unknown argument, git or a child that could not run, a malformed claim map);
  *   exit 3  waiting refused under --no-wait. The machine-wide lock is on by default; DESKPOST_GATE_SERIAL=0 switches it off for one run.
  *
- * The hook runs the commit tier beside the old gate only on request (DESKPOST_GATE_COMPARE=1). --compare-with
- * appends its observations and exits 0 even on disagreement or new-gate error; the old gate still decides.
- * Missing old check observations remain null.
  * What each tier runs today:
  *   commit   the kernel type check (tsc --noEmit); the claim map's coverage (rule a); the docs gate as it is
  *            (`node tools/docs-gate.ts`, which judges a docs-only commit and says "not docs-only" for any other);
  *            the TypeScript identity/deployment scans; the kernel self-test sections the changed files select
- *            (tools/section-select.mts, rules b-d). Comparisons also honor serial opt-in and fixture lock names.
+ *            (tools/section-select.mts, rules b-d).
  *   push     the commit checks, selected over origin/master..HEAD; required sections are included explicitly.
  *   cut      by hand only: the type check, coverage, docs gate, scans, every ported check (tools/gate-checks.ts) and
  *            every section the platform runs, through kernel/test/run-parallel.ts.
@@ -43,12 +40,11 @@ import { inventoryChecks } from './inventory.mts';
 import { estimateSeconds, parseTimes } from './section-times.mts';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { repositoryNeutralEnv } from '../kernel/src/gitenv.ts';
-import { childEnv, withHookSeat } from '../kernel/test/gate-env.ts';
+import { childEnv, hasWorkingShell, withHookSeat } from '../kernel/test/gate-env.ts';
 import { acquireGateLock, LockError, type GateWait, gateLockOffNotice } from '../kernel/test/gate-lock.ts';
 import { SERIAL_SECTIONS, parseOptions, requiredListRefusals, requiredSectionsVerdict, sectionLimitWarning, runPool, runSection, sectionNumbers, startIdentity, terminateOwnedTree, type PoolItem, type Result } from '../kernel/test/run-parallel.ts';
 import { PORTED_CHECKS } from './gate-checks.ts';
@@ -94,8 +90,8 @@ const RUNNER_LIMIT = 45 * MINUTE;
 class GateError extends Error {}
 let interrupted = false;
 
-const USAGE = 'Usage: node tools/gate.ts --tier commit|cut|push|release [--json] [--no-wait] [--commit <sha>] [--compare-with <old-report-json>] [--require-sections <n,n,...>]; ' +
-  'node tools/gate.ts --sections-log <file> --require-sections <n,n,...>; the hook uses --compare-with only on request (DESKPOST_GATE_COMPARE=1)';
+const USAGE = 'Usage: node tools/gate.ts --tier commit|cut|push|release [--json] [--no-wait] [--commit <sha>] [--require-sections <n,n,...>]; ' +
+  'node tools/gate.ts --sections-log <file> --require-sections <n,n,...>';
 
 /** The required-sections check lives in run-parallel.ts, which a focused self-test run also uses (kickoffs/s140 row 4). */
 function requiredOutcome(logText: string, required: string[], tier: Tier): Outcome {
@@ -103,18 +99,16 @@ function requiredOutcome(logText: string, required: string[], tier: Tier): Outco
   return { check: 'gate.required-sections', tier, status, seconds: null, caught: 'c14: a required section 149 skipped under two green gates', detail };
 }
 
-function parseArgs(argv: string[], platform: string = process.platform): { tier: Tier; json: boolean; commit: string | null; noWait: boolean; requireSections: string[]; sectionsLog: string | null; compare: OldGate | null } {
+function parseArgs(argv: string[], platform: string = process.platform): { tier: Tier; json: boolean; commit: string | null; noWait: boolean; requireSections: string[]; sectionsLog: string | null } {
   let tier: Tier | null = null;
   let json = false;
   let commit: string | null = null;
   let noWait = false;
   let requireSections: string[] = [];
   let sectionsLog: string | null = null;
-  let compare: OldGate | null = null;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
-    if (arg === '--compare-with' && i + 1 < argv.length) compare = oldGate(argv[++i]!);
-    else if (arg === '--require-sections' && i + 1 < argv.length) {
+    if (arg === '--require-sections' && i + 1 < argv.length) {
       const value = argv[++i]!;
       if (!/^\d+(,\d+)*$/.test(value)) throw new GateError(`--require-sections takes section numbers separated by commas, such as 147,148; got '${value}'. ${USAGE}`);
       requireSections = value.split(',');
@@ -131,10 +125,9 @@ function parseArgs(argv: string[], platform: string = process.platform): { tier:
       process.exit(EXIT_PASS);
     } else throw new GateError(`unknown argument '${arg}'. ${USAGE}`);
   }
-  if (compare && (tier !== 'commit' || sectionsLog !== null)) throw new GateError('--compare-with requires --tier commit');
   if (sectionsLog !== null) {
     if (tier !== null || !requireSections.length) throw new GateError(`--sections-log checks a written log against --require-sections, with no --tier. ${USAGE}`);
-    return { tier: 'push', json, commit, noWait, requireSections, sectionsLog, compare };
+    return { tier: 'push', json, commit, noWait, requireSections, sectionsLog };
   }
   if (tier === null) throw new GateError(`name a tier. ${USAGE}`);
   if (requireSections.length && tier !== 'push' && tier !== 'release') {
@@ -144,7 +137,7 @@ function parseArgs(argv: string[], platform: string = process.platform): { tier:
     const refusals = platformRefusals(requireSections, readRootPlatformSkips(root, platform));
     throw new GateError(refusals.length ? refusals.join('; ') : `--require-sections reads the sections.log only the push and release tiers write. ${USAGE}`);
   }
-  return { tier, json, commit, noWait, requireSections, sectionsLog, compare };
+  return { tier, json, commit, noWait, requireSections, sectionsLog };
 }
 
 function git(root: string, args: string[], extraEnv: Record<string, string> = {}): string {
@@ -154,11 +147,17 @@ function git(root: string, args: string[], extraEnv: Record<string, string> = {}
   return ran.stdout ?? '';
 }
 
+/** Git's hook index belongs only to the checkout that invoked the gate. */
+function committingIndexEnv(root: string): Record<string, string> {
+  const index = process.env['GIT_INDEX_FILE'];
+  if (index && path.resolve(root) === path.resolve(git(process.cwd(), ['rev-parse', '--show-toplevel']).trim()))
+    return { GIT_INDEX_FILE: index };
+  return {};
+}
+
 /** Staged text bytes: new files may use CRLF; an existing LF file may not acquire it silently. */
 export function lineEndingProblems(root: string): string[] {
-  const indexEnv: Record<string,string> = {};
-  if (process.env['GIT_INDEX_FILE'] && path.resolve(root) === path.resolve(git(process.cwd(), ['rev-parse','--show-toplevel']).trim()))
-    indexEnv['GIT_INDEX_FILE'] = process.env['GIT_INDEX_FILE'];
+  const indexEnv = committingIndexEnv(root);
   const changed = git(root, ['diff','--cached','--name-only','--diff-filter=ACMR','-z','HEAD'], indexEnv).split('\0').filter(Boolean);
   const existing = new Set(git(root, ['ls-tree','-r','--name-only','-z','HEAD']).split('\0'));
   const problems: string[] = [];
@@ -195,8 +194,10 @@ function runChild(command: string, args: string[], root: string, limit: number, 
   const started = Date.now();
   return new Promise((resolve) => {
     const child = spawn(command, args, { cwd: root, env: { ...childEnv(), ...extraEnv }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-    const identity = child.pid ? startIdentity(child.pid).catch(() => null) : Promise.resolve(null);
+    let identityError = '';
+    const identity = child.pid ? startIdentity(child.pid).catch(error => { identityError = String(error); return null; }) : Promise.resolve(null);
     let output = '';
+    let exitedAt: number | undefined;
     let finished = false;
     let cancelling = false;
     const finish = async (status: number | null, detail = '') => {
@@ -206,12 +207,12 @@ function runChild(command: string, args: string[], root: string, limit: number, 
       child.stdout.destroy(); child.stderr.destroy(); child.unref();
       // The program exits explicitly: drain its identity helper before it can orphan a process in root.
       await identity;
-      resolve({ status, output: output + detail, seconds: (Date.now() - started) / 1000 });
+      resolve({ status: identityError ? 1 : status, output: output + detail + (identityError ? `; process identity failed: ${identityError}` : ''), seconds: (Date.now() - started) / 1000 });
     };
     const end = async (why: string, cancelled: boolean) => {
       if (cancelling) return;
       cancelling = true; if (cancelled) interrupted = true;
-      try { if (child.pid) await terminateOwnedTree(child.pid, started, await identity); }
+      try { if (child.pid) await terminateOwnedTree(child.pid, started, await identity, exitedAt); }
       catch (error) { output += `cleanup failed: ${String(error)}\n`; }
       finish(1, `${why}\n`);
     };
@@ -221,6 +222,7 @@ function runChild(command: string, args: string[], root: string, limit: number, 
     child.stdout.on('data', (chunk) => (output += String(chunk)));
     child.stderr.on('data', (chunk) => (output += String(chunk)));
     child.on('error', (error) => finish(null, error.message));
+    child.on('exit', () => { exitedAt = Date.now(); });
     child.on('close', (status) => { if (!cancelling) finish(status); });
   });
 }
@@ -289,8 +291,9 @@ async function docsGate(root: string, tier: Tier, powerShell = powerShellPresent
 /** What the commit (or --commit <sha>) changed, and the selection rules over it. */
 export function selection(root: string, commit: string | null, outgoing = false): { selection: Selection; changed: string[]; selectedSha: string | null } {
   if (commit === null && !outgoing) {
-    const changed = git(root, ['diff', '--name-only', '--no-renames', '--cached', 'HEAD']).split(/\r?\n/).filter(Boolean);
-    return {selection: stagedSelection(args => git(root, args), true, file => treeFile(root, file)), changed, selectedSha:null};
+    const indexEnv = committingIndexEnv(root);
+    const changed = git(root, ['diff', '--name-only', '--no-renames', '--cached', 'HEAD'], indexEnv).split(/\r?\n/).filter(Boolean);
+    return {selection: stagedSelection(args => git(root, args, indexEnv), true, file => treeFile(root, file)), changed, selectedSha:null};
   }
   const selectedSha = outgoing ? git(root, ['rev-parse', 'origin/master']).trim() : null;
   const range = outgoing ? [selectedSha!, 'HEAD'] : commit === null ? ['--cached', 'HEAD'] : [`${commit}^`, commit];
@@ -307,6 +310,34 @@ export function selection(root: string, commit: string | null, outgoing = false)
     laneSources: sources.slice(1).map(source => ({ ...source, hunks: hunks(source.file) })) }), changed, selectedSha };
 }
 
+/** Match section 510's directory alias check on a newly created directory, even when older aliases survive. */
+function createsShortNames(directory: string): boolean {
+  const probe = fs.mkdtempSync(path.join(directory, 'deskpost-short-name-'));
+  try {
+    const result = spawnSync('cmd.exe', ['/d', '/v:off', '/s', '/c', '"for %I in ("%DESKPOST_SHORT_NAME_PROBE%") do @echo %~sI"'], {
+      env: { ...childEnv(), DESKPOST_SHORT_NAME_PROBE: probe },
+      encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: true, timeout: GIT_LIMIT,
+    });
+    if (result.error || result.status !== 0) throw new Error(result.error?.message || result.stderr.trim() || `cmd.exe exited with status ${result.status}`);
+    const alias = path.win32.basename(result.stdout.trim());
+    return alias !== '' && alias.toLowerCase() !== path.win32.basename(probe).toLowerCase();
+  } finally {
+    fs.rmdirSync(probe);
+  }
+}
+
+export function requireShortNamesForSections(
+  sections: readonly number[], platform: string, directory = path.resolve(os.tmpdir()),
+  probe = createsShortNames,
+): void {
+  if (platform !== 'win32' || !sections.includes(510)) return;
+  const prefix = `section 510 requires Windows short names in the child temporary directory "${directory}"`;
+  let supported: boolean;
+  try { supported = probe(directory); }
+  catch (error) { throw new GateError(`${prefix}: could not probe it: ${error instanceof Error ? error.message : String(error)}`); }
+  if (!supported) throw new GateError(`${prefix}: the volume did not create a short name. Set TEMP and TMP to a directory on a volume that creates short names.`);
+}
+
 async function selftestSections(root: string, tier: Tier, chosen: Selection, workers?: number, platform: string = process.platform, note: (line: string) => void = line => { process.stdout.write(line + '\n'); }): Promise<{ outcome: Outcome; sections: number[] }> {
   const check = 'kernel.selftest (selected sections)';
   const caught = 'every defect the kernel self-test catches, for the sections a commit touches';
@@ -316,13 +347,15 @@ async function selftestSections(root: string, tier: Tier, chosen: Selection, wor
   const policy = skips.size ? applyPlatformSkips(chosen.all ? sectionNumbers(suiteText(path.join(root, SELFTEST_PATH)), '') : chosen.sections, skips) : null;
   if (policy?.line) note(`     ${policy.line}`);
   if (policy && policy.sections.length === 0) return { outcome: { check, tier, status: 'skip', seconds: 0, caught, detail: `every selected section is skipped here: ${policy.line}` }, sections: [] };
+  const sections = policy?.sections ?? (chosen.all ? sectionNumbers(suiteText(path.join(root, SELFTEST_PATH)), '') : chosen.sections);
+  requireShortNamesForSections(sections, platform);
   const env = { LIBRARY_SELFTEST_SECTIONS: policy ? policy.sections.join(',') : chosen.all ? '' : chosen.sections.join(',') };
   const ran = await runChild(process.execPath, [path.join(root, 'kernel', 'test', 'run-parallel.ts'), ...(workers === undefined ? [] : ['--workers', String(workers)])], path.join(root, 'kernel'), RUNNER_LIMIT, env);
   for (const line of ran.output.split(/\r?\n/)) if (/^section (?:\d+|whole) took [\d.]+ s of its [\d.]+ s limit$/.test(line)) process.stderr.write(line + '\n');
   const what = chosen.all ? 'every section' : `sections ${chosen.sections.join(', ')}`;
   const outcome: Outcome = ran.status === 0 ? { check, tier, status: 'pass', seconds: ran.seconds, caught, detail: `${what}: ${lastLines(ran.output, 1)}` }
     : { check, tier, status: 'fail', seconds: ran.seconds, caught, detail: `${what}: ${lastLines(ran.output, 3).slice(0, 1200)}` };
-  return { outcome, sections: policy?.sections ?? (chosen.all ? sectionNumbers(suiteText(path.join(root, SELFTEST_PATH)), '') : chosen.sections) };
+  return { outcome, sections };
 }
 
 /** Keep the changed text in an expensive commit; the runners retain its full selection. */
@@ -376,6 +409,7 @@ async function everyPortedCheck(root: string): Promise<Outcome[]> {
 
 /** The cut and release tiers' self-test: every section the platform policy selects, as run-parallel.ts runs them. */
 async function parallelSections(root: string, tier: Tier): Promise<Outcome> {
+  requireShortNamesForSections(sectionNumbers(suiteText(path.join(root, SELFTEST_PATH)), ''), process.platform);
   const ran = await runChild(process.execPath, [path.join(root, 'kernel', 'test', 'run-parallel.ts')], path.join(root, 'kernel'), RUNNER_LIMIT, { LIBRARY_SELFTEST_SECTIONS: '' });
   const skipped = /^linux: .*$/m.exec(ran.output)?.[0];
   if (skipped) process.stdout.write(`     ${skipped}\n`);
@@ -383,6 +417,11 @@ async function parallelSections(root: string, tier: Tier): Promise<Outcome> {
     check: 'kernel.selftest (every section, run-parallel.ts)', tier, status: ran.status === 0 ? 'pass' : 'fail', seconds: ran.seconds,
     caught: 'every defect the kernel self-test catches', detail: ran.status === 0 ? lastLines(ran.output, 1) : `exit ${ran.status}: ${lastLines(ran.output, 3).slice(0, 1200)}`,
   };
+}
+
+export function pushShellWarning(sections: readonly number[], platform: string, env = childEnv()): string | null {
+  if (platform !== 'win32' || !sections.some(section => section >= 147 && section <= 150) || hasWorkingShell(env)) return null;
+  return 'Sections 147 through 150 lose shell coverage without a working sh on PATH. Add Git for Windows usr/bin to PATH before starting the push gate.';
 }
 
 /**
@@ -397,6 +436,11 @@ async function pushChecks(root: string, say: (outcome: Outcome) => void, note: (
   const policy = applyPlatformSkips([...new Set([...selected, ...requireSections.map(Number)])].sort((a,b) => a-b), readRootPlatformSkips(root, platform));
   if (policy.line) note(`     ${policy.line}`);
   const sections = policy.sections;
+  requireShortNamesForSections(sections, platform);
+  if (tier === 'push') {
+    const warning = pushShellWarning(sections, platform);
+    if (warning) say({ check: 'kernel.selftest shell coverage', tier, status: 'warn', seconds: null, detail: warning, caught: 'shell paths skipped by sections 147 through 150' });
+  }
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'deskpost-push-'));
   fs.mkdirSync(path.join(folder, 'sections'));
   note(`     ${tier} tier: ${sections.length} self-test sections in ${options.workers} slots; exclusive after the barrier: sections ${SERIAL_SECTIONS.join(', ')}. Log: ${folder}`);
@@ -436,38 +480,6 @@ function releaseOnly(): Outcome[] {
 function clock(seconds: number): string {
   const whole = Math.round(seconds);
   return whole < 60 ? `${whole}s` : `${Math.floor(whole / 60)}m ${String(whole % 60).padStart(2, '0')}s`;
-}
-
-interface OldGate { status: Status; seconds: number | null; checks: { check: string; status: Status; seconds?: number | null }[] }
-function oldGate(value: string): OldGate {
-  const parsed = JSON.parse(value) as OldGate;
-  const statuses = ['pass','warn','fail','skip'];
-  if (!parsed || !statuses.includes(parsed.status) || !(parsed.seconds === null || (Number.isFinite(parsed.seconds) && parsed.seconds >= 0)) || !Array.isArray(parsed.checks)
-    || parsed.checks.some(check => !check || typeof check.check !== 'string' || !statuses.includes(check.status))) throw new GateError('--compare-with requires {status, seconds: number|null, checks: [{check,status,seconds?}]}');
-  if (new Set(parsed.checks.map(check => check.check)).size !== parsed.checks.length) throw new GateError('--compare-with repeats a check name');
-  return parsed;
-}
-
-/** A pre-commit has no final commit object yet. Bind the row to its parent and exact staged diff.
- * The handback records the resulting commit SHA beside this identity. Missing old observations stay missing. */
-function compareGates(root: string, old: OldGate, outcomes: Outcome[], seconds: number, exit: number, selection: unknown, error?: string, json = false): void {
-  const output = json ? process.stderr : process.stdout;
-  const normal = (name: string) => name.replace(' (selected sections)', '');
-  const newStatus: Status = exit === 0 ? 'pass' : 'fail';
-  const checks = outcomes.filter(outcome => !outcome.diagnostic).map(outcome => {
-    const prior = old.checks.find(check => normal(check.check) === normal(outcome.check));
-    return { check: normal(outcome.check), old: prior?.status ?? null, new: outcome.status, old_seconds: prior?.seconds ?? null, new_seconds: outcome.seconds };
-  });
-  const disagreements = checks.filter(check => check.old !== null && check.old !== check.new).map(check => check.check);
-  if (old.status !== newStatus) disagreements.unshift('gate verdict');
-  const gaps = old.checks.length ? [] : ['The old hook provides its passing aggregate verdict only; no old per-check observations are available.'];
-  const common = path.resolve(root, git(root, ['rev-parse','--git-common-dir']).trim());
-  const log = path.join(common, 'deskpost-gate-compare.log');
-  const record = { schema: 1, at: new Date().toISOString(), commit: { parent: git(root, ['rev-parse','HEAD']).trim(), staged_diff_sha256: createHash('sha256').update(git(root,['diff','--cached','--binary','--no-ext-diff'])).digest('hex') }, old: {status:old.status,seconds:old.seconds}, new: {status:newStatus,seconds,exit}, checks, selection, disagreements, gaps, ...(error ? {error} : {}) };
-  fs.appendFileSync(log, JSON.stringify(record)+'\n');
-  output.write(`gate comparison appended: ${log}; extra ${seconds.toFixed(1)}s\n`);
-  if (gaps.length) output.write(`WARN: gate comparison: ${gaps.join(' ')}\n`);
-  if (disagreements.length || exit === EXIT_GATE) output.write(`WARN: gate comparison ${exit === EXIT_GATE ? 'new gate failed to run' : 'disagrees'}: ${error ?? disagreements.join(', ')}; the old gate still decides.\n`);
 }
 
 async function scanChecks(root: string): Promise<Outcome[]> {
@@ -555,16 +567,16 @@ async function runTier(argv: string[], tierWait: GateWait | null = null, platfor
     for (const outcome of await settingsChecks(root, chosen.changed)) say(outcome);
     for (const outcome of inventoryChecks(root, options.tier)) say(outcome);
     const earlyFailures = outcomes.filter(outcome => outcome.status === 'fail' && !outcome.diagnostic);
-    if (!options.compare && earlyFailures.length) {
+    if (earlyFailures.length) {
       say({ check: options.tier === 'push' ? 'kernel.selftest' : 'kernel.selftest (selected sections)', tier: options.tier,
         status: 'skip', seconds: 0, detail: `not run: ${earlyFailures.map(outcome => outcome.check).join(', ')} failed first`,
         caught: 'failed early checks must stop the tier before its self-test' });
     } else {
-      // Wait outside the child's run limit; its inherited hold also covers opt-in whole-suite comparisons.
+      // Wait outside the child's run limit. The self-test inherits the hold.
       const lockSay = (line: string) => (options.json ? process.stderr : process.stdout).write(line + '\n');
-      const workers = options.tier === 'commit' && !options.compare ? Math.min(COMMIT_MAX_WORKERS, parseOptions([]).workers) : undefined;
+      const workers = options.tier === 'commit' ? Math.min(COMMIT_MAX_WORKERS, parseOptions([]).workers) : undefined;
       const bounded = workers === undefined ? {selection:chosen.selection,deferred:0,line:null} : boundedCommitSelection(root, chosen.selection, workers);
-      const selectionLock = options.tier === 'commit' && (chosen.selection.all || chosen.selection.sections.length > 0) ? await withHookSeat(() => acquireGateLock(options.compare ? 'commit comparison' : 'commit', options.noWait, lockSay, {exclusive: Boolean(options.compare) && chosen.selection.all})) : null;
+      const selectionLock = options.tier === 'commit' && (chosen.selection.all || chosen.selection.sections.length > 0) ? await withHookSeat(() => acquireGateLock('commit', options.noWait, lockSay)) : null;
       const notice = selectionLock && gateLockOffNotice(selectionLock);
       if (notice) lockSay(notice);
       try {
@@ -615,7 +627,6 @@ async function runTier(argv: string[], tierWait: GateWait | null = null, platfor
     if (overBudget) process.stdout.write(`WARN: the ${options.tier} tier took ${clock(total)}, over its ${clock(budget!)} budget. Over budget is a warning, never a failure.\n`);
   }
   keepRecord(root, report, tierWait, options.json);
-  if (options.compare) { compareGates(root, options.compare, outcomes, total, exit, { ...chosen.selection, changed: chosen.changed, ...recordedSelection }, undefined, options.json); return EXIT_PASS; }
   return exit;
   } finally { clearInterval(memoryTimer); }
 }
@@ -659,15 +670,7 @@ export async function main(argv: string[], platform: string = process.platform):
   const lock = options.tier === 'commit' ? null : await acquireGateLock(options.tier, options.noWait, say, {exclusive: options.tier === 'cut'});
   const notice = lock && gateLockOffNotice(lock);
   if (notice) say(notice);
-  const started=Date.now();
-  try { return await runTier(argv, lock?.wait ?? null, platform); }
-  catch (error) {
-    if (!options.compare) throw error;
-    const root=path.resolve(git(process.cwd(),['rev-parse','--show-toplevel']).trim());
-    compareGates(root,options.compare,[],(Date.now()-started)/1000,EXIT_GATE,null,error instanceof Error?error.message:String(error), options.json);
-    if (options.json) process.stdout.write(JSON.stringify({schema:1,tier:options.tier,exit:EXIT_GATE,error:String(error)})+String.fromCharCode(10));
-    return EXIT_PASS;
-  } finally { await lock?.release(); }
+  try { return await runTier(argv, lock?.wait ?? null, platform); } finally { await lock?.release(); }
 }
 // Run as a program, not when a self-test imports the tier choice above (section 433); a junctioned path is the same file.
 if (process.argv[1] && fs.realpathSync(path.resolve(process.argv[1])) === fs.realpathSync(fileURLToPath(import.meta.url))) main(process.argv.slice(2)).then(

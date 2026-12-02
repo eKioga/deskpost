@@ -20,9 +20,9 @@
  *
  * THE DRIFT RULE (the plan's Risks): this reader was written for the layout LAYOUT names. A line that is not a JSON
  * object, an unknown record type carrying a message, decision or approval key, or a reader message whose content
- * is not text, an image or a tool result refuses the whole count, naming the file and line. Unknown string types
- * with neither key are skipped only when on the known-safe list, tallied in `skipped_records`; all others are
- * tallied by type in `unknown_records` and shown as not judged. A missing or non-string type still refuses.
+ * is not text, an image or a tool result refuses the whole count, naming the file and line. Within the main thread
+ * and date window, unrecognized types on the known-safe list are tallied in `skipped_records`. Other unfamiliar
+ * types without those keys are tallied in `unknown_records`. A missing or non-string type still refuses.
  *
  * `--write` keeps the count as `internal/asks/measure-<ISO week>.json`, atomically; the Desk shows the newest such file
  * as one line and never runs the count (`asksDeskLine`). Codex session logs are not read: their layout is not known.
@@ -130,6 +130,10 @@ export function countAsks(workspace: string, options: AsksOptions = {}): Record<
   if (since > until) throw new AsksRefusal(`--since ${dayText(since)} is after --until ${dayText(until)}.`);
   const start = since.getTime();
   const end = new Date(until.getFullYear(), until.getMonth(), until.getDate() + 1).getTime();
+  const inWindow = (timestamp: unknown) => {
+    const time = Date.parse(String(timestamp ?? ''));
+    return time >= start && time < end;
+  };
   const folder = path.join(transcriptRoot(options.configDirectory), projectFolderName(workspace));
   if (!fs.existsSync(folder)) throw new AsksRefusal(`No Claude Code transcripts for this Library: ${folder} does not exist.`);
 
@@ -165,8 +169,11 @@ export function countAsks(workspace: string, options: AsksOptions = {}): Record<
       if (record === null || typeof record !== 'object' || Array.isArray(record)) throw new AsksRefusal(`${where} is not a JSON object; this count was written for ${LAYOUT}, and nothing was counted.`);
       const type = record['type'];
       if (typeof type === 'string' && !RECORD_TYPES.has(type) && !('message' in record) && !Object.keys(record).some(key => /decision|approval/i.test(key))) {
-        const counts = safeSkips.has(type) ? skippedRecords : unknownRecords;
-        counts.set(type, (counts.get(type) ?? 0) + 1);
+        const safe = safeSkips.has(type);
+        if (!safe || (record['isSidechain'] !== true && inWindow(record['timestamp']))) {
+          const counts = safe ? skippedRecords : unknownRecords;
+          counts.set(type, (counts.get(type) ?? 0) + 1);
+        }
         continue;
       }
       if (typeof type !== 'string' || !RECORD_TYPES.has(type)) {
@@ -180,8 +187,7 @@ export function countAsks(workspace: string, options: AsksOptions = {}): Record<
         if (!shapeKnown) throw new AsksRefusal(`${where} is a user record whose content this count does not know (keys ${Object.keys(record).sort().join(',')}); it was written for ${LAYOUT}, and nothing was counted.`);
       }
       if (type === 'assistant') kickoff = lastKickoff(content) ?? kickoff;
-      const time = Date.parse(String(record['timestamp'] ?? ''));
-      if (Number.isNaN(time) || time < start || time >= end) {
+      if (!inWindow(record['timestamp'])) {
         if (type === 'assistant') before = (before + ' ' + textOf(content)).slice(-CONTEXT_CHARACTERS);
         continue;
       }
@@ -266,7 +272,7 @@ export function asksText(count: Record<string, PsJsonValue>): string {
     `Deskpost refusals: ${count['deskpost_refusals']}`,
     ...DESKPOST_REFUSALS.map((refusal) => `  ${refusal.name}: ${refusals[refusal.name] ?? 0}`),
     `Permission prompts answered: ${prompts.accepted + prompts.rejected} (${prompts.rejected} declined)`,
-    ...(skipped.length ? [`Skipped (unknown type, no message): ${skipped.map(([type, n]) => `${type} ${n}`).join(', ')}`] : []),
+    ...(skipped.length ? [`Skipped known metadata records: ${skipped.map(([type, n]) => `${type} ${n}`).join(', ')}`] : []),
     ...(unknown.length ? [`Unknown records (not judged): ${unknown.map(([type, n]) => `${type} ${n}`).join(', ')}`] : []),
   ].join('\n');
 }
@@ -283,7 +289,7 @@ export function writeAsksMeasure(workspace: string, count: Record<string, PsJson
 }
 
 /** The Desk's one line from the newest stored count, or null when there is none or it cannot be read. */
-export function asksDeskLine(workspace: string): Record<string, PsJsonValue> | null {
+export function asksDeskLine(workspace: string, now = new Date()): Record<string, PsJsonValue> | null {
   const directory = path.join(workspace, 'internal', 'asks');
   let names: string[];
   try {
@@ -299,10 +305,12 @@ export function asksDeskLine(workspace: string): Record<string, PsJsonValue> | n
     const top = kinds[0];
     const refusals = Number(count['auto_mode_refusals']) + Number(count['deskpost_refusals']);
     const label = KINDS.find((kind) => kind.id === top?.[0])?.label ?? 'none';
+    const week = String(count['week']);
+    const heading = week === isoWeek(now) ? 'Asks this week' : `Asks for ${week}`;
     return {
-      week: String(count['week']),
+      week,
       file: `internal/asks/${newest}`,
-      line: `Asks this week: ${Number(count['approvals'])} typed yeses (${label} ${top?.[1] ?? 0}), ${refusals} refusals`,
+      line: `${heading}: ${Number(count['approvals'])} typed yeses (${label} ${top?.[1] ?? 0}), ${refusals} refusals`,
     };
   } catch {
     return null;

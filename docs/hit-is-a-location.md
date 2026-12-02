@@ -176,15 +176,17 @@ by hand in a fresh session, which is how the capture surface was verified advers
 
 ## What this pass proves
 
-**`retrieval.hit-is-a-location` is registered in the gate** and is not a `-SelfTest` suite: it runs
-in `-Fast` too, because it is a second of work and the pre-commit hook is where a dropped rule would
-otherwise ship.
+**`retrieval.hit-is-a-location` was registered in the gate** and is not a `-SelfTest` suite. At the
+time the pre-commit hook ran the PowerShell runner's `-Fast` mode, so the check was registered to
+run in that mode as well as in the full run: it is a second of work, and the hook is where a dropped
+rule would otherwise ship. The hook has since moved to Node; for a commit that stages only
+documents, the check's document half now runs in `node tools/docs-gate.ts`.
 
 **The first mutation sweep found a defect in the check rather than in the code.** Every one of the
 eight mutations fired **nothing**, because the check had been registered inside the `else` branch of
 the `-Fast` conditional along with the self-test suites — so it ran in the full gate and never in the
-pre-commit hook, which is the run that would have caught a dropped rule before it shipped. It is not
-a suite and costs a second; it is registered before that branch now. A mutation that fires nothing is
+hook's `-Fast` run, which is the run that would have caught a dropped rule before it shipped. It is
+not a suite and costs a second, so it was moved before that branch. A mutation that fires nothing is
 a finding, and this is the second time on this phase that the finding was about the harness.
 
 **Nine mutations were then watched red**, on the canary each was aimed at: the three always-on

@@ -13,7 +13,7 @@ export function inventoryChecks(root: string, tier: Tier = 'commit'): Outcome[] 
   const started = performance.now();
   const result = (status: Outcome['status'], detail: string): Outcome[] => [{
     check: 'tools.inventory', tier, status, seconds: (performance.now() - started) / 1000,
-    detail, caught: 'missing, untracked and duplicate inventory paths, section 1952',
+    detail, caught: 'missing, untracked, duplicate and unsupported inventory paths, section 1952',
   }];
   const git = spawnSync('git', ['ls-files', '-z', '--', 'tools'], {cwd: root, env: repositoryNeutralEnv(), encoding: 'utf8', windowsHide: true, timeout: 60_000});
   if (git.status !== 0) return result('fail', 'git ls-files failed: ' + (git.stderr || git.error?.message || String(git.status)).trim());
@@ -22,13 +22,17 @@ export function inventoryChecks(root: string, tier: Tier = 'commit'): Outcome[] 
   let text: string;
   try { text = fs.readFileSync(path.join(root, INVENTORY), 'utf8'); }
   catch (error) { return result('fail', INVENTORY + ': ' + String(error)); }
+  const unsupportedPath = /[\t`]/;
   const rows = new Map<string, number>();
   for (const line of text.split(/\r?\n/)) {
     const match = /^\s*\|\s*`([^`]+)`\s*\|/.exec(line);
     if (match) rows.set(match[1]!, (rows.get(match[1]!) ?? 0) + 1);
   }
   const faults: string[] = [];
-  for (const file of tracked) if (!rows.has(file)) faults.push('tracked file has no row: ' + file);
+  for (const file of tracked) {
+    if (unsupportedPath.test(file)) faults.push('tracked filename contains a tab or backtick: ' + JSON.stringify(file));
+    else if (!rows.has(file)) faults.push('tracked file has no row: ' + file);
+  }
   for (const [file, count] of rows) {
     if (!tracked.has(file)) faults.push('row names an untracked file: ' + file);
     if (count > 1) faults.push('path listed twice: ' + file + ' (' + count + ' rows)');

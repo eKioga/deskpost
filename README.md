@@ -176,15 +176,14 @@ Before anything consequential — publishing, triage, archive, or a reset — it
 preflight with a `plan_id` you approve. Nothing consequential happens without that.
 
 Run the checks yourself any time with `deskpost doctor` in your Library. In a clone of this
-repository, the gate the pre-commit hook fires is:
+repository, the pre-commit hook runs the document checks for a commit that stages only documents,
+and otherwise the commit tier, the checks the staged paths select:
 
 ```powershell
-tools/Invoke-LibraryChecks.ps1 -Fast
+node tools/gate.ts --tier commit
 ```
 
-It takes about twenty seconds. The bare full
-run spawns every helper's self-test and takes twenty minutes or more — a phase gate, not something
-to sit and wait for.
+The full suite is `node tools/gate.ts --tier cut` — a phase gate, not something to sit and wait for.
 
 ## How this is built
 
@@ -204,12 +203,11 @@ what is in them.
 
 ## Roadmap
 
-The current release is **1.7.2**, "Move a Library in one run": choose the Library once, see every blocker on one checklist, and move when ready, with safe cancellation, recovery and confirmed clean-up of unchanged old copies. Releases include Linux arm64 zip files. Seats can share default Books by role or department, and Hub refusals quote the entries that need attention. The full roadmap is [`docs/roadmap.md`](docs/roadmap.md).
+The current release is **1.7.3**, "Deskpost brings hooks and the Basic Memory reader into its own program". On Windows and Linux, the Deskpost program replaces the PowerShell scripts for these tasks. The full roadmap is [`docs/roadmap.md`](docs/roadmap.md).
 In short:
 
 - **Next: builders working from Webtop**, reading and writing the shared collection, alongside the remaining work for builders to share the gate.
-- **Alongside: development without PowerShell.** The tools that build, test and release Deskpost
-  move to TypeScript, and a commit is judged in about two minutes.
+- **Alongside: retire the superseded PowerShell development scripts** now that TypeScript builds and prepares the release.
 - **Exploring:** refreshing a Book from its sources; backups kept in a folder or file you choose;
   and smaller improvements, listed in the roadmap.
 

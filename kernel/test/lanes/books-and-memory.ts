@@ -75,6 +75,7 @@ async function fixture(label: string, extra: string[] = []) {
 async function section1200(): Promise<void> {
   const f = await fixture('1200');
   try {
+    check(f.cli(['book', '--help']).stdout.includes('deskpost shelf new'), '1200: Book help names the Shelf creation command');
     for (const slug of ['empty', 'resume', 'missing']) f.book(slug, slug === 'missing' ? '# Map\n\n[[books/missing/wiki/absent|Absent]]\n' : '# Map\n\nNo local links.\n');
     const empty = f.gated(['shared', 'promote', 'empty']);
     check(empty.exit === 0, `1200: no-links promote finishes: ${empty.stderr}`);
@@ -480,6 +481,19 @@ async function section1217(): Promise<void> {
     equal(r.exit, 0, `1217: preview ${r.stderr}`);
     const route = String(f.json(r)['shared_route'] ?? '');
     check(route.includes('deskpost shared promote') && route.includes('shared new-book'), `1217: connected preview names shared route ${r.stdout}`);
+    // s242: the Shelf deletion's default reason names the destination the publish verifies, this Library's own collection,
+    // never the shared collection that only the gated shared promote reaches; a supplied --reason is kept as given.
+    const own = "Published and verified in this Library's own collection.";
+    equal(String(f.json(r)['local_delete_plan']?.['reason'] ?? ''), own, '1217: publish deletion reason names the verified destination');
+    const supplied = f.cli(['publish', 'demo', '--title', 'Demo', '--summary', 'Publish.', '--reason', 'Kept by hand in collection/books/demo.', '--preflight', '--json']);
+    equal(String(f.json(supplied)['local_delete_plan']?.['reason'] ?? ''), 'Kept by hand in collection/books/demo.', `1217: supplied reason verbatim ${supplied.stderr}`);
+    const batchFile = f.put('batch.json', JSON.stringify({ items: [{ shelf_book_slug: 'demo', book_slug: 'demo', book_title: 'Demo', summary: 'Publish.' }] }));
+    const batch = f.cli(['publish', 'batch', '--plan', batchFile, '--preflight', '--json']);
+    equal(batch.exit, 0, `1217: batch preview ${batch.stderr}`);
+    equal(String(f.json(batch)['items']?.[0]?.['child_plan']?.['local_delete_plan']?.['reason'] ?? ''), own, '1217: batch deletion reason names the verified destination');
+    const { defaultDeleteReason } = await import('../../src/publish.ts');
+    equal(defaultDeleteReason(false), 'Published and verified in the shared collection.', '1217: a shared-backend publish names the shared collection');
+    check(!defaultDeleteReason(true).includes('shared'), '1217: a local publish never names the shared collection');
   } finally { await f.dispose(); }
 }
 
@@ -487,17 +501,17 @@ async function section1218(): Promise<void> {
   const { stripTypeScriptTypes } = await import('node:module');
   const source = fs.readFileSync(path.join(PROGRAM_ROOT, 'kernel/src/shelfcarry.ts'), 'utf8');
   const implementation = source.match(/function carriedBytes\([\s\S]*?\n\}/)![0];
-  const carry = new Function('refuse', stripTypeScriptTypes(implementation) + '; return carriedBytes;')((message: string) => { throw new Error(message); });
+  const carry: (bytes: Buffer) => Buffer = new Function(stripTypeScriptTypes(implementation) + '; return carriedBytes;')();
   for (const tail of ['  go_words: still here\n', '\tgo_words: still here\r\n']) {
-    const bytes = Buffer.from('---\nreview: pending\n---\n' + tail);
-    let output: Buffer | undefined, error = '';
-    try { output = carry(bytes, 'letter.md'); } catch (e) { error = (e as Error).message; }
-    check(output === undefined && error.includes('still has go fields; nothing was carried'), `1218: surviving field refused: ${JSON.stringify(tail)}`);
-    equal(bytes.toString('utf8'), '---\nreview: pending\n---\n' + tail, '1218: input untouched');
+    const original = Buffer.from('---\nreview: pending\ngo_words: old\n---\n' + tail);
+    const bytes = Buffer.from(original);
+    const expected = Buffer.from('---\nreview: pending\n---\n' + tail);
+    check(carry(bytes).equals(expected), `1218: strips only the frontmatter field: ${JSON.stringify(tail)}`);
+    check(bytes.equals(original), '1218: input bytes untouched');
   }
   const ordinary = Buffer.from('---\r\nreview: pending\r\ngo_words: old\r\n---\r\nOrdinary letter.\r\n');
-  const result = carry(ordinary, 'ordinary.md').toString('utf8');
-  check(result.includes('Ordinary letter.') && !result.includes('go_words:'), '1218: ordinary letter carries without go field');
+  const expectedOrdinary = Buffer.from('---\r\nreview: pending\r\n---\r\nOrdinary letter.\r\n');
+  check(carry(ordinary).equals(expectedOrdinary), '1218: ordinary letter carries without go field');
   // Node emits the TypeScript-strip warning on the next turn; leave the suite's result line last.
   await sleep(0);
 }
@@ -513,6 +527,7 @@ async function section1219(): Promise<void> {
     const read = () => { const r = f.cli(['mcp', 'call', 'read_open_book_page', '--slug', 'demo', '--page', 'notes', '--place', 'shared', '--seat', 'first']); return JSON.parse(r.stdout).result.content[0].text as string; };
     const changes = (preview: Record<string, any>, tag: string) => ((preview['diff'] ?? []) as string[]).slice(2).filter((line) => line.startsWith(tag)).map((line) => line.slice(1));
     const cases: { option: string; heading: string; body: string; added: string[]; expected: (before: string) => string }[] = [
+      { option: '--append-section', heading: 'Notes', body: 'More intro.\n', added: ['', 'More intro.'], expected: (before) => before.replace('Intro line.\n\n## One', 'Intro line.\n\nMore intro.\n\n## One') },
       { option: '--append-section', heading: 'One', body: '- second item\n', added: ['- second item'], expected: (before) => before.replace('- first item\n', '- first item\n- second item\n') },
       { option: '--append-section', heading: 'Two', body: 'More prose.\n', added: ['', 'More prose.'], expected: (before) => before.replace('```\n\n## Three', '```\n\nMore prose.\n\n## Three') },
       { option: '--add-section', heading: 'Four', body: 'Added body.\n', added: ['', '## Four', '', 'Added body.'], expected: (before) => before.replace(/\n+$/, '') + '\n\n## Four\n\nAdded body.\n' },
@@ -532,6 +547,10 @@ async function section1219(): Promise<void> {
       equal(read(), one.expected(before), `1219: ${one.option} ${one.heading}: every other byte of the reader's text is equal`);
     }
     const settled = read();
+    f.put('content.md', Array.from({ length: 45 }, (_, at) => 'Added line ' + at).join('\n') + '\n');
+    const long = f.json(f.cli(['shared', 'replace-page', 'demo', 'notes', '--append-section', 'Notes', '--content-path', content, '--seat', 'first', '--preflight', '--json']));
+    equal(long['diff']?.length, 40, '1219: long diff is capped');
+    equal(long['diff_truncated'], true, '1219: long diff discloses truncation');
     const refusals: { why: string; body: string; args: string[]; names: string }[] = [
       { why: 'a level-two heading in the content', body: '## Sneaky\nline\n', args: ['--append-section', 'One'], names: '--append-section' },
       { why: 'a frontmatter block in the content', body: '---\ntitle: notes\n---\nline\n', args: ['--add-section', 'Five'], names: '--add-section' },
@@ -645,6 +664,12 @@ async function section1221(): Promise<void> {
       try { return (await answerReaderTool(context, 'search_open_books', { required: (name) => String(asked[name] ?? ''), optional: (name) => asked[name] ?? null })).text; } catch (error) { return `REFUSED: ${(error as Error).message}`; }
     };
     const both = await search({});
+    for (const slug of ['one', 'two']) {
+      const example = 'read_open_book_page(' + JSON.stringify({ slug, page: 'page', place: 'shared' }) + ')';
+      equal(both.split(example).length - 1, 1, '1221: one example for ' + slug + '/page');
+    }
+    const missing = f.cli(['shared', 'get-page', 'one', 'wiki/page', '--out', path.join(f.root, 'missing.md'), '--seat', 'first']);
+    check(missing.exit !== 0 && missing.stderr.includes('Did you mean one/page?'), '1221: a get-page miss names the Book and canonical path');
     check(both.includes('Needle in one') && both.includes('Needle in two') && !both.includes('Needle in three'), `1221: no books searches every open Book, as before: ${both}`);
     const empty = await search({ books: [] });
     check(empty.startsWith('REFUSED') && empty.includes('at least one open Book slug') && !empty.includes('Needle'), `1221: empty books refuses before searching: ${empty}`);
@@ -789,7 +814,7 @@ async function section1225(): Promise<void> {
     const f = await fixture('1225-' + action, ['--change-before', `bm_write:${first}`, '--change-before', `bm_write:${first + 4}`]);
     try {
       f.put('server/books/demo/wiki/_book.md', '# Demo\n');
-      const mapFile = f.put('server/books/demo/wiki/_index.md', '# Map\n' + (action === 'remove-page' ? '\n- [[books/demo/wiki/page|page]]\n' : ''));
+      const mapFile = f.put('server/books/demo/wiki/_index.md', '# Map\n' + (action === 'remove-page' ? '\n- [[books/demo/wiki/page]] and [[books/demo/wiki/other|Other]]\n- [[books/demo/wiki/page|Page]]\n' : ''));
       const content = f.put('content.md', '# Page\n\nKept unchanged.\n');
       const page = path.join(f.storage, 'books/demo/wiki/page.md');
       if (action === 'remove-page') f.put('server/books/demo/wiki/page.md', '# Page\n\nKept unchanged.\n');
@@ -809,6 +834,11 @@ async function section1225(): Promise<void> {
         const repairArgs = words.slice(1).filter(w => w !== '--preflight');
         const fixed = f.gated(repairArgs);
         equal(fixed.exit, 0, `1225: named repair succeeds ${fixed.stderr}`);
+        equal(f.json(fixed)['status'], 'written', '1225: map-only repair reports written status');
+        if (action === 'remove-page') {
+          const map = fs.readFileSync(mapFile, 'utf8');
+          check(map.includes('[[books/demo/wiki/other|Other]]') && !map.includes('[[books/demo/wiki/page'), '1225: removal keeps the neighboring link');
+        }
       }
       const writes = fs.readFileSync(writesFile, 'utf8').slice(beforeWrites.length).split('\n').map(line => line.split('|')[1]?.replace(/^(?:edit|delete) /, ''));
       check(!writes.includes('books/demo/wiki/page.md'), `1225: ${action} repair sent no page write or removal: ${writes.join(', ')}`);
@@ -817,6 +847,14 @@ async function section1225(): Promise<void> {
       equal(map.includes('[[books/demo/wiki/page|page]]'), action === 'add-page', '1225: repaired map matches page state');
       check(map.includes('another writer'), '1225: concurrent map text preserved');
       equal(fs.existsSync(page) ? fs.readFileSync(page, 'utf8') : null, before, '1225: repair never rewrites the page');
+      if (action === 'add-page') {
+        // The injected conflicts have run. Reuse this Library and server for an ordinary add.
+        const withUnaliased = map + '\n- [[books/demo/wiki/linked]]\n';
+        fs.writeFileSync(mapFile, withUnaliased);
+        const added = f.gated(['shared', 'add-page', 'demo', 'linked', '--content-path', content]);
+        equal(added.exit, 0, '1225: add page with an existing map link');
+        equal(fs.readFileSync(mapFile, 'utf8'), withUnaliased, '1225: existing unaliased link is kept once');
+      }
     } finally { await f.dispose(); }
   }
   check(Date.now() - started < 30000, `1225: focused proof under 30 seconds (${Date.now() - started}ms)`);
@@ -1254,7 +1292,7 @@ async function section1247(): Promise<void> {
 // changed in the archive and one page added at a path the Shelf copy also holds. The restore says the drift and
 // applies; the return refuses without --accept-drift, binds each drifted page with it, keeps each one's old text under
 // internal/shelf-recalls before writing over it, and writes nothing when that copy cannot be made.
-async function recallFixture(label: string) {
+async function recallFixture(label: string, withFoldedPage = false) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `kernel-${label}-`)));
   const env = { LIBRARY_WORKSPACES: path.join(root, 'reg'), LIBRARY_SEAT: 'first', LIBRARY_SEAT_CLAIM: '', LIBRARY_WORKSPACE: '', AI_LIBRARY_MCP_URL: '', AI_LIBRARY_PROJECT_ID: '', LIBRARY_SHARED_COLLECTION_ROOT: '' };
   const lib = path.join(root, 'lib');
@@ -1279,12 +1317,21 @@ async function recallFixture(label: string) {
     equal(cli(['shelf', 'new', 'demo', '--title', 'Demo', '--summary', 'A curated Book.', '--json']).exit, 0, `${label}: Shelf Book`);
     setDesk('shelf/demo');
     put('shelf/demo/wiki/alpha.md', '# Alpha\n\nThe first page.\n');
-    // The nested map sits in a folder of its own: a recall refuses a topic folder whose pages its map folds (Report filed).
-    put('shelf/demo/wiki/topic/_index.md', '# Topic\n\n- [[beta|Beta]]\n');
+    const foldedLink = withFoldedPage ? '- [[topic/folded|Folded]]\n' : '';
+    put('shelf/demo/wiki/topic/_index.md', '# Topic\n\n- [[beta|Beta]]\n' + foldedLink);
+    if (withFoldedPage) put('shelf/demo/wiki/topic/folded.md', '# Folded\n\nA nested page.\n');
     put('shelf/demo/wiki/beta.md', '# Beta\n\nThe second page.\n');
     const exit = gated(['publish', 'demo', '--title', 'Demo', '--summary', 'A curated Book.']);
     check(exit.ran.exit === 0 && !fs.existsSync(at('shelf/demo')), `${label}: the Book did not leave the Shelf: ${said(exit.ran).slice(0, 300)}`);
     setDesk('books/demo');
+    if (withFoldedPage) {
+      const index = 'collection/books/demo/wiki/topic/_index.md';
+      const valid = read(index);
+      put(index, valid.replace('topic/folded|', 'topic/folded-other|'));
+      const missing = gated(['shelf', 'recall', 'demo']).ran;
+      check(missing.exit !== 0 && said(missing).includes('does not list topic/folded'), `${label}: a prefix is not a reachable link`);
+      put(index, valid);
+    }
     const recalled = gated(['shelf', 'recall', 'demo']);
     check(recalled.ran.exit === 0 && fs.existsSync(at('internal/shelf-recalls/demo.json')), `${label}: recall: ${said(recalled.ran).slice(0, 300)}`);
     setDesk('shelf/demo');
@@ -1460,17 +1507,32 @@ function shellWords(line: string, platform: NodeJS.Platform = process.platform):
 }
 
 async function section1250(): Promise<void> {
+  // Unframe Windows words before reading doubled quotes and their adjacent backslashes.
+  const argumentWords = (line: string, platform: NodeJS.Platform = process.platform) => {
+    const words = shellWords(line, platform);
+    if (platform !== 'win32') return words;
+    return words.map(word => word.startsWith('"') && word.endsWith('"')
+      ? word.slice(1, -1).replace(/(\\*)""/g, (_, slashes: string) => slashes.slice(slashes.length / 2) + '"')
+        .replace(/\\+$/, slashes => slashes.slice(slashes.length / 2))
+      : word);
+  };
   // EACH SHELL'S QUOTING IS READ AS THAT SHELL READS IT (kickoffs/s221-r3 row 1): the platform is an argument, so the
   // POSIX form of an apostrophe ('\'') is checked on Windows too, and the doubled form ('') on Linux.
   const { quoteSharedCommandPath } = await import('../../src/sharedwrite.ts');
+  equal(quoteSharedCommandPath('', 'win32'), "'\"\"'", '1250: Windows passes the empty argument to the native command');
+  equal(quoteSharedCommandPath('x y\\', 'win32'), "'\"x y\\\\\"'", '1250: Windows preserves a trailing backslash before the native closing quote');
+  equal(quoteSharedCommandPath('a\\"b c', 'win32'), "'\"a\\\\\"\"b c\"'", '1250: Windows preserves a backslash before a literal double quote');
+  equal(quoteSharedCommandPath('a"b', 'win32'), `'"a""b"'`, '1250: Windows native quoting preserves an embedded double quote');
+  equal(quoteSharedCommandPath('a"b', 'linux'), `'a"b'`, '1250: POSIX single quotes preserve an embedded double quote');
   for (const platform of ['win32', 'linux'] as NodeJS.Platform[]) {
     for (const value of ["A curated Book, the reader's own.", 'plain', 'two  spaces', "it's"]) {
-      const words = shellWords(`deskpost publish refresh demo --summary ${quoteSharedCommandPath(value, platform)} --plan-id x`, platform);
+      const words = argumentWords(`deskpost publish refresh demo --summary ${quoteSharedCommandPath(value, platform)} --plan-id x`, platform);
       check(words.length === 8 && words[5] === value,
         `1250: the ${platform} splitter reads ${JSON.stringify(value)} back as ${JSON.stringify(words)}`);
     }
   }
-  const f = await recallFixture('s221-1250');
+  const f = await recallFixture('s221-1250', true);
+  check(f.read('shelf/demo/wiki/_index.md').includes('[[topic/_index|') && !f.read('shelf/demo/wiki/_index.md').includes('[[topic/folded|'), '1250: recalled page is reachable through its folded topic index');
   // EACH `next` RUNS EXACTLY AS PRINTED (kickoffs/s221-r2 row 2): nothing appended, from a folder outside the fixture
   // Library and with no Library registered, so a command that does not name its Library fails.
   const elsewhere = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-s221-1250-elsewhere-')));
@@ -1478,7 +1540,7 @@ async function section1250(): Promise<void> {
     const commandIn = (text: string) => { const at = text.indexOf('deskpost '); return at < 0 ? '' : text.substring(at); };
     const unregistered = { LIBRARY_WORKSPACES: path.join(elsewhere, 'reg') };
     const asPrinted = (next: string, extra: Record<string, string> = {}) =>
-      (next ? f.bare(shellWords(next).slice(1), elsewhere, { ...extra, ...unregistered }) : { exit: -1, stdout: '', stderr: 'no next' });
+      (next ? f.bare(argumentWords(next).slice(1), elsewhere, { ...extra, ...unregistered }) : { exit: -1, stdout: '', stderr: 'no next' });
     const runNext = (label: string, args: string[], extra: Record<string, string> = {}) => {
       const preview = f.cli([...args, '--preflight', '--json'], extra);
       const next = commandIn(String(f.json(preview)['next'] ?? ''));
@@ -1505,6 +1567,9 @@ async function section1250(): Promise<void> {
     f.setDesk('shelf/demo', 'shelf/notes');
     runNext('shelf describe', ['shelf', 'describe', 'notes', '--summary', 'A summary with spaces, and a comma.']);
     check(f.read('shelf/notes/_catalog-entry.md').includes('A summary with spaces, and a comma.'), '1250: describe did not change the summary');
+    const quotedSummary = 'It\'s a "quoted" summary.';
+    runNext('shelf describe with a quoted summary', ['shelf', 'describe', 'notes', '--summary', quotedSummary]);
+    check(f.read('shelf/notes/_catalog-entry.md').includes(quotedSummary), '1250: describe lost the summary quotes');
     // A RELATIVE `--workspace` (kickoffs/s221-r2 row 2): the preview runs from the fixture's root naming `lib`, and its
     // next, run from another folder, applies to the same Library.
     const relative = f.bare(['shelf', 'describe', 'notes', '--summary', 'Named from a relative path.', '--workspace', 'lib', '--preflight', '--json'], f.root);
@@ -1551,14 +1616,50 @@ async function section1250(): Promise<void> {
     p.book('pages', '# Map\n\n- [[books/pages/wiki/one|One]]\n- [[books/pages/wiki/two|Two]]\n');
     p.put('ws/collection/books/pages/wiki/one.md', '# One\n\nThe first page.\n');
     p.put('ws/collection/books/pages/wiki/two.md', '# Two\n\nThe second page.\n');
+    const promotePlan = p.json(p.cli(['shared', 'promote', 'pages', '--seat', 'first', '--preflight', '--json']));
+    equal(promotePlan['estimated_write_seconds'], 100, '1250: preflight estimates four pages and Catalog');
     const promoted = p.gated(['shared', 'promote', 'pages']);
+    equal(p.json(promoted)['status'], 'written', '1250: finished promotion reports written status');
+    const upkeep = p.gated(['shared', 'upkeep', 'pages', '--seats', 'first']);
+    equal(p.json(upkeep)['status'], 'written', '1250: upkeep grant reports written status');
+    const catalog = JSON.parse(p.cli(['mcp', 'call', 'read_book_catalog', '--location', 'collection', '--seat', 'first']).stdout).result;
+    equal(catalog.content[0].text, 'The local collection is empty. Promoted Books are in the shared collection.', '1250: emptied local catalog names the destination');
     const lines = promoted.stderr.split(/\r?\n/).filter((line) => line.startsWith('Writing page ') || line.startsWith('Wrote '));
     const total = lines.length - 1;
     const inOrder = total >= 4 && lines.slice(0, total).every((line, index) => line.startsWith(`Writing page ${index + 1} of ${total}: books/pages/`));
     check(promoted.exit === 0 && inOrder && lines[total] === `Wrote ${total} pages and the Catalog line.` && ['one.md', 'two.md'].every((page) => lines.some((line) => line.endsWith(`books/pages/wiki/${page}`))),
       `1250: promote did not write one progress line per page in order: ${promoted.exit} ${promoted.stderr.slice(0, 600)}`);
     check(JSON.parse(promoted.stdout)['schema'] !== undefined, `1250: promote --json output is no longer one JSON document: ${promoted.stdout.slice(0, 200)}`);
-  } catch (error) { failures.push('section 1250 promote case stopped early: ' + (error as Error).message); }
+
+    equal(p.cli(['basic-memory', 'open', 'pages', '--seat', 'first']).exit, 0, '1250: open the promoted Book');
+    const heading = 'Reading "as printed" & keeping it whole';
+    const content = p.put('shared section.md', 'A quoted heading survives.\n');
+    const args = ['shared', 'replace-page', 'pages', 'one', '--add-section', heading, '--content-path', content, '--seat', 'first'];
+    const preview = p.cli([...args, '--preflight']);
+    const next = String(p.json(preview)['next'] ?? '');
+    check(preview.exit === 0 && next.startsWith('deskpost shared replace-page '),
+      `1250: the shared replace-page preview did not name its apply command: ${preview.stderr || preview.stdout.slice(0, 400)}`);
+    if (next.startsWith('deskpost shared replace-page ')) {
+      const apply = argumentWords(next).slice(1);
+      equal(apply[apply.indexOf('--add-section') + 1], heading, '1250: the printed heading is one unchanged argument');
+      const applied = p.cli(apply);
+      equal(applied.exit, 0, `1250: shared replace-page apply command: ${applied.stderr}`);
+      check(fs.readFileSync(path.join(p.storage, 'books/pages/wiki/one.md'), 'utf8').includes(`## ${heading}\n`),
+        '1250: replace-page lost the quotes in the heading');
+    }
+    if (process.platform === 'win32') {
+      for (const heading of ['@heading', '-name.part']) {
+        const preflight = p.cli(['shared', 'replace-page', 'pages', 'one', '--add-section', heading,
+          '--content-path', content, '--seat', 'first', '--preflight']);
+        check(preflight.exit === 0 && String(p.json(preflight)['next']).includes("--add-section '" + heading + "' "),
+          '1250: quote the heading that PowerShell would interpret: ' + heading);
+      }
+      const expansion = p.cli(['shared', 'replace-page', 'pages', 'one', '--add-section', 'A "literal" percent %NAME%',
+        '--content-path', content, '--seat', 'first', '--preflight']);
+      check(expansion.exit === 0 && typeof p.json(expansion)['plan_id'] === 'string' && p.json(expansion)['next'] === undefined,
+        '1250: the preview keeps its plan without printing a command the Windows shim would expand');
+    }
+  } catch (error) { failures.push('section 1250 promote/replace case stopped early: ' + (error as Error).message); }
   finally { await p.dispose(); }
 }
 
@@ -1597,6 +1698,330 @@ async function section1251(): Promise<void> {
     equal(f.read('collection/books/demo/wiki/alpha.md'), shelfAlpha, '1251: the collection alpha.md did not stay as it was');
   } catch (error) { failures.push('section 1251 stopped early: ' + (error as Error).message); }
   finally { await f.dispose(); }
+}
+
+// --- 1252. SHARED BOOK REFRESH BINDS AND VERIFIES THE LIVE TREE (w57). --------------------------------------------------
+async function section1252(): Promise<void> {
+  const { readWriteLedger } = await import('../../src/checkpoint.ts');
+  const { pageManifestDigest, psSortCompare, splitFrontmatter } = await import('../../src/publish.ts');
+  const wiki = 'books/live/wiki';
+  const root = '---\ntitle: _book\ntype: note\npermalink: books/live/wiki/book\nbook_version: "9.2"\nplanned_page_count: 1\npage_manifest_sha256: old\napproved_plan_id: from-shelf\nsource_digest_sha256: original\nsource_boundary: shelf/live/wiki\npublication_state: complete\ntags: []\n---\n\n# Live';
+  const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+  for (const scenario of ['normal', 'rendered', 'stale-metadata', 'stale-count', 'stale-digest', 'late-edit', 'missing-folder']) {
+    const faults = scenario === 'stale-metadata' ? ['--stale-book-metadata']
+      : scenario === 'stale-count' ? ['--stale-book-field', 'planned_page_count']
+      : scenario === 'stale-digest' ? ['--stale-book-field', 'page_manifest_sha256']
+      : scenario === 'late-edit' ? ['--late-book-page', `${wiki}/nested/beta.md`]
+      : scenario === 'missing-folder' ? ['--malformed-list', 'not-found:2'] : [];
+    const f = await fixture(`1252-${scenario}`, faults);
+    try {
+      const read = (page: string) => fs.readFileSync(path.join(f.storage, page), 'utf8');
+      const readRoot = () => read(`${wiki}/_book.md`);
+      const catalog = read('books/README.md');
+      const initialRoot = scenario === 'rendered' ? root.replace('tags: []\n', '').replace('title: _book\n', 'tags: []\ntitle: _book\n') + '\n' : root;
+      f.put(`server/${wiki}/_book.md`, initialRoot);
+      const pageText = (page: string, body: string) => `---\npermalink: ${wiki}/${page.replace('_', '')}\n---\n\n${body}`;
+      const storePage = (page: string, body: string) => f.put(`server/${wiki}/${page}.md`, pageText(page, body));
+      storePage('_index', '# Map\n');
+      const sources = [['Guide', '\n# Guide\n\n'], ['2024-notes', '# Notes\r\nMore notes\r\n'], ['a-b', '# Hyphen'], ['aa', '# Letters']];
+      for (const [page, body] of sources) storePage(page!, body!);
+      storePage('nested/beta', '# Beta');
+      const thread = `w57-refresh-${scenario}`;
+      const env = { CODEX_THREAD_ID: thread, CLAUDE_CODE_SESSION_ID: '' };
+      const committed = () => readWriteLedger(f.workspace, thread).entries.filter(entry => entry.state === 'committed');
+      const writeCalls = () => read('.calls.log').trim().split('\n').map(line => JSON.parse(line))
+        .filter(row => ['bm_write', 'bm_edit', 'bm_delete', 'bm_move'].includes(row.tool));
+      const command = ['shared', 'refresh', 'live'];
+      const run = (args: string[], flags: string[]) => f.cli([...args, '--seat', 'first', '--json', ...flags], env);
+      const preview = (args = command) => run(args, ['--preflight']);
+      const apply = (id: string, args = command) => run(args, ['--user-confirmed', '--plan-id', id]);
+      const first = preview();
+      equal(writeCalls().length, 0, '1252: preview sends no writes');
+      equal(committed().length, 0, '1252: preview commits no ledger target');
+      if (scenario === 'missing-folder') {
+        check(first.exit !== 0 && /nested/.test(first.stderr + first.stdout), '1252: a listed nested folder that disappears refuses');
+        check(!fs.existsSync(path.join(f.storage, '_deskpost', 'changes', 'live')), '1252: missing folder writes no record');
+        continue;
+      }
+      check(first.exit === 0, `1252: preview works with only the connected Book: ${first.stderr}`);
+      const plan = f.json(first);
+      check(typeof plan.plan_id === 'string', '1252: preview binds the live tree');
+      storePage('nested/beta', '# Changed');
+      const stale = apply(String(plan.plan_id));
+      check(stale.exit !== 0 && /plan_id/.test(stale.stderr), '1252: nested edit invalidates the plan');
+      check(!fs.existsSync(path.join(f.storage, '_deskpost', 'changes', 'live')), '1252: stale plan writes no record');
+      equal(writeCalls().length, 0, '1252: stale plan writes nothing remotely');
+      equal(committed().length, 0, '1252: stale plan commits no target');
+      const fresh = f.json(preview());
+      const records = [['_book', scenario === 'rendered' ? '# Live\n' : '# Live'], ['_index', '# Map\n'],
+        ...[...sources, ['nested/beta', '# Changed']].sort(([left], [right]) => psSortCompare(left!, right!))];
+      const manifest = pageManifestDigest(records.map(([page, body]) => ({
+        path: `${wiki}/${page}.md`, source: null, sha256: digest(page === '_book' || page === '_index' ? body! : splitFrontmatter(pageText(page!, body!)).body),
+      })));
+      if (scenario === 'normal' || scenario === 'rendered') {
+        equal(fresh.metadata?.page_manifest_sha256?.after, manifest, '1252: manifest follows publisher order and body rules');
+      }
+      const done = apply(String(fresh.plan_id));
+      const receipt = f.json(done);
+      if (scenario === 'stale-metadata') {
+        check(done.exit !== 0 && /unsettled/.test(done.stderr + done.stdout), '1252: matching body with stale metadata stays unsettled');
+        equal(writeCalls().filter(row => row.args.includes('expected_checksum')).length, 1, '1252: uncertain target write was sent once');
+        equal(readRoot(), root, '1252: uncertain target still has stale frontmatter and the expected body');
+        equal(committed().length, 0, '1252: unsettled write commits no target');
+        continue;
+      }
+      if (scenario === 'late-edit') {
+        const said = done.stderr + done.stdout;
+        check(done.exit !== 0 && said.includes('nested/beta.md') && /record.*stays/.test(said), '1252: edit after apply read refuses and names retained record');
+        equal(readRoot(), root, '1252: late edit leaves metadata untouched');
+        const changeFolder = path.join(f.storage, '_deskpost', 'changes', 'live');
+        check(fs.existsSync(changeFolder) && fs.readdirSync(changeFolder).some(file => /-[0-9a-f]{8}\.md$/.test(file)),
+          '1252: late edit keeps the change record');
+        equal(committed().length, 0, '1252: late edit commits no target');
+        equal(writeCalls().filter(row => row.args.includes('expected_checksum')).length, 0, '1252: late edit sends no conditional write');
+        continue;
+      }
+      if (scenario === 'stale-count' || scenario === 'stale-digest') {
+        check(done.exit !== 0 && /does not read back as written/.test(done.stderr + done.stdout), '1252: readback refuses ' + scenario);
+        equal(committed().length, 0, '1252: failed readback commits no target for ' + scenario);
+        continue;
+      }
+      equal(receipt.verdict, 'written', `1252: refresh verifies its write: ${done.stderr}`);
+      equal(receipt.page, `${wiki}/_book.md`, '1252: canonical receipt target');
+      if (receipt.verdict !== 'written') continue;
+      const renderedRoot = scenario === 'rendered' ? root.replace('permalink: books/live/wiki/book\n', 'permalink: books/live/wiki/book\ntags: []\n').replace('publication_state: complete\ntags: []', 'publication_state: complete') : root;
+      equal(readRoot(), renderedRoot.replace('planned_page_count: 1', `planned_page_count: ${records.length}`).replace('page_manifest_sha256: old', `page_manifest_sha256: ${manifest}`),
+        '1252: only the two generated fields change');
+      equal(JSON.stringify(committed().map(entry => entry.targets?.map(({kind, name, page, where}) => ({kind, name, page, where})))),
+        JSON.stringify([[{kind: 'book', name: 'live', page: '_book', where: 'shared'}]]), '1252: closeout attributes exactly the metadata page');
+      if (scenario === 'normal') {
+        const count = writeCalls().length;
+        equal(f.json(apply(String(f.json(preview()).plan_id))).status, 'unchanged', '1252: repeated refresh is unchanged');
+        equal(writeCalls().length, count, '1252: unchanged refresh sends no write');
+        equal(committed().length, 1, '1252: unchanged refresh commits no target');
+      }
+      for (const [page, body] of records.slice(1)) equal(read(`${wiki}/${page}.md`), pageText(page!, body!), '1252: keeps ' + page);
+      equal(read('books/README.md'), catalog, '1252: keeps the Catalog');
+      const reconcile = f.json(f.cli(['shared', 'reconcile', 'live', '--json'], env));
+      equal(reconcile.counts?.current, 1, '1252: reconcile sees the metadata-only write as current');
+      const restore = String(receipt.restore).split(' ').slice(1);
+      const restored = apply(String(f.json(preview(restore)).plan_id), restore);
+      equal(f.json(restored).verdict, 'written', `1252: receipt restore runs: ${restored.stderr}`);
+      equal(readRoot(), renderedRoot, '1252: restore puts the old metadata and body back');
+      const reserved = preview(['shared', 'replace-page', 'live', '_book', '--from-change', String(receipt.record_id), '--base']);
+      check(reserved.exit !== 0 && /must not name the Book metadata page/.test(reserved.stderr + reserved.stdout), '1252: ordinary replacement keeps _book reserved');
+    } finally { await f.dispose(); }
+  }
+}
+
+async function section1253(): Promise<void> {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-reader-launch-hooks-'));
+  try {
+    const workspace = path.join(root, 'ws');
+    const env = { LIBRARY_WORKSPACE: '', LIBRARY_WORKSPACES: path.join(root, 'reg'), LIBRARY_SEAT: '',
+      LIBRARY_SEAT_CLAIM: '', CLAUDE_CONFIG_DIR: path.join(root, 'claude-config'),
+      AI_LIBRARY_MCP_URL: '', AI_LIBRARY_PROJECT_ID: '' };
+    equal(runCli(['init', workspace, '--registry-root', env.LIBRARY_WORKSPACES], { cwd: root, env }).exit, 0,
+      '1253: init for mcp serve');
+    const state = path.join(workspace, '.claude');
+    const settings = (file: string, hooks: { command: string; args?: string[] }[]) =>
+      fs.writeFileSync(path.join(state, file), JSON.stringify({
+        hooks: { PreToolUse: [{ hooks: hooks.map((hook) => ({ type: 'command', ...hook })) }] },
+      }));
+    const basicMemory = { command: '"C:/program/bin/library" hook basic-memory-read' };
+    const shelf = { command: 'node', args: ['C:/program/kernel/src/cli.ts', 'hook', 'shelf-read'] };
+    const request = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }) + '\n';
+    const launch = () => runCli(['mcp', 'serve', '--workspace', workspace], { cwd: root, env, input: request });
+    settings('settings.json', [basicMemory, shelf]);
+    settings('settings.local.json', [basicMemory, { ...shelf, args: ['C:/program/kernel/src/cli.ts', 'hook', 'shell-shelf-read'] }]);
+    const shadowed = launch();
+    equal(shadowed.exit, 0, '1253: mcp serve starts with shadowing');
+    check(shadowed.stderr.includes('settings.local.json declares its own hooks block and does not register: hook shelf-read')
+      && !shadowed.stderr.includes('guard hook not registered:') && !shadowed.stderr.includes('.ps1'),
+    `1253: only the shadowed Shelf guard is named by its verb: ${shadowed.stderr.trim()}`);
+    equal(JSON.parse(shadowed.stdout).id, 1, '1253: stdout remains JSON-RPC');
+
+    settings('settings.local.json', [basicMemory, shelf]);
+    equal(launch().stderr, '', '1253: kernel binary and source registrations count');
+
+    fs.unlinkSync(path.join(state, 'settings.json'));
+    const basicMemoryScript = path.join(root, 'hooks', 'Guard-BasicMemoryRead.ps1');
+    const shelfScript = path.join(root, 'hooks', 'Guard-ShelfBookRead.ps1');
+    // Registration metadata only. Neither script is invoked.
+    settings('settings.local.json', [
+      { command: 'powershell.exe', args: ['-File', basicMemoryScript] },
+      { command: `powershell.exe -File "${shelfScript}"` },
+    ]);
+    const legacy = launch();
+    equal(legacy.exit, 0, '1253: mcp serve starts with script-only settings');
+    check(['basic-memory-read', 'shelf-read'].every(verb => legacy.stderr.includes('guard hook not registered: hook ' + verb)),
+      '1253: scripts do not satisfy either kernel hook check: ' + legacy.stderr);
+    check(legacy.stderr.includes('settings.local.json declares its own hooks block and does not register: hook basic-memory-read, hook shelf-read'),
+      '1253: the local hooks block shadows both required verbs: ' + legacy.stderr);
+    const reply = JSON.parse(legacy.stdout);
+    check(reply.jsonrpc === '2.0' && reply.id === 1 && reply.result?.serverInfo,
+      '1253: script-only metadata preserves the initialize reply: ' + legacy.stdout);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function section1397(): Promise<void> {
+  const { resolveCollectionId, resolveMcpUrl } = await import('../../src/basicmemory.ts');
+  const f = await fixture('1397');
+  try {
+    const seat = ['--seat', 'first'];
+    const openShelf = ['desk', 'open', 'book', 'advice', '--location', 'shelf'];
+    const body = f.put('page.md', '# Advice fixture\n');
+    const created = f.cli(['shelf', 'new', 'advice', '--title', 'Advice', '--summary', 'Route fixture.', '--json']);
+    equal(created.exit, 0, '1397: create curated Shelf Book');
+    const shelfRoute = 'deskpost desk open book advice --location shelf';
+    equal(f.json(created).next, 'Add pages with deskpost book add-page advice <page> --content-path <file>, which needs the Book open: ' + shelfRoute + '.',
+      '1397: creation names the writer and the desk route');
+    const shelfPage = path.join(f.workspace, 'shelf', 'advice', 'wiki', 'page.md');
+    const hook = runCli(['hook', 'shelf-read', '--workspace', f.workspace, ...seat], {
+      cwd: f.root, input: JSON.stringify({ tool_name: 'Read', tool_input: { file_path: path.join(path.dirname(shelfPage), '_index.md') } }),
+    });
+    const denied = f.json(hook).hookSpecificOutput;
+    check(hook.exit === 0 && denied?.permissionDecision === 'deny' && denied.permissionDecisionReason.includes(shelfRoute),
+      '1397: the closed Shelf guard denies and names the desk route: ' + hook.stdout + hook.stderr);
+
+    const read = (place: string, slug: string) => f.json(f.cli([
+      'mcp', 'call', 'read_open_book_page', '--slug', slug, '--page', 'page', '--place', place, ...seat,
+    ])).result;
+    f.put('ws/.claude/seats/first/.open-books', 'books/advice\n');
+    const missing = read('collection', 'advice');
+    check(missing?.isError && missing.content[0].text.includes('This Book is not in the collection') && missing.content[0].text.includes(shelfRoute),
+      '1397: stale collection entry points to the Shelf: ' + JSON.stringify(missing));
+    equal(f.cli([...openShelf, ...seat]).exit, 0, '1397: follow the Shelf open route');
+    const addShelf = ['book', 'add-page', 'advice', 'page', '--content-path', body, ...seat];
+    const shelfPreview = f.cli([...addShelf, '--preflight', '--json']);
+    check(shelfPreview.exit === 0 && f.json(shelfPreview).page === 'shelf/advice/wiki/page.md' && !fs.existsSync(shelfPage),
+      '1397: Shelf writer preview names the exact target and writes nothing: ' + shelfPreview.stderr);
+    const added = f.cli(addShelf);
+    equal(added.exit, 0, '1397: follow the Shelf writer route: ' + added.stderr);
+    const shelved = read('shelf', 'advice');
+    check(!shelved?.isError && shelved?.content[0].text.includes('# Advice fixture'), '1397: read back the Shelf page');
+
+    f.book('local');
+    const wrong = f.cli(['book', 'add-page', 'local', 'page', '--content-path', body, ...seat]);
+    check(wrong.exit !== 0 && wrong.stderr.includes('deskpost collection add-page local page --content-path <file> --preflight, then --user-confirmed --plan-id <id>'),
+      '1397: wrong writer names the exact gated route: ' + wrong.stderr);
+    equal(f.cli(['desk', 'open', 'book', 'local', '--location', 'collection', ...seat]).exit, 0, '1397: open the collection Book');
+    const written = f.gated(['collection', 'add-page', 'local', 'page', '--content-path', body]);
+    equal(written.exit, 0, '1397: follow the collection writer route: ' + written.stderr);
+    const local = read('collection', 'local');
+    check(!local?.isError && local?.content[0].text.includes('# Advice fixture'), '1397: read back the collection page');
+
+    const markerPath = path.join(f.workspace, '.library', 'workspace.json');
+    const connected = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+    const unconnected = { ...connected };
+    delete unconnected.connections;
+    const marker = (value: unknown) => f.put('ws/.library/workspace.json', JSON.stringify(value));
+    marker(unconnected);
+    const refused = (action: () => unknown, expected: string) => {
+      let message = '';
+      try { action(); } catch (error) { message = (error as Error).message; }
+      equal(message, expected, '1397: resolver refusal');
+    };
+    refused(() => resolveMcpUrl(f.workspace),
+      'This Library has no Basic Memory connection, so there is nothing to talk to. Connect one with `deskpost basic-memory setup --url <url> --collection <name>`. The Library itself needs no connection.');
+    const collectionName = 'stand-in-collection';
+    const collectionId = 'aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa';
+    const endpoint = connected.connections.basic_memory.url;
+    const connection = ['basic-memory', 'setup', '--url', endpoint, '--collection', collectionName];
+    const uninitialised = path.join(f.root, 'uninitialised');
+    fs.mkdirSync(uninitialised);
+    const initEnv = { LIBRARY_WORKSPACES: path.join(f.root, 'registry') };
+    const needsInit = runCli([...connection, '--workspace', uninitialised], { cwd: f.root, env: initEnv });
+    const { hostRemedies, REMEDY_HOST } = await import('../../src/remedy.ts');
+    const remedyHost = process.platform === 'win32' && KERNEL_COMMAND.length === 1 && /\.exe$/i.test(KERNEL_COMMAND[0]!)
+      ? 'win32-compiled'
+      : REMEDY_HOST;
+    const expectedRefusal = hostRemedies('has no workspace marker, so it is not a Library. Run library init first.', remedyHost);
+    check(needsInit.exit !== 0 && needsInit.stderr.includes(expectedRefusal),
+      '1397: uninitialised workspace names the init route: ' + needsInit.stderr);
+    equal(runCli(['init', uninitialised, '--registry-root', initEnv.LIBRARY_WORKSPACES], { cwd: f.root, env: initEnv }).exit,
+      0, '1397: follow the init route in the new fixture directory');
+    const retried = runCli([...connection, '--workspace', uninitialised], { cwd: f.root, env: initEnv });
+    equal(retried.exit, 0, '1397: the refused setup works after init: ' + retried.stderr);
+    equal(resolveCollectionId(uninitialised), collectionId, '1397: setup records the fake collection in the new marker');
+    equal(f.cli(connection).exit, 0, '1397: follow the connection setup route with the fake endpoint');
+    equal(resolveMcpUrl(f.workspace), endpoint, '1397: read back the saved endpoint');
+    equal(resolveCollectionId(f.workspace), collectionId, '1397: resolve the name stand-in-collection to the fake server UUID');
+    equal(f.cli(['basic-memory', 'setup', '--shared-writes', 'off']).exit, 0, '1397: disable writes on the connected fixture');
+    const enabled = ['basic-memory', 'setup', '--shared-writes', 'on'];
+    const sharedPreview = () => f.cli(['shared', 'new-book', 'refused', '--title', 'Refused', '--summary', 'Fixture.', '--preflight', ...seat]);
+    const off = sharedPreview();
+    check(off.exit !== 0 && off.stderr.includes('deskpost basic-memory setup --shared-writes on. Nothing was written.'),
+      '1397: shared writer names the opt-in route: ' + off.stderr);
+    check(!fs.existsSync(path.join(f.storage, 'books', 'refused')), '1397: refusal writes no shared Book');
+
+    marker({ ...unconnected, backend: 'basic-memory', collection_id: collectionId });
+    const legacyCollectionId = process.env['AI_LIBRARY_PROJECT_ID'];
+    delete process.env['AI_LIBRARY_PROJECT_ID'];
+    try {
+      refused(() => resolveCollectionId(f.workspace),
+        'No collection id is configured, so no shared Book or Project Hub can be addressed. Set AI_LIBRARY_PROJECT_ID to the collection id.');
+    } finally {
+      if (legacyCollectionId !== undefined) process.env['AI_LIBRARY_PROJECT_ID'] = legacyCollectionId;
+    }
+    f.put('ws/.claude/.library-project', collectionId);
+    const attached = (args: string[]) => runCli([...args, '--workspace', f.workspace], {
+      cwd: f.root, env: { LIBRARY_WORKSPACE: '', LIBRARY_WORKSPACES: path.join(f.root, 'registry'),
+        LIBRARY_SEAT: '', LIBRARY_SEAT_CLAIM: '', AI_LIBRARY_MCP_URL: '', AI_LIBRARY_PROJECT_ID: '', LIBRARY_SHARED_COLLECTION_ROOT: '' },
+    });
+    const noEndpoint = attached(['mcp', 'call', 'read_book_catalog', '--location', 'shared', ...seat]);
+    const noEndpointReply = f.json(noEndpoint).result;
+    check(noEndpointReply?.isError && noEndpointReply.content[0].text.includes('Set AI_LIBRARY_MCP_URL to the endpoint URL.'),
+      '1397: attached reader names the missing endpoint variable: ' + noEndpoint.stdout + noEndpoint.stderr);
+    const owner = ['collection', 'owner'];
+    const confused = attached([...owner, '--acquire', '--release']);
+    check(confused.exit !== 0 && confused.stderr.includes('Run one of deskpost collection owner --acquire, deskpost collection owner --release or deskpost collection owner --status.'),
+      '1397: owner refusal names the three operations: ' + confused.stderr);
+    check(!fs.existsSync(path.join(f.storage, '.owner')), '1397: conflicting owner options write no record');
+
+    f.put('ws/.claude/.library-mcp-url', endpoint);
+    f.put('ws/.claude/.library-shared-root', f.storage);
+    const acquired = attached([...owner, '--acquire', '--json']);
+    check(acquired.exit === 0 && f.json(acquired).outcome === 'acquired', '1397: follow the owner acquire route: ' + acquired.stderr);
+    check(fs.existsSync(path.join(f.storage, '.owner')), '1397: the acquire route writes to the checked record directory');
+    equal(f.json(attached([...owner, '--status', '--json'])).role, 'writable', '1397: owner status reads back the claim');
+    const released = attached([...owner, '--release', '--json']);
+    check(released.exit === 0 && f.json(released).outcome === 'released', '1397: follow the owner release route: ' + released.stderr);
+
+    marker(connected);
+    equal(f.cli(['basic-memory', 'setup', '--shared-writes', 'off']).exit, 0, '1397: restore the local fixture with writes disabled');
+    equal(f.cli(enabled).exit, 0, '1397: follow the opt-in route');
+    equal(sharedPreview().exit, 0, '1397: shared preview succeeds after opt-in');
+    check(!fs.existsSync(path.join(f.storage, 'books', 'refused')), '1397: successful preview writes no shared Book');
+    const sharedCreated = f.gated(['shared', 'new-book', 'refused', '--title', 'Refused', '--summary', 'Fixture.']);
+    check(sharedCreated.exit === 0 && fs.existsSync(path.join(f.storage, 'books', 'refused', 'wiki', '_book.md')),
+      '1397: applying the route writes to the checked server path: ' + sharedCreated.stderr);
+
+    const settings = f.put('launch-state/settings.json', '{"hooks":{}}\n');
+    const launchReader = () => runCli(['mcp', 'serve', '--workspace', f.workspace, '--state-directory', path.dirname(settings)], {
+      cwd: f.root, env: { CLAUDE_CONFIG_DIR: path.join(f.root, 'claude-config') },
+      input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }) + '\n',
+    });
+    const launch = launchReader();
+    equal(launch.exit, 0, '1397: mcp serve starts with an empty hooks block');
+    check(['basic-memory-read', 'shelf-read'].every(verb => launch.stderr.includes('guard hook not registered: hook ' + verb)),
+      '1397: stderr names both missing kernel hook verbs: ' + launch.stderr);
+    const reply = f.json(launch);
+    check(reply.jsonrpc === '2.0' && reply.id === 1 && reply.result?.serverInfo,
+      '1397: initialize reply reaches stdout: ' + launch.stdout);
+    const binary = path.join(f.root, 'bin', process.platform === 'win32' ? 'library.exe' : 'library');
+    const source = path.join(f.root, 'kernel', 'src', 'cli.ts');
+    fs.writeFileSync(settings, JSON.stringify({ hooks: { PreToolUse: [{ hooks: [
+      { type: 'command', command: `"${binary}" hook basic-memory-read` },
+      { type: 'command', command: 'node', args: [source, 'hook', 'shelf-read'] },
+    ] }] } }));
+    const registered = launchReader();
+    equal(registered.exit, 0, '1397: mcp serve starts with both kernel hooks');
+    equal(registered.stderr, '', '1397: native paths for the binary and source registrations satisfy the launch check');
+    equal(f.json(registered).id, 1, '1397: current hooks preserve the initialize reply');
+  } finally { await f.dispose(); }
 }
 
 export async function runLane(h: Harness): Promise<void> {
@@ -1683,5 +2108,8 @@ if (selected(1248) && prerequisite(1248, () => !isCompiled(), 'requires source s
 if (selected(1249) && prerequisite(1249, () => !isCompiled(), 'requires source stand-in')) await section1249();
 if (selected(1250) && prerequisite(1250, () => !isCompiled(), 'requires source stand-in')) await section1250();
 if (selected(1251) && prerequisite(1251, () => !isCompiled(), 'requires source stand-in')) await section1251();
+if (selected(1252) && prerequisite(1252, () => !isCompiled(), 'requires source stand-in')) await section1252();
+if (selected(1253)) await section1253();
+if (selected(1397) && prerequisite(1397, () => !isCompiled(), 'requires source stand-in')) await section1397();
 
 }

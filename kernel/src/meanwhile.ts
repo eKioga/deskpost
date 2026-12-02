@@ -1,4 +1,5 @@
 /** Prepare a read-only side-work request from the same facts both harnesses display. */
+import fs from 'node:fs';
 import path from 'node:path';
 import { dashboardReport } from './dashboard.ts';
 import { readSeatRegistry } from './desk.ts';
@@ -17,6 +18,27 @@ function records(value: PsJsonValue | undefined): Record<string, PsJsonValue>[] 
 }
 
 const plain = (text: string) => text.replace(/[\x00-\x1f\x7f-\x9f]/g, '');
+
+/**
+ * A KICKOFF'S HEADINGS (kickoffs/s236 row 14): the recognized sections `sectionStarts` finds, and a column-zero `PARTS:`
+ * outside a fence, which that reader does not know, in page order. A fence opens on a line starting with three backticks
+ * or tildes, as before, and closes only on a line starting with the same marker character (kickoffs/s239 row 2), so a
+ * `~~~` line inside a backtick fence does not end it. `sectionStarts` reads the page with the fenced lines blanked.
+ */
+function kickoffHeadings(page: string): string[] {
+  let marker = '';
+  const visible = toLines(page).map(line => {
+    const fence = /^(?:```|~~~)/.exec(line)?.[0][0];
+    if (marker) { if (fence === marker) marker = ''; return null; }
+    if (fence) { marker = fence; return null; }
+    return line;
+  });
+  const found = sectionStarts(visible.map(line => line ?? '').join('\n')).map(heading => ({ name: heading.name, line: heading.line }));
+  visible.forEach((line, index) => {
+    if (line !== null && /^PARTS:/.test(line)) found.push({ name: 'PARTS', line: index });
+  });
+  return found.sort((a, b) => a.line - b.line).map(heading => heading.name);
+}
 const shown = (count: number | null) => count ?? 'not read';
 
 export function meanwhilePrepare(workspace: string, seat: string, now = Date.now()) {
@@ -48,6 +70,19 @@ export function meanwhilePrepare(workspace: string, seat: string, now = Date.now
   };
 
   const localId = String(readMarker(workspace)?.['id'] ?? '').toLowerCase();
+  // AN UNREADABLE REPORTS FOLDER IS NOT AN EMPTY ONE (kickoffs/s236 row 14): its count and late Reports say not read. A
+  // missing folder is not read either while a Reports Book is catalogued (kickoffs/s239 row 2), so it never counts zero.
+  const reportsNotes = path.join(workspace, 'shelf', 'reports', 'wiki', 'notes');
+  // With no wiki folder the Desk drops the Book, and the inventory read below then refuses, so its late Reports stay not read.
+  const reportsCatalogued = records(report.desk?.capture_books).some(book => book['slug'] === 'reports');
+  const reportsReadable = read('Reports notes', () => {
+    try { fs.readdirSync(reportsNotes); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(`shelf/reports/wiki/notes cannot be read: ${(error as Error).message}`);
+      if (reportsCatalogued) throw new Error('shelf/reports/wiki/notes is missing, though the Desk catalogues a Reports Book');
+    }
+    return true;
+  }) ?? false;
   const inventory = report.builders?.some(row => row.state === 'handed back' || row.state === 'reviewed')
     ? read('late Reports', () => {
       const inventory = triageInventory(workspace);
@@ -62,7 +97,13 @@ export function meanwhilePrepare(workspace: string, seat: string, now = Date.now
     const page = row.current ? hubPage(row.hub, `kickoffs/${row.current}`) : null;
     const title = page ? /^# [ \t]*(.+)$/m.exec(page)?.[1]?.trim() ?? null : null;
     if (page != null && title === null && kickoff) problem(kickoff, 'the page has no title');
-    const headings = page == null ? null : sectionStarts(page).map(heading => heading.name);
+    const headings = page == null ? null : kickoffHeadings(page);
+    // THE BRANCH FROM THE ATTEMPT PAGE (kickoffs/s236 row 14), never assumed from the unit's name; unknown when unwritten.
+    const attempt = row.attempt_page ? hubPage(row.hub, row.attempt_page) ?? null : null;
+    const branch = row.current ? /\bbranch:?\s+`([^`]+)`/i.exec(attempt ?? '')?.[1] ?? null : null;
+    if (row.state === 'running' && row.minutes_running == null && kickoff) {
+      problem(kickoff, 'the running time was not read: no journal records when the attempt page was written');
+    }
     const body = row.state === undefined ? null : root(row.hub);
     const lines = body === null ? [] : toLines(body);
     const tree = body === null ? null : read(`projects/${row.hub}/_project ## Repo`, () =>
@@ -75,11 +116,23 @@ export function meanwhilePrepare(workspace: string, seat: string, now = Date.now
       const handback = fromBuilder?.filter(note => note['book'] === 'letters' &&
         String(note['title']).startsWith(`${row.current} handback: `))
         .map(note => Date.parse(String(note['captured']))).filter(Number.isFinite).sort((a, b) => b - a)[0];
-      if (handback === undefined) problem(row.source, `${row.current} handback letter time was not read`);
-      else late_reports = fromBuilder!.filter(note => note['book'] === 'reports' && Date.parse(String(note['captured'])) > handback)
+      // NO HANDBACK LETTER (kickoffs/s236 row 14): say so, and count from the attempt page's last change when it was read.
+      let since = handback;
+      if (inventory !== null && since === undefined) {
+        let changed: number | undefined;
+        if (row.attempt_page) {
+          try { changed = fs.statSync(path.join(workspace, 'collection', 'projects', row.hub, row.attempt_page + '.md')).mtimeMs; } catch { changed = undefined; }
+        }
+        problem(row.source, changed === undefined
+          ? `no ${row.current} handback letter was found and no attempt page was read, so late Reports were not read`
+          : `no ${row.current} handback letter was found; Reports are counted from the attempt page's last change instead`);
+        since = changed;
+      } else if (since === undefined) problem(row.source, `${row.current} handback letter time was not read`);
+      if (since === undefined || !reportsReadable) { /* not read */ }
+      else late_reports = fromBuilder!.filter(note => note['book'] === 'reports' && Date.parse(String(note['captured'])) > since!)
         .map(note => ({ page: note['page']!, title: note['title']!, captured: note['captured']! }));
     }
-    return { ...row, kickoff, title, headings, tree, branch: row.current ? `int/${row.current}` : null,
+    return { ...row, kickoff, title, headings, tree, branch,
       waiting: row.queue?.filter(id => id !== row.current) ?? null, late_reports };
   }) ?? null;
   const active = runs?.filter(run => run.current && run.state !== 'reviewed') ?? null;
@@ -91,13 +144,13 @@ export function meanwhilePrepare(workspace: string, seat: string, now = Date.now
   const reportsPending = captureBooks.find(book => book['slug'] === 'reports')?.['pending_count'];
   const lettersPending = letters && !Array.isArray(letters) && typeof letters === 'object' ? letters['count'] : null;
   const counts = {
-    reports: typeof reportsPending === 'number' ? reportsPending : null,
+    reports: typeof reportsPending === 'number' && reportsReadable ? reportsPending : null,
     letters: typeof lettersPending === 'number' ? lettersPending : null,
     needs_you: report.needs_you?.count ?? null,
     hub_over_limit: report.hub_over_limit?.pages.length ?? null,
     closeout: report.closeout,
   };
-  if (counts.reports === null) problem('Reports pending', 'the Desk has no Reports count');
+  if (counts.reports === null) problem('Reports pending', reportsReadable ? 'the Desk has no Reports count' : 'the Reports folder was not read');
   if (counts.letters === null) problem('letters pending', 'the Desk has no letter count');
   if (hub === null) problem('seat registry', `${seat} has no registered Hub`);
   const ownRoot = hub === null ? null : root(hub);
@@ -112,7 +165,7 @@ export function meanwhilePrepare(workspace: string, seat: string, now = Date.now
       request.push(`Kickoff: ${plain(run.title ?? 'not read')} [[${run.kickoff}]]`);
       if (run.attempt_page) request.push(`Attempt: [[projects/${run.hub}/${run.attempt_page}]]${run.outcome ? ' with a ## Handback' : ''}`);
       if (run.state === 'running') request.push(`Minutes running: ${shown(run.minutes_running ?? null)}`);
-      request.push(`The branch is ${run.branch}; never move it while the run lasts.`);
+      request.push(run.branch ? `The branch is ${plain(run.branch)}; never move it while the run lasts.` : 'The branch is unknown: the attempt page names none. Never move the builder’s branch while the run lasts.');
     }
     request.push(`Working tree: ${plain(run.tree ?? 'not read')}`, `Written and not started: ${run.waiting?.join(', ') || (run.waiting ? 'none' : 'not read')}`);
     if (run.outcome) request.push(`Reports filed after the handback letter: ${run.late_reports?.map(note => `${plain(String(note.title))} (reports/${note.page})`).join(', ') || (run.late_reports ? 'none' : 'not read')}`);

@@ -11,7 +11,6 @@
 #     node tools/gate.ts --tier cut
 #
 # Installed via:  git config core.hooksPath .githooks
-# Invoke-LibraryChecks asserts that installation, so an uninstalled hook fails the full suite.
 
 # THE MACHINE'S OWN DESKPOST STAYS OUT OF THE GATE (PLAN-migrate-to-deskpost-dev.md, Q6). A commit made from a seat
 # inherits the seat's LIBRARY_WORKSPACE, LIBRARY_SEAT and LIBRARY_SEAT_CLAIM, and its launcher puts the installed
@@ -28,8 +27,23 @@ old_ifs=$IFS
 IFS=:
 for entry in $PATH; do
     [ -n "$entry" ] || continue
-    [ -f "$entry/deskpost.cmd" ] && continue
-    [ -f "$entry/deskpost" ] && continue
+    if [ -f "$entry/deskpost.cmd" ] || [ -f "$entry/deskpost" ]; then
+        if [ -z "${DESKPOST_KERNEL:-}" ]; then
+            if command -v cygpath >/dev/null 2>&1; then
+                reader="$entry/../current/bin/library.exe"
+                if [ -f "$reader" ]; then
+                    DESKPOST_KERNEL=$(cygpath -m "$reader" 2>/dev/null || true)
+                fi
+            else
+                reader="$entry/../current/bin/library"
+                if [ -f "$reader" ]; then
+                    DESKPOST_KERNEL="$reader"
+                fi
+            fi
+            if [ -n "${DESKPOST_KERNEL:-}" ]; then export DESKPOST_KERNEL; fi
+        fi
+        continue
+    fi
     clean_path="${clean_path:+$clean_path:}$entry"
 done
 IFS=$old_ifs
@@ -64,8 +78,8 @@ fi
 
 # A DOCS-ONLY COMMIT RUNS ONLY THE DOCUMENT CHECKS (S104 row 0b; Eric, 2026-10-08: "do we need this gate?").
 # tools/docs-gate.ts decides from the staged paths: 0 is its checks passed, 3 is one failed, 4 is "not docs only".
-# Anything else -- node missing, the file missing, a crash -- is never a pass: the full runner below runs, as it
-# did before this gate existed. The rule for what counts as a document is in the file's header.
+# Anything else -- the file missing, a crash -- is never a pass: the commit tier below runs, as for any code commit.
+# The rule for what counts as a document is in the file's header.
 LIBRARY_WORKSPACE= LIBRARY_SEAT= LIBRARY_SEAT_CLAIM= DESKPOST_LAUNCHER_PID= PATH="$clean_path" node tools/docs-gate.ts
 docs_status=$?
 if [ $docs_status -eq 0 ]; then
@@ -92,18 +106,6 @@ status=$?
 if [ $status -ne 0 ]; then
     echo "pre-commit: the commit tier failed. Commit aborted."
     exit 1
-fi
-
-# C25: ask with DESKPOST_GATE_COMPARE=1 git commit ...; observational, never blocks.
-# Off by default per Eric, 2026-10-15: c24 row 3 added 35 min 45 s.
-# Git's sh exposes SECONDS from hook startup (docs probe included); elsewhere time is unknown.
-if [ "${DESKPOST_GATE_COMPARE:-}" = "1" ]; then
-    LIBRARY_WORKSPACE= LIBRARY_SEAT= LIBRARY_SEAT_CLAIM= DESKPOST_LAUNCHER_PID= PATH="$clean_path" \
-        node tools/gate.ts --tier commit --compare-with "{\"status\":\"pass\",\"seconds\":${SECONDS:-null},\"checks\":[]}"
-    compare_status=$?
-    if [ $compare_status -ne 0 ]; then
-        echo "WARN: the new gate comparison could not finish (exit $compare_status); the old passing gate still decides."
-    fi
 fi
 
 exit 0

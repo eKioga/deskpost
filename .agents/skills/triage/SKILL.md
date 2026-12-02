@@ -5,6 +5,9 @@ description: Use when asked to triage, sort or clear Reports.
 
 # Triage Reports
 
+For Deskpost Reports, the Standard and the `report-triage` intake procedure govern admission and placement.
+A Deskpost triager uses the `report-triage` skill for that intake (step 5 below).
+
 A Report is a claim to verify against the code. Follow library-help's
 `references/capture-and-triage.md` where it differs from this method.
 Run commands from the Library folder and pass drafted text and actions from files.
@@ -35,14 +38,19 @@ Run commands from the Library folder and pass drafted text and actions from file
    - **left open**: why it is unsettled and its exact closing condition;
    - **noted**: about a seat's own working tools, when it stopped no run, gave no
      wrong answer and misled no seat; state its claim and close without a train item.
-5. A confirmed defect a user would meet, or one that stopped a run, gets a train
-   item unless `train_items` already names one that covers it. Use that item when
-   present; otherwise add one with `deskpost train add` in `lane:fixes`, citing the
-   triage record as its source. Name who met the defect. A working-tool observation
-   that stopped nothing stays in the record without an item.
+5. For a Deskpost Report, every confirmed defect is a candidate for the train;
+   take it through `report-triage`'s intake. Record the intake decision. An admitted
+   candidate widens the item `train_items` names when one covers it, or becomes a new
+   item, and is placed on the map in the same turn; a candidate that is not admitted
+   stays on the record with the reason. For another project, a confirmed defect a
+   user would meet, or one that stopped a run, follows that project's intake rules;
+   where they allow it, use the item `train_items` names, or add one with
+   `deskpost train add`, citing the triage record as its source. Name who met the
+   defect. A `noted` working-tool observation stays in the record without an
+   item.
 6. Record every verdict on `record.hub` as a dated `notes/` page, using
    `deskpost hub edit <hub> --mode new-page --page notes/<date>-<topic> --content-path <file>`.
-   Use `{{now}}` for the time. Include each Report's title, filer, verdict,
+   Write the time as `{now}`, which the writer fills with its own clock. Include each Report's title, filer, verdict,
    evidence, train item or other disposition, and each open closing condition.
    When `record.classes_page` is set, read it through the validated reader and
    include `Class:` and `Missed by:` for each confirmed defect by its rules.

@@ -109,7 +109,7 @@ Seats can now share default Books by role or department. Ask the Librarian to pr
 
 Ask "what is open on this project?" for the Hub's live state: `deskpost hub status <slug>` checks the records named in Now and Next and says when a source is unavailable. A return briefing includes that view. Hub readers agree on comments, so text hidden in a comment is not treated as current work.
 
-When an item is finished, ask the Librarian to close it. `deskpost hub edit <slug> --mode close-item --match-text "<unique text>"` moves the whole item word for word into history and leaves a pointer; it does not discard the record. Builder Hubs can queue up to three Kickoffs in order. `deskpost kickoff next` continues only when the finished unit, closeout, matching approval and context checks allow it; a queue never approves a new action by itself.
+When an item is finished, ask the Librarian to close it. `deskpost hub edit <slug> --mode close-item --match-text "<unique text>"` moves the whole item word for word into history and leaves a pointer; it does not discard the record. Builder Hubs can queue up to three Kickoffs in order. Each one starts only when you type `Run <id>` in a fresh builder session; a queue never approves a new action by itself.
 
 Program output keeps your wording and punctuation as typed.
 
@@ -161,8 +161,7 @@ yes, and it names any Library it left behind. Only a Library the install does no
 `deskpost init <folder>` afterwards. `deskpost rollback` switches the program back and names the
 lines to restore in each Library by hand; it does not rewrite a Library.
 
-From 1.3.2 the program and its hooks no longer start PowerShell while you work. On Windows,
-PowerShell is still used by the installer, and by a Library connected to Basic Memory.
+From 1.7.3, Deskpost uses its own program for its hooks and Basic Memory reader on Windows and Linux. The Windows PowerShell installer forwarder is still available.
 
 ## A Library still on the PowerShell tools
 

@@ -23,7 +23,7 @@ import { spawnSync } from 'node:child_process';
 import { parseArguments } from './argv.ts';
 import { argumentTable } from './verbs.ts';
 import { field } from './guards.ts';
-import { readSeatRegistry } from './desk.ts';
+import { orphanedSeatPhraseIn, readSeatRegistry } from './desk.ts';
 import { resolveSeatName } from './seatdesk.ts';
 import { getSeatClaimState, readSeatActivity } from './seatclaim.ts';
 import { currentAgentProcessId } from './procstart.ts';
@@ -61,11 +61,15 @@ function servedSection(): string | null {
   }
 }
 
-/** One seat's liveness, or a named failure to read it: a binding that cannot be parsed must not take the roster down. */
-function seatStateLabel(stateDirectory: string, seat: string, agentPid: number): string {
+/**
+ * One seat's liveness, or a named failure to read it: a binding that cannot be parsed must not take the roster down.
+ * A STALE RECORD SAYS SO, with its release preview run in this Library (kickoffs/s234); a live agent's words are unchanged.
+ */
+function seatStateLabel(stateDirectory: string, seat: string, agentPid: number, workspace: string): string {
   try {
     const state = getSeatClaimState(stateDirectory, seat, agentPid);
     if (state.state === 'held' && state.thisAgent) return 'held by this conversation';
+    if (state.state === 'orphaned' && state.agentAbsent) return `orphaned: seat '${seat}' ${orphanedSeatPhraseIn(state, workspace)}`;
     if (state.state === 'orphaned') return 'orphaned (agent alive, claim holder gone)';
     return state.state;
   } catch (error) {
@@ -74,13 +78,13 @@ function seatStateLabel(stateDirectory: string, seat: string, agentPid: number):
 }
 
 /** The roster, read now rather than remembered. */
-export function seatRoster(stateDirectory: string, agentPid: number): string {
+export function seatRoster(stateDirectory: string, agentPid: number, workspace = path.dirname(stateDirectory)): string {
   const entries = [...readSeatRegistry(stateDirectory)].sort((left, right) => (left.seat < right.seat ? -1 : left.seat > right.seat ? 1 : 0));
   if (!entries.length) return 'No seat exists in this Library yet. Ask the reader what they are working on, then create the first seat with the confirmed route above.';
   const rows = entries.map((entry) => {
     const activity = readSeatActivity(stateDirectory, entry.seat);
     const lastSeen = activity !== null && typeof activity['last_seen_utc'] === 'string' ? `  last active ${activity['last_seen_utc']}` : '';
-    return `  ${entry.seat}  ->  project ${entry.project}  [${seatStateLabel(stateDirectory, entry.seat, agentPid)}]${lastSeen}`;
+    return `  ${entry.seat}  ->  project ${entry.project}  [${seatStateLabel(stateDirectory, entry.seat, agentPid, workspace)}]${lastSeen}`;
   });
   return 'The seats in this Library, read now rather than remembered:\n' + rows.join('\n');
 }
@@ -164,7 +168,7 @@ export function runSeatStartVerb(argv: string[], stdinText: string): string {
       if (!prior.length) {
         add('This conversation is being resumed and holds no seat, and no seat records having been sat at by it.');
         add(servedSection());
-        add(seatRoster(stateDirectory, agentPid));
+        add(seatRoster(stateDirectory, agentPid, workspace));
       } else {
         const wanted = prior[0]!.seat;
         const entry = readSeatRegistry(stateDirectory).find((row) => row.seat === wanted) ?? null;
@@ -182,6 +186,9 @@ export function runSeatStartVerb(argv: string[], stdinText: string): string {
             } else {
               refusal = `Seat '${wanted}' is the one this conversation last held and it is free, but binding it failed: ${failed}`;
             }
+          } else if (state.state === 'orphaned' && state.agentAbsent) {
+            // A STALE RECORD (kickoffs/s234): no conversation can re-bind it, so the refusal names the release preview.
+            refusal = `Seat '${wanted}' is the one this conversation last held. It ${orphanedSeatPhraseIn(state, workspace)}.`;
           } else if (state.state === 'orphaned') {
             refusal =
               `Seat '${wanted}' is the one this conversation last held. It is bound to agent process ` +
@@ -195,7 +202,7 @@ export function runSeatStartVerb(argv: string[], stdinText: string): string {
         if (refusal) {
           add(refusal);
           add(servedSection());
-          add(seatRoster(stateDirectory, agentPid));
+          add(seatRoster(stateDirectory, agentPid, workspace));
         } else if (prior.length > 1) {
           add(`This conversation also has a record at ${prior.slice(1).map((row) => `'${row.seat}'`).join(', ')}. The most recent was taken; nothing else moved.`);
         }
@@ -204,7 +211,7 @@ export function runSeatStartVerb(argv: string[], stdinText: string): string {
       // startup, clear, fork, or a source not yet named: a fresh start, the safe default.
       add('Virtual Desk: this session holds no seat.');
       add(servedSection());
-      add(seatRoster(stateDirectory, agentPid));
+      add(seatRoster(stateDirectory, agentPid, workspace));
     }
   } catch (error) {
     add(

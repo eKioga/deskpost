@@ -1,7 +1,9 @@
 # The Dev Loop: the orchestrator's page
 
-The orchestrator seat reads this page to write and review a Kickoff, give out work by usage, assemble its own
-integration branch and set up a seat. A build seat runs its Kickoff from [the builder's page](dev-session-loop.md),
+The Deskpost Standard governs its contracts, and Eric's signed `orchestrator-handbook/the-loop` governs the manifest loop wherever these repository instructions still describe an earlier procedure.
+
+The orchestrator seat reads this page to write and review a Kickoff, carry out separately authorized integration
+and set up a seat. A build seat runs its Kickoff from [the builder's page](dev-session-loop.md),
 which also holds what both roles share (the roles, the session shape, messages, the CHARTER and the gates). What
 the loop has not proved, its limits and the records behind its rules are on [history and limits](dev-loop-history.md).
 
@@ -31,10 +33,8 @@ builder **only** as a Kickoff (Eric, 2026-10-11): not by letter, message or a li
 
 **A builder Hub queues up to three Kickoffs** (`PLAN-hub-redesign.md` amendment A1, 2026-11-17). On a dev Hub (one
 with `## Repo`), `## Next` holds up to three pending Run pointers; `hub edit` refuses a fourth, and every other Hub
-keeps one. Page order is run order: the builder opens only the first (`deskpost kickoff check --open <id>`), and
-needs-you shows the first and counts the rest. **Chaining:** write `CHAIN: yes` in a Kickoff's header only for a Kickoff
-on another branch from the one before it whose rows wait on no review, and only when the one before it says it too.
-Then a builder whose `deskpost kickoff next` answers start runs it in the same session (the builder's page, Close).
+keeps one. Aim for two independent pending manifests per builder. Page order is run order: the builder opens only the
+first (`deskpost kickoff check --open <id>`), and needs-you shows the first and counts the rest.
 
 **A Kickoff is write-once by rule, not by construction.** (Decision, 2026-09-29) `new-page` refuses to overwrite, but other
 modes can still edit a page, so no seat edits a `kickoffs/` page after creating it. A revision is a
@@ -45,17 +45,23 @@ folder, `D:/dev/scratch/deskpost/<id>-r<n>/`; its OPEN accepts a unit branch at 
 Before posting a revision, the orchestrator reads the builder's checkout (branch, commits past base and evidence
 folder) and puts what it found in the dry-run line.
 The orchestrator revises only a Kickoff no builder has started: first it reads the builder's Hub for an attempt page
-naming that Kickoff (Eric, 2026-10-29). Once one exists, the Kickoff stands as Eric approved it, and a change is a
-follow-up Kickoff after its handback (c13, 2026-10-13: r2 replaced the pointer one minute after the
-builder's yes for r1).
+naming that Kickoff (Eric, 2026-10-29). Once an attempt exists, keep the approved page as it is. In c13 on
+2026-10-13, r2 replaced the pointer one minute after the builder's yes for r1. For a Must found after handback
+while the pull request is open, post a correction on the existing branch from the exact candidate tip. Its builder
+runs the same `node tools/land.mts --open int/<unit>`, which pushes that branch and updates the open pull request
+instead of opening another. Its self-review reads the whole unit diff, the correction's range first. Each confirmed
+Must is fixed inside the charter with its proofs rerun; a Must that needs work outside the charter stops the opener,
+for a correction as for a new unit, and the builder hands back with the finding.
 
 **Every Kickoff starts from [the one-page template](kickoff-template.md).** Fill the block in a file and run
 `node tools/kickoff-check.mts <file> --train <register file>` before `hub edit --mode new-page --content-path <file>`.
 Run that check in a clean detached checkout at the Kickoff's pinned base: `git worktree add --detach <path> <base-sha>`.
 Then give its `kernel/node_modules` a junction to an existing checkout's dependencies with
 `New-Item -ItemType Junction -Path <path>/kernel/node_modules -Target <existing-checkout>/kernel/node_modules`.
-For a handback, make the detached checkout at its tip instead, set `LIBRARY_SELFTEST_SECTIONS` to its named sections
-and run `node test/run-parallel.ts` from that checkout's `kernel/`. Never run either proof in the orchestrator's own worktree.
+At handback, check the recorded row proofs against the Kickoff. Rerun a particular proof in a clean detached checkout
+at the relevant commit when needed to settle a finding. For a named self-test, set `LIBRARY_SELFTEST_SECTIONS`
+to its section and run `node test/run-parallel.ts` from that checkout's `kernel/`. Never run either proof in the
+orchestrator's own worktree.
 
 Seven headings are required, in order: `TRAIN`, `WHY NOW`, `OWNS PATHS`, `STAY OUT OF`, `ROWS`, `CHARTER`, `CLOSE`.
 The checker also recognizes `SIZE`, `OWNS`, `WHERE THINGS STAND`, `MERGE`, `COMMANDS`, `NOT CHARTERED`, `RULES`,
@@ -73,7 +79,7 @@ OWNS PATHS lists whole files, one backticked path or pattern per bullet; sensiti
 Use optional OWNS for parts of files, section allocations and pins, and MERGE for each branch's base, tip and gate
 digest, in merge order. A clean non-fast-forward merge runs `commit-msg` (the identity scan), without pre-commit;
 only a hand-finished merge's commit runs pre-commit. MERGE records the identity line, and the push
-tier judges the outgoing range. A gate digest is the summary at that tip and `git config core.bare`,
+tier judges the outgoing range. A gate digest is the summary at that tip,
 never a hash or a digest from before a rebase. Put unit-specific setup in OPEN, exceptional decisions in STANDING ANSWERS and command families
 in COMMANDS when needed. The builder's OPEN, yes, rules, default limits and CLOSE live in
 [the session loop](dev-session-loop.md); copying them into each Kickoff adds no authority. A section must carry its
@@ -87,58 +93,55 @@ A row that runs a step against a published release names a route the orchestrato
 line it printed (Report, 2026-10-14). c17's row 3 piped input into 1.4.4's `menu --plain`, which answers only a terminal, and the release
 attempt parked on it; c18's answers file was the route that worked.
 
-**A row that waits says what it can catch here** (Decision, 2026-11-03;
-`PLAN-checks-earn-their-wait.md` U7). A row that runs a hook over every section, a push tier, a matrix,
-a build, compiled sections, an upgrade or Linux run, or that asks for a second read, adds `Catches here:`
-and what that wait can find in this unit's own change, in a few words. A wait whose line can name nothing
-in this change is not chartered. A revision carries over every proof whose inputs did not change
+A revision carries over every proof whose inputs did not change
 (`docs/releasing.md`, "What a changed candidate voids"). WHY NOW carries one bullet,
 `**How this could cost time later:**`, naming the likeliest way this unit wastes a run and what stops it.
 
-Before writing OWNS, the orchestrator finds the existing tests, fixtures and generated files that pin what the rows will
-change (a count, an inventory, a probe table, a fixture's copy list: `git grep` for the changed names and counts at
-the base) and names each in OWNS with its pins, so the yes at OPEN already covers them (Eric, 2026-10-15). c21 stopped for section 8's
-probe table, c22 for sections 21, 39, 109, 216 and 219, each a pin its own change moved. A row that adds a step to
-`.githooks/pre-commit` names in OWNS every self-test section that copies the hook (`git grep -n "githooks/pre-commit"
-kernel/test/selftest.ts` at the base: sections 270, 577, 579 and 595 to 597 at s180's base), since each needs a
-stand-in for the new step (c106, 2026-11-03).
+For a hand-written Kickoff, the orchestrator traces pins before posting and names them in OWNS so OPEN covers them
+(Eric, 2026-10-15). For a drafted manifest, the builder traces pins while planning. Search the base with `git grep`
+for the names and counts the rows change, including tests, fixtures and generated files. In earlier runs, c21 stopped
+for section 8's probe table and c22 for sections 21, 39, 109, 216 and 219. Each had a pin its own change moved.
+When a row adds a step to `.githooks/pre-commit`, each self-test that copies the hook needs a stand-in for the new step.
+In c106 on 2026-11-03, the search to use was `git grep -n "githooks/pre-commit" kernel/test/selftest.ts`.
+At s180's base it found sections 270, 577, 579 and 595 to 597.
 
 
 **A required read is one the builder can open.** (Report, 2026-10-12) Its own Hub, a letter addressed to it, or a file at a named
 SHA in the checkout. Another seat's Hub is closed on the builder's Desk and the reader refuses it, so a
 Kickoff names the copy the builder can read (that seat's handback letter) instead (S118, 2026-10-12).
 
-**Lean Kickoffs** (Decision, 2026-10-21; `kernel/src` grew from 38,581 lines on 2026-10-01 to 61,671 by 2026-10-21,
-much of it specified on the orchestrator's pages). Each row answers three things before it is written: why it must exist
-(the Report, ruling or plan step); what already does it, by `file:line`, or "nothing, searched: <command>"; and its
-smallest form (a deletion, a fixture change or a reuse before a new helper, verb, option or section). Each Kickoff
-adds `NOT BUILDING:` (what was asked or tempting and left out, and why) and `NET LINES:` (expected `kernel/src`
-lines added minus removed); the orchestrator's review compares the Handback's measured `--shortstat` with it. Never cut
-to save lines: validation at trust boundaries, data-loss handling, security, a section's negative control.
+**A hand-written Kickoff stays lean** (Decision, 2026-10-21). The decision responded to growth in `kernel/src` from 38,581 lines on 2026-10-01 to 61,671 by 2026-10-21,
+much of it specified on the orchestrator's pages. When writing a Kickoff by hand, give each row its reason from a
+Report, ruling or plan step. Name what already does it by `file:line` or give the search that came up empty.
+Choose its smallest form, preferring a deletion, a fixture change or reuse to a new helper, verb, option or section.
+For that route, add `NOT BUILDING:` with what was left out and why, and `NET LINES:` with the expected net change
+in `kernel/src` lines. At review, compare the measured `--shortstat` in the Handback with that expectation.
+Keep validation at trust boundaries, data-loss handling, security and the section's negative control.
 
-**Pins find tests by name, not only by the claim map.** (Report, 2026-10-23) `section-covers.json` claims only `kernel/src` files, so a
-row that changes a `kernel/test/*.ts` or `tools/*.mts` file also pins every section that `git grep -n <file name>
-kernel/test/selftest.ts` shows running or importing it (s156's pins missed section 378, which runs
-`run-parallel.ts` and required the opposite of its row).
+**Pins find tests by name, not only by the claim map.** `section-covers.json` claims only `kernel/src` files.
+When tracing pins for a row that changes a `kernel/test/*.ts` or `tools/*.mts` file, use
+`git grep -n <file name> kernel/test/selftest.ts` to find sections that run or import it. In s156, the pins missed
+section 378, which runs `run-parallel.ts` and required the opposite of its row (Report, 2026-10-23).
 
-**Code audits feed the next Kickoff** (Decision, 2026-10-21) and (Decision, 2026-10-23). library-auditor audits one area of the
-code per round, read-only, when the area's last audit is 30 days old or five units have pushed since. The orchestrator
-verifies each finding as a claim; a confirmed one, defect or cleanup, becomes a row in the owning builder's next
-Kickoff written after the verification. One that cannot fit gets a Hub line naming why and the unit that takes it,
-deferred once at most; each review names the audit findings its unit carried, and a confirmed finding still in no
-Kickoff after two Kickoffs for its builder is the orchestrator's to explain to Eric.
+**Code audit findings go through intake.** library-auditor audits one area of the code per round, read-only,
+when the area's last audit is 30 days old or five units have pushed since (Decisions, 2026-10-21 and 2026-10-23).
+The orchestrator verifies each finding as a claim. A confirmed defect or cleanup is a candidate. Record each
+candidate's disposition on its record that turn. Use intake to decide admission; an admitted candidate either widens
+the existing item that covers the same work or becomes a new item. Place admitted work on the map that turn. Each
+review names the audit findings its unit carried.
 
 **A request letter names the yes it needs.** (Decision, 2026-10-21) A letter asking another seat to act says which of Eric's standing yeses
 covers the work, or that it needs his fresh yes, so that seat asks him instead of parking the letter (library-auditor
 parked the first code-audit request by the letters rule, 2026-10-21).
 
 The template is the reference, not the most recent real Kickoff: a change to what every Kickoff carries is a change
-to `docs/kickoff-template.md` (and its check), made on a `desk/*` branch (Eric, 2026-10-13).
+to docs/kickoff-template.md and its check, landed through a pull request like any other unit (Eric, 2026-11-28).
 
-**A pre-run is written only when it answers a question no row of the Kickoff answers** (Decision, 2026-11-03;
-`PLAN-checks-earn-their-wait.md` U7): a fact the Kickoff's text depends on (a section that is red at the base, a count a
-row must pin), never a repeat of a proof a row runs anyway. c105's full source matrix at its base repeated its own
-row 4 on the candidate.
+**A pre-run answers only a question no row answers.** For a hand-written Kickoff, give the draft a cold read
+before posting. Run a pre-post premise proof only to settle
+a fact the Kickoff depends on and no row answers (Decision, 2026-11-03, `PLAN-checks-earn-their-wait.md` U7).
+That could be a section already red at the base or a count a row must pin. The full source matrix at c105's base
+repeated its row 4 proof on the candidate. For a drafted manifest, premise checks belong to the builder's rows.
 
 **Standing rules retained from the former template.** These apply without a RULES heading:
 
@@ -156,24 +159,24 @@ row 4 on the candidate.
   Claude Code's and Codex's settings; anything outside Deskpost; product goals, scope and name; and one priority
   call after each release. These always go to Eric; a Kickoff's standing answers cannot decide them for him.
 
-### One deliverable per Kickoff
+### The manifest
 
-(PLAN-features-ship, 2026-11-20.) A Kickoff charters one deliverable: one behaviour change a Library
-reader would see, named by the command or screen that changes and landed on `master`, or a blocker
-removal that names the deliverable it unblocks. The header line `DELIVERABLE: <slug>` names it;
-use the same slug on every Kickoff for that deliverable. If a Kickoff cannot name the one command
-or screen that behaves differently, it is two Kickoffs or a blocker removal.
+Every builder builds: the Claude Builder, the Codex Builder and a builder in another office. Each manifest carries
+ready items of one car in one lane (Two Builders rule 9, approved by Eric, 2026-11-10).
 
-A fix rides only when it changes a file the deliverable already changes and costs one small row.
-Each free builder gets its own deliverable; with none free, it waits. A read of a sensitive range
-that had no second read is the one exception. Never charter a unit of fixes alone.
+A Kickoff carries ready items of one car in one lane, including fixes. Keep ownership disjoint from other posted
+Kickoffs. Carry the ready work together even when it changes several commands or screens. The 2026-11-20
+`PLAN-features-ship` rule tied size to one visible outcome. Keep naming the outcome of each row and the deliverable
+that a blocker removal unblocks.
 
-Before a third started Kickoff on one deliverable, the orchestrator reads the failure itself,
-reproduces it where it failed, and asks Eric: "re-cut, ship what works with the limit listed, or continue".
+A third parked or red handback on the same car lane goes to Eric. The orchestrator reads the failure, reproduces it
+where it failed, and asks Eric: "re-cut, ship what works with the limit listed, or continue".
 
-Each Kickoff names its lane in WHY NOW as `- **Lane:** <lane>`, from `docs/areas.json`, and its OWNS PATHS stay in that
-lane's areas or `shared` unless a `- **Cross-lane:**` line names the path and why (Two Builders rule 9). The source
-`node tools/kickoff-check.mts` reads `docs/areas.json` and refuses any other OWNS PATHS file another lane's area holds.
+Each Kickoff names its lane in WHY NOW as `- **Lane:** <lane>`, from `docs/areas.json`. Its rows and OWNS PATHS
+stay in that lane's areas, with shared files where a row needs them (Two Builders rule 9). An exception requires
+Eric's yes quoted on that Kickoff. The template leaves the checker's legacy `Cross-lane` field out of ordinary
+authoring. If an approved exception for a mapped path needs that field to pass `kickoff-check`, the quoted yes
+supplies authorization and the field supplies the checker input, until a tooling change retires the field.
 
 ## The second reader
 
@@ -188,14 +191,24 @@ orchestrator from the diff until `tools/section-select.mts` does it) or a docume
 nor shipped or read at runtime (`tools/docs-gate.ts`'s contract documents, `docs/templates/`, anything the release
 archive's program reads). The orchestrator's review record names each such commit and why (Decision, 2026-11-03;
 `PLAN-checks-earn-their-wait.md` U7).
-Every sensitive second read goes to library-auditor by letter (Decision, 2026-10-27). Every other
-handback's first read is a fresh reviewer subagent the orchestrator starts with only the Kickoff, the
-diff and the handback; it is not a seat (Decision, 2026-10-27). Review is due before the first
-credential-bearing release step, and does not gate a merge or a private `origin` push (Decision, 2026-10-12).
+The builder's opener requires a fresh whole-diff read reaching the head it opens: confirmed Musts are fixed inside
+the charter with their proofs rerun. For a correction that read is the whole unit diff, the correction's range first.
+A Must that needs work outside the charter stops the opener, for a correction as for a new unit. A stopped opener
+neither opens a pull request nor updates an open one, and the builder hands back with the finding
+([Close step 1](dev-session-loop.md#close)). The orchestrator's own read
+is a catch-up, never a replacement: it checks that the builder's receipt reaches the head sent, and runs a fresh
+Codex reader only for an uncovered range, or over the whole diff if the receipt is missing. Give that reader the
+Kickoff, the diff for that read and the handback.
+
+Until a pull request can be opened already held, a branch push can open it. For sensitive work, the builder's CLOSE
+asks the hold at the moment the opener prints the number, before anything else (a Claude seat by message, a Codex
+seat by letter; Close step 1). `deskpost-lead` applies the hold with its own credential before merge. Send the
+second read to `library-auditor` by letter (Decision, 2026-10-27). Release the hold only when the read covers the
+current head and its required findings are resolved or Eric has accepted them in writing.
 
 The orchestrator's Hub review record names base and candidate SHA, reviewer and harness, commits and
-paths covered, and each finding's disposition (Decision, 2026-10-12). A later covered-path change voids that part of the
-record. An unresolved finding needs Eric's written acceptance.
+paths covered, and each finding's disposition (Decision, 2026-10-12). A change to a covered path requires a fresh
+read of the affected range. An unresolved finding needs Eric's written acceptance.
 
 **The fresh Claude reader's profile (2026-10-12, k1e-r2).** (Eric, 2026-10-12) A fresh Claude Code reader, when one is run,
 is given only a staging folder of clean review files (Decision, 2026-10-27). The orchestrator writes the two
@@ -217,7 +230,7 @@ the child, but no tool can read it; built-in telemetry on.
 
 Codex failed k1e-r2 (Eric, 2026-10-12), so this profile is proven for a Claude reader only. Sensitive
 second reads do not depend on it: they go to library-auditor by letter, whichever harness wrote the
-change, and library-auditor audits every commit before a release (Decision, 2026-10-27).
+change, and the separate release audit above covers every commit before a release (Decision, 2026-10-27).
 
 **The mirror source.** (Decision, 2026-09-29) The chartered push is safe only because `Kioga/deskpost-private` is not the mirror
 job's `SOURCE_REPO`. The private repository was renamed on 2026-11-09; the old name redirects.
@@ -237,10 +250,10 @@ after S9, and this must be checked again before a chartered push.
 How a release is prepared, and the one push to `Kioga/deskpost` that publishes it, is in
 `docs/releasing.md`. That push is never chartered (Decision, 2026-09-29): it is its own question at a session's close.
 
-## The orchestrator's code: one integration branch per Kickoff
+## Separately authorized integration
 
-Keep Kickoff checks and handback section runs in the clean detached checkouts described under
-[The Kickoff](#the-kickoff). Their pinned base or tip fixes which source each proof reads.
+Builders commit their rows and push the unit branch once to open its pull request (a correction's one push updates
+the pull request already open). The queued lander updates, checks on Linux and merges it. The steps below apply only to separately authorized `desk/*` integration work.
 
 The orchestrator works in its own worktree, `git worktree add -b desk/scratch <repo>-desk master`, and commits only
 on `desk/*` branches, never on `master` or in a builder's tree (Decision, 2026-09-29). The worktree shares `core.hooksPath`, so
@@ -253,33 +266,12 @@ no default. A merge that changes the required Codex hooks (`CODEX_REQUIRED_HOOKS
 `kernel/src/hookregistry.ts`) needs the script re-run in **every** checkout before its next gate (Report, 2026-10-11):
 `.codex/hooks.json` is gitignored, so no merge carries it.
 
-For each Kickoff, the orchestrator assembles one branch, `desk/sNN`, rebased onto current `master`, and records its
-base and tip SHAs and the gate digest in MERGE (Decision, 2026-09-29). After recording the tip, the orchestrator does not commit to
-`desk/sNN` again; later fixes go on the next Kickoff's branch. The independent-addition conflict
-rule in [OPEN step 4](dev-session-loop.md#open) applies; other conflicts return to a chartered reconciliation. The orchestrator deletes its
-merged branch only once the integrator's handback confirms the merge (Eric, 2026-10-08). Delete it without force with
+When that work is authorized, the orchestrator assembles `desk/sNN`, rebased onto current `master`, and records
+its base and tip SHAs and the gate digest in MERGE (Decision, 2026-09-29). Keep the recorded tip fixed.
+Resolve only independent additions with distinct identifiers the orchestrator allocated, kept whole in ascending
+order. Other conflicts return to a chartered reconciliation. The orchestrator deletes its merged branch only once the integrator's handback
+confirms the merge (Eric, 2026-10-08). Delete it without force with
 `git branch -u origin/master <branch> && git branch -d <branch>`, which still refuses a branch not merged.
-
-## Assigning work by usage
-
-The orchestrator reads both weekly meters with `orca account list --json`:
-`result.rateLimits.<harness>.weekly.usedPercent`, `resetsAt`, and the provider's `updatedAt` (Decision, 2026-10-12).
-Check the account by the login the seat uses (`claude auth status`), not by Orca's `activeAccountId`:
-on this PC `result.rateLimits.claude` follows the login in use, while the active label can name the
-other account (2026-10-13), so a label mismatch alone does not make a reading unknown (Report, 2026-10-13).
-Missing, refused, older than about 15 minutes, or
-already past `resetsAt` means unknown (Decision, 2026-10-12); a Codex session log can fill only Codex's figure.
-Without Orca every reading is unknown unless that Codex fallback is available.
-
-Every builder builds: the Claude Builder, the Codex Builder and a builder in another office. Each
-Kickoff stays in one lane (Two Builders rule 9, approved by Eric, 2026-11-10). With both meters known,
-give work any of them can do to the seat with more of its week left, weighing how far off each reset is
-(Decision, 2026-10-12). The percentages are different subscriptions, not equal amounts of work.
-A seat past about 90% gets no new unit, even one only it can do, unless Eric overrides (Decision, 2026-10-11). With an
-unknown reading the orchestrator judges and says so. This is advisory, not automatic dispatch.
-
-WHY NOW carries one line: `Usage: Claude NN% / Codex NN% (Orca, updated HH:MM by date) -> <seat>: <reason>` (Decision, 2026-10-12).
-Use `unknown` for any unavailable reading. Record the meters at OPEN and CLOSE.
 
 ## Setting up an orchestrator seat
 
@@ -300,7 +292,9 @@ through a letter; it does not read your Hub. A builder in any office follows the
 
 1. Under WHERE THINGS STAND, name the receiving office and seat, the builder's clone path and
    its own token item. Give out files and section numbers that do not overlap another open unit,
-   except for explicitly allocated, disjoint parts. Each unit branches `int/<id>` from `origin/master`.
+   except for explicitly allocated, disjoint parts. Give a new unit its exact pinned base for the new `int/<id>`
+   branch. For a Must found after handback while its pull request is open, give the correction the existing
+   branch and the exact candidate tip as its base.
 2. Send the complete Kickoff with:
 
    `deskpost kickoff send kickoffs/<id> --library <card> --for <seat>`
@@ -312,7 +306,13 @@ through a letter; it does not read your Hub. A builder in any office follows the
    the pull request, branch, base, commits, rows, local hook verdicts and named platform skips.
 4. Review the returned Handback and pull request like any other unit. The Linux check on the
    pull request is the pass mark; local runs are evidence. The queued lander checks and merges it.
-   Arrange the second read where the unit requires one and charter any repair as a later unit.
+   Arrange the second read where required and keep sensitive work held as [the second reader](#the-second-reader)
+   says: until the read covers the current head and its required findings are resolved or Eric has accepted them
+   in writing. Send a Must found after handback while the pull request is open back as a
+   correction on that branch from its exact candidate tip. Its self-review follows [The Kickoff](#the-kickoff): it
+   reads the whole unit diff, the correction's range first; each confirmed Must is fixed inside the charter with its
+   proofs rerun; a Must that needs work outside the charter stops the opener, for a correction as for a new unit, and
+   the builder hands back with the finding.
 
 The clone setup, attempt page, swap or restart and return-letter procedure are on
 [the builder's page](dev-session-loop.md#a-builder-in-another-office).

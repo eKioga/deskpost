@@ -5,6 +5,9 @@ delegated CLI agent. Read this before delegating, and read [AGENTS.md](../AGENTS
 the delegate is told on its side — one file, read by every delegate, which is the cheapest
 portability available and the reason a harness swap costs a config change rather than a rewrite.
 
+These delegation rules apply to repository-only helper calls, while chartered builders commit their own rows and
+use the whole-diff review required by the signed loop.
+
 > **Retired 2026-09-19 — the Reasonix and DeepSeek Harness delegate lines have left the code.**
 > Their helpers, config and gate check are deleted; ADR-0004 and the dated notes keep the reasoning.
 
@@ -44,10 +47,11 @@ work *is* reading raw material, this is the largest single lever available — l
 delegating code. The synthesis still has to be checked against the cited pages before it becomes
 a Notebook article; a summary is a claim, not evidence.
 
-**2. Gate-and-fix.** "Run `tools/Invoke-LibraryChecks.ps1`, fix what fails, report the final
-summary line and `git diff --stat`." The edit→test→edit loop is what destroys a context window,
-because every iteration's output stays in the transcript permanently. Handing over the whole loop
-and taking back one line is the difference between a large session and a small one.
+**2. Gate-and-fix.** "Run `node tools/gate.ts --tier commit` (`--tier cut` for a phase gate), fix
+what fails, report the final summary line and `git diff --stat`." The edit→test→edit loop is what
+destroys a context window, because every iteration's output stays in the transcript permanently.
+Handing over the whole loop and taking back one line is the difference between a large session and
+a small one.
 
 **3. Build-from-spec.** A frozen spec in, a diff and a check result out. Cost is dominated by the
 return value, so the verification ladder below matters more than the spec length.
@@ -68,17 +72,20 @@ short-context, high-judgment, or structurally unavailable to a process outside t
   triage, archive, reset, wiki import. Each has its own approval in
   [Librarian Operation Playbooks](librarian-operation-playbooks.md).
 - **Reader-facing voice.** The delegate drafts; the Librarian edits for voice.
-- **Every commit.**
+- **Every commit of a repository-only helper's work.** A chartered builder commits its own rows.
 
-## Verify by gate, not by reading
+## Verify a repository-only helper by gate
 
 Re-reading the delegate's full output charges the Librarian's meter for work already paid for on
-the other. Climb this ladder only as far as it needs to go:
+the other. For a repository-only helper call, climb this ladder only as far as it needs to go. A
+chartered builder's own diff gets the fresh whole-diff review the signed loop requires instead:
 
-1. `tools/Invoke-LibraryChecks.ps1` — the suite is the acceptance test. `FAIL` stops everything.
+1. `node tools/gate.ts --tier commit` (`--tier cut` for a phase gate) — the gate is the acceptance
+   test. `FAIL` stops everything.
    **A suite that stops producing output is a failure too, and a timeout is not a `FAIL` line.**
-   Compare against the committed baseline's check count and wall clock: 267 checks in 6 seconds
-   became 242 seconds and zero bytes, and rungs 1 and 2 both read clean while it happened.
+   Compare against the committed baseline's check count and wall clock: under the earlier PowerShell
+   runner, 267 checks in 6 seconds became 242 seconds and zero bytes, and rungs 1 and 2 both read
+   clean while it happened.
    Timing is evidence, not noise.
 2. `git status -sb` and `git diff --stat` — scope check. Anything outside the spec's stated paths
    is a finding on its own.

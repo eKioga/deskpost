@@ -44,10 +44,10 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { PsJsonValue } from './psjson.ts';
 import { parseArguments } from './argv.ts';
-import type { ParsedArguments } from './argv.ts';
+import type { ArgumentTable, ParsedArguments } from './argv.ts';
 import { argumentTable } from './verbs.ts';
 import { appendHistoryCommit, appendHistoryRecords, newAttemptId } from './seathistory.ts';
-import { BasicMemoryRefusal, field, isLocalBackend, listFolderNodes, markerConnection, noteBody, readExactOrNull, readListedRecord, text } from './basicmemory.ts';
+import { BasicMemoryRefusal, field, isLocalBackend, listFolderNodes, markerConnection, noteBody, readExactOrNull, readListedRecord, text, typedRefusal } from './basicmemory.ts';
 import type { BmVerdict, McpSession } from './basicmemory.ts';
 import { createNote, deleteNote, replaceNote } from './bmwrite.ts';
 import { openServer } from './bmconnection.ts';
@@ -68,7 +68,9 @@ import { psConvertToJson } from './psjson.ts';
 import { ownedLines, placeOwnedEntry, withoutLine, splitLocalFrontmatter } from './localcatalog.ts';
 import { renderSourceList, SOURCE_LIST_FILE, sourceListBlock, validateSourceList } from './booksources.ts';
 import { unfilledPlaceholderRefusal } from './collectionpage.ts';
-import { newProjectBody, sectionSpan, toLines } from './hubedit.ts';
+import { headings, newProjectBody, sectionSpan, toLines } from './hubedit.ts';
+import { sharedPages, SharedReadFailure } from './sharedmanifests.ts';
+import { pageManifestDigest, psSortCompare, splitFrontmatter } from './publish.ts';
 import { pageComparisonSha256 } from './sha.ts';
 
 class SharedWriteRefusal extends Error {}
@@ -77,16 +79,16 @@ function refuse(message: string): never {
   throw new SharedWriteRefusal(message);
 }
 
-export type SharedAction = 'add-page' | 'replace-page' | 'remove-page' | 'catalog-line' | 'sources' | 'new-book' | 'promote' | 'upkeep' | 'reconcile' | 'changes' | 'init' | 'get-page';
-export const SHARED_ACTIONS: SharedAction[] = ['add-page', 'replace-page', 'remove-page', 'catalog-line', 'sources', 'new-book', 'promote', 'upkeep', 'reconcile', 'changes', 'init', 'get-page'];
+export type SharedAction = 'add-page' | 'replace-page' | 'remove-page' | 'catalog-line' | 'sources' | 'new-book' | 'promote' | 'upkeep' | 'reconcile' | 'changes' | 'init' | 'get-page' | 'refresh';
+export const SHARED_ACTIONS: SharedAction[] = ['add-page', 'replace-page', 'remove-page', 'catalog-line', 'sources', 'new-book', 'promote', 'upkeep', 'reconcile', 'changes', 'init', 'get-page', 'refresh'];
 export const SHARED_CATALOGS = [
   { page: 'books/README.md', body: '# Books\n\nThe Books in this shared collection.\n\n## Open a Book\n' },
   { page: 'archive/README.md', body: '# Archive\n\nShared Books no longer in use stay readable here.\n\n## Archived Books\n' },
   { page: 'projects/README.md', body: '# Active Projects\n\nProject Hubs in this shared collection.\n\n## Projects\n' },
   { page: 'archive/projects/README.md', body: '# Archived Projects\n\nProject Hubs retired from this shared collection. An archived Hub stays searchable.\n\n## Projects\n' },
 ] as const;
-/** The commands whose records make a Book (r12 point 8): history, never a restore source. */
-type MadeBy = '' | 'new-book' | 'promote';
+/** The operation that made a Book or refreshed its root metadata. */
+type MadeBy = '' | 'new-book' | 'promote' | 'refresh';
 type Target = 'page' | 'catalog' | 'sources';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -146,7 +148,7 @@ function sameValue(a: string | null, b: string | null): boolean {
 }
 
 /** The first `limit` lines of a unified diff (three lines of context) from `before` to `after`. */
-function unifiedDiff(before: string, after: string, limit: number): string[] {
+function unifiedDiff(before: string, after: string, limit: number): { diff: string[]; diff_truncated: boolean } {
   const split = (value: string) => (value === '' ? [] : value.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n'));
   const a = split(before);
   const b = split(after);
@@ -173,7 +175,8 @@ function unifiedDiff(before: string, after: string, limit: number): string[] {
   const out = ['--- current', '+++ proposed'];
   let oldLine = 1;
   let newLine = 1;
-  for (let index = 0; index < ops.length && out.length < limit; ) {
+  let index = 0;
+  for (; index < ops.length && out.length < limit; ) {
     if (!near[index]) {
       if (ops[index]!.tag !== '+') oldLine += 1;
       if (ops[index]!.tag !== '-') newLine += 1;
@@ -191,7 +194,7 @@ function unifiedDiff(before: string, after: string, limit: number): string[] {
     newLine += newCount;
     index = end;
   }
-  return out.slice(0, limit);
+  return { diff: out.slice(0, limit), diff_truncated: out.length > limit || near.slice(index).some(Boolean) };
 }
 
 // --- the restore line (item 16) --------------------------------------------------------------------------------------
@@ -212,6 +215,9 @@ export function restoreLine(target: string, slug: string, notePath: string, base
     return { command: '', says: `a Book-making record has no restore: finish a half-made Book by rerunning deskpost shared ${madeBy} ${slug}; a Book made by mistake is removed on the server by Eric` };
   }
   const from = `--from-change ${recordId}`;
+  if (madeBy === 'refresh') {
+    return { command: `deskpost shared refresh ${slug} ${from} --base`, says: "puts the Book metadata back after a preview and the reader's yes" };
+  }
   if (target === 'catalog') {
     return { command: `deskpost shared catalog-line ${slug} ${from} --base`, says: baseAbsent ? 'removes the Catalog line it added' : "puts the Book's Catalog line back" };
   }
@@ -414,10 +420,12 @@ function parseRecord(id: string, slug: string, body: string): ChangeRecord | nul
   const baseSha = fields.get('base_sha256') ?? '';
   const bodySha = fields.get('body_sha256') ?? '';
   if ((!baseAbsent && !SHA256.test(baseSha)) || (!bodyAbsent && !SHA256.test(bodySha)) || (baseAbsent && bodyAbsent)) return null;
+  const madeBy = fields.get('made_by') ?? '';
+  if (madeBy === 'refresh' && (target !== 'page' || page !== `books/${slug}/wiki/_book.md` || baseAbsent || bodyAbsent)) return null;
   return {
     id, target: target as Target, page, baseAbsent, baseSha, bodyAbsent, bodySha,
     seat: fields.get('seat') ?? '', libraryCard: fields.get('library_card') ?? '', libraryId: fields.get('library_id') ?? '', time: fields.get('time') ?? '',
-    madeBy: fields.get('made_by') ?? '',
+    madeBy,
   };
 }
 
@@ -498,7 +506,7 @@ interface Change {
 type Outcome = { form: 'written'; recordId: string; recordPath: string; checksum: string } | { form: 'conflict'; recordId: string; code: string; now: string };
 
 /** Steps 5 and 6 for one change, after its plan id was accepted. A REVISION_CONFLICT or ALREADY_EXISTS comes back as a conflict. */
-async function writeChange(opened: Opened, workspace: string, change: Change, madeBy: MadeBy = ''): Promise<Outcome> {
+async function writeChange(opened: Opened, workspace: string, change: Change, madeBy: MadeBy = '', refreshInputs?: Plan['refreshInputs']): Promise<Outcome> {
   const { context } = opened;
   const { notePath, current, recordBase, proposed } = change;
 
@@ -543,8 +551,24 @@ async function writeChange(opened: Opened, workspace: string, change: Change, ma
   }) + '\n');
 
   // (e) THE NOTE, READ AGAIN, STILL THE TEXT THE PREVIEW READ; THEN THE CONDITIONAL WRITE AND ITS READBACK.
-  const again = await readExactOrNull(context.session, context.project, notePath, { stopped: 'the note was not written' });
-  if ((again === null ? null : noteBody(again)) !== current) {
+  const refresh = madeBy === 'refresh';
+  let refreshed: Map<string, { text: string; checksum: string }> | undefined;
+  if (refreshInputs) {
+    refreshed = await readRefreshPages(context).catch((error: unknown) => {
+      refuse(`Could not verify the shared Book before writing ${notePath}: ${(error as Error).message} The change record ${recordId} stays.`);
+    });
+    const expected = new Set(refreshInputs.map(([file]) => file));
+    const actual = refreshed;
+    const changed = refreshInputs.find(([file, checksum]) => actual.get(file)?.checksum !== checksum)?.[0]
+      ?? [...actual.keys()].find(file => !expected.has(file));
+    if (changed !== undefined) {
+      refuse(`${changed} changed after the apply read, so ${notePath} was not written; the change record ${recordId} stays. Preview it again.`);
+    }
+  }
+  const again = refreshed ? refreshed.get(notePath) ?? null
+    : await readExactOrNull(context.session, context.project, notePath, { stopped: 'the note was not written' })
+      .then(found => found === null ? null : { text: noteBody(found), checksum: found.checksum });
+  if ((again?.text ?? null) !== current) {
     refuse(`${notePath} changed after its change record ${recordId} was written, so it was not written; the record stays. Preview it again.`);
   }
   let verdict: BmVerdict;
@@ -564,9 +588,13 @@ async function writeChange(opened: Opened, workspace: string, change: Change, ma
     if ((await listedRead(context, notePath)) !== null) unsettled(context, notePath, 'its removal was answered written, and its folder still lists it', recordId);
     return { form: 'written', recordId, recordPath, checksum: '' };
   }
-  const landed = again === null ? await confirmCreated(context, notePath, proposed, recordId) : await listedRead(context, notePath);
+  const landed = again === null ? await confirmCreated(context, notePath, proposed, recordId)
+    : await listedRead(context, notePath).catch(error => {
+      if (refresh && error instanceof BasicMemoryRefusal) unsettled(context, notePath, error.message, recordId);
+      throw error;
+    });
   if (landed === null) unsettled(context, notePath, 'it was answered written, and its folder does not list it', recordId);
-  if (!sameText(landed.text, proposed)) unsettled(context, notePath, 'it was answered written, and it does not read back as written', recordId);
+  if (!(refresh ? sameBookMetadata(landed.text, proposed) : sameText(landed.text, proposed))) unsettled(context, notePath, 'it was answered written, and it does not read back as written', recordId);
   return { form: 'written', recordId, recordPath, checksum: landed.checksum };
 }
 
@@ -585,6 +613,8 @@ interface Plan {
   reapply?: (text: string) => string;
   /** The page's hash as the validated reader gives it, frontmatter included (kickoffs/s211 row 2); null when it is absent. */
   readerSha256?: string | null;
+  refreshInputs?: [string, string, string][];
+  refreshMetadata?: Record<string, PsJsonValue>;
 }
 
 function readContentFile(workspace: string, contentPath: string): string {
@@ -618,6 +648,103 @@ function fromChangeSide(parsed: ParsedArguments, action: string, sides: string[]
 async function readNow(context: Context, notePath: string): Promise<string | null> {
   const found = await readExactOrNull(context.session, context.project, notePath, { stopped: 'nothing was written' });
   return found === null ? null : noteBody(found);
+}
+
+/** Verify the Book fields and body while allowing the server to render its own note identity. */
+function sameBookMetadata(a: string, b: string): boolean {
+  const left = splitLocalFrontmatter(a).fields;
+  const right = splitLocalFrontmatter(b).fields;
+  if (left === null || right === null) return false;
+  for (const key of ['title', 'type', 'permalink']) {
+    left.delete(key);
+    right.delete(key);
+  }
+  return left.size === right.size && [...left].every(([key, value]) => right.get(key) === value) && sameText(a, b);
+}
+
+function compareRefresh(a: string | null, b: string | null): boolean {
+  return a === null || b === null ? a === b : sameBookMetadata(a, b);
+}
+
+async function readRefreshPages({ session, project, slug }: Context): Promise<Map<string, { text: string; checksum: string }>> {
+  const wiki = `books/${slug}/wiki`;
+  // The ordinary walk treats a missing folder as empty. A refresh cannot omit a folder
+  // that disappeared after listing its parent.
+  const strict = new Proxy(session, {
+    get(target, property, receiver) {
+      if (property !== 'callTool') return Reflect.get(target, property, receiver);
+      return async (...args: Parameters<McpSession['callTool']>) => {
+        const result = await target.callTool(...args);
+        if (args[0] === 'bm_list' && typedRefusal(result)?.code === 'NOT_FOUND') {
+          refuse(`The shared folder '${args[1]?.path}' did not read. Nothing was written.`);
+        }
+        return result;
+      };
+    },
+  });
+  const pages = new Map<string, { text: string; checksum: string }>();
+  for await (const node of sharedPages(strict, project, wiki)) {
+    const file = node.file_path!;
+    const read = await readListedRecord(session, { id: project, name: project }, file, node.permalink ?? '');
+    if (!read?.checksum || pages.has(file)) refuse(`The listing did not give one readable revision of '${file}'. Nothing was written.`);
+    pages.set(file, read);
+  }
+  return pages;
+}
+
+async function planRefresh(parsed: ParsedArguments, { context }: Opened): Promise<Plan> {
+  const wiki = `books/${context.slug}/wiki`;
+  const notePath = `${wiki}/_book.md`;
+  const indexPath = `${wiki}/_index.md`;
+  const restore = fromChangeSide(parsed, 'refresh', ['base'], USAGE.refresh);
+  const pages = await readRefreshPages(context);
+  const current = pages.get(notePath)?.text;
+  if (current === undefined) refuse(`The shared Book metadata at ${notePath} did not read. Nothing was written.`);
+  const generated = [notePath, indexPath].filter(file => pages.has(file));
+  const sources = [...pages.keys()].filter(file => !generated.includes(file)).sort(psSortCompare);
+  const ordered = [...generated, ...sources];
+  const refreshInputs: [string, string, string][] = ordered.map(file => [file, pages.get(file)!.checksum, sha256(pages.get(file)!.text)]);
+  let proposed: string;
+  if (restore) {
+    const record = await fromChange(context, restore.id);
+    if (record.record.madeBy !== 'refresh' || record.record.page !== notePath || record.base === null) {
+      wrongRecord(restore.id, 'is not a refresh record for this Book');
+    }
+    if (!compareRefresh(current, record.body) && !compareRefresh(current, record.base)) {
+      wrongRecord(restore.id, 'has a different revision of the Book metadata');
+    }
+    proposed = record.base;
+  } else {
+    // Live pages have no Shelf source path. Generated bodies keep their final newline.
+    const manifest = pageManifestDigest(ordered.map(file => {
+      const text = pages.get(file)!.text;
+      const body = generated.includes(file)
+        ? splitLocalFrontmatter(text).body.replace(/^[\r\n]+/, '')
+        : splitFrontmatter(text).body;
+      return { path: file, source: null, sha256: sha256(body) };
+    }));
+    const front = /^(---(\r?\n))([\s\S]*?)(\r?\n---[ \t]*(?:\r?\n|$))/.exec(current);
+    if (!front) refuse(`The shared Book at ${notePath} has no frontmatter. Nothing was written.`);
+    let fields = front[3]!;
+    for (const [key, value] of [['planned_page_count', String(ordered.length)], ['page_manifest_sha256', manifest]]) {
+      const line = new RegExp(`^${key}:[ \t]*[^\r\n]*`, 'gm');
+      const matches = [...fields.matchAll(line)];
+      if (matches.length > 1) refuse(`The shared Book at ${notePath} repeats ${key}. Nothing was written.`);
+      fields = matches.length ? fields.replace(line, `${key}: ${value}`) : `${fields}${front[2]}${key}: ${value}`;
+    }
+    proposed = front[1] + fields + front[4] + current.slice(front[0].length);
+  }
+  const before = splitLocalFrontmatter(current).fields;
+  const after = splitLocalFrontmatter(proposed).fields;
+  return {
+    operation: restore ? 'Restore shared Book metadata' : 'Refresh shared Book metadata',
+    scope: 'Only the generated metadata in the connected Book’s _book.md.',
+    change: { target: 'page', notePath, current, recordBase: current, proposed },
+    refreshInputs,
+    refreshMetadata: Object.fromEntries(['planned_page_count', 'page_manifest_sha256'].map(key => [
+      key, { before: before?.get(key) ?? null, after: after?.get(key) ?? null },
+    ])),
+  };
 }
 
 function wrongRecord(id: string, why: string): never {
@@ -681,11 +808,23 @@ async function planWrite(action: SharedAction, parsed: ParsedArguments, opened: 
         // ONE SECTION, AND NOTHING ELSE MOVES (kickoffs/s211 row 1): the page is built from its current body as `hub edit`
         // builds a Hub page, so the record, the conflict check, the upkeep grant and the restore line are replace-page's own.
         const { option, mode, heading } = early.section;
-        const span = sectionSpan(toLines(current ?? ''), heading);
-        if (mode === 'AppendSection' && span === null) refuse(`${notePath} has no section '## ${heading}', so ${option} has nothing to extend. Add it with --add-section '${heading}'. Nothing was written.`);
+        const lines = toLines(current ?? '');
+        const title = headings(lines)[0];
+        const span = sectionSpan(lines, heading);
+        const appendUnderTitle = mode === 'AppendSection' && span === null && title?.level === 1 && title.text === heading;
+        if (mode === 'AppendSection' && span === null && !appendUnderTitle) refuse(`${notePath} has no section '## ${heading}', so ${option} has nothing to extend. Add it with --add-section '${heading}'. Nothing was written.`);
         if (mode === 'AddSection' && span !== null) refuse(`${notePath} already has a section '## ${heading}', so ${option} would make a second one. Extend it with --append-section '${heading}'. Nothing was written.`);
         if ((current ?? '').includes('\r\n') && /(?<!\r)\n/.test(current ?? '')) refuse(`${notePath} has mixed LF and CRLF line endings; a section edit cannot preserve them. Nothing was written.`);
-        proposed = newProjectBody(current ?? '', mode, heading, proposed, '', false, false);
+        if (appendUnderTitle) {
+          // Reuse the section editor's list and fence rules under the page title.
+          const titleLine = lines[title.index]!;
+          lines[title.index] = titleLine.replace('#', '##');
+          const changed = toLines(newProjectBody(lines.join('\n'), mode, heading, proposed, '', false, false));
+          changed[title.index] = titleLine;
+          proposed = changed.join('\n');
+        } else {
+          proposed = newProjectBody(current ?? '', mode, heading, proposed, '', false, false);
+        }
         // A CRLF page keeps CRLF (kickoffs/s211-r2 row 2): newProjectBody joins with LF, and the preview's diff folds endings.
         if ((current ?? '').includes('\r\n')) proposed = proposed.replace(/\r?\n/g, '\r\n');
       } else if (action === 'replace-page') {
@@ -712,10 +851,13 @@ async function planWrite(action: SharedAction, parsed: ParsedArguments, opened: 
       const map = (await listedFiles(context, `books/${slug}/wiki`)).has(mapPath) ? await readNow(context, mapPath) : null;
       const target = `books/${slug}/wiki/${early.page}`;
       const reapply = (text: string) => {
-        const entries = ownedLines(text, [target]);
-        if (action === 'add-page') return entries.length ? text : `${text.replace(/\s+$/, '')}\n\n- [[${target}|${early.page}]]\n`;
-        for (const entry of [...entries].sort((a, b) => b.index - a.index)) text = withoutLine(text, entry.index);
-        return text;
+        const escaped = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const link = new RegExp(`\\[\\[${escaped}(?:\\|[^\\]\\r\\n]*)?\\]\\]`, 'gi');
+        if (action === 'add-page') return link.test(text) ? text : `${text.replace(/\s+$/, '')}\n\n- [[${target}|${early.page}]]\n`;
+        return text.split(/(?<=\n)/).map((line) => {
+          const kept = line.replace(link, '');
+          return kept !== line && /^[ \t]*(?:[-*+]\s*)?$/.test(kept.trimEnd()) ? '' : kept;
+        }).join('');
       };
       const next = map === null ? null : reapply(map);
       if (next !== map) second = { change: { target: 'page', notePath: mapPath, current: map, recordBase: map, proposed: next }, reapply };
@@ -725,7 +867,7 @@ async function planWrite(action: SharedAction, parsed: ParsedArguments, opened: 
       ...(second === undefined ? {} : { second }),
       readerSha256: found === null ? null : pageComparisonSha256(found.content),
       operation,
-      scope: `Records the change first under _deskpost/changes/${slug}/ (the page's current text, the new text, and who wrote it), then ${how}, and confirms it by listing.${early.section === null ? '' : ` The new text is the current page with only the lines shown here added to section '## ${early.section.heading}'.`}${second ? ' Then records and writes the reader-map change shown here, retrying once on a revision conflict.' : ' Nothing else is changed.'}${action === 'add-page' ? ` The page title is its file name; title: ${path.posix.basename(early.page)}.` : ''}`,
+      scope: `Records the change first under _deskpost/changes/${slug}/ (the page's current text, the new text, and who wrote it), then ${how}, and confirms it by listing.${early.section === null ? '' : ` The new text is the current page with only the lines shown here added under '${early.section.heading}'.`}${second ? ' Then records and writes the reader-map change shown here, retrying once on a revision conflict.' : ' Nothing else is changed.'}${action === 'add-page' ? ` The page title is its file name; title: ${path.posix.basename(early.page)}.` : ''}`,
     };
   }
 
@@ -871,6 +1013,7 @@ function earlyChecks(action: SharedAction, parsed: ParsedArguments, workspace: s
 }
 
 const USAGE: Record<SharedAction, string> = {
+  refresh: 'library shared refresh <slug> [--from-change <record-id> --base] (--preflight | --user-confirmed --plan-id <id>)',
   init: 'library shared init (--preflight | --user-confirmed --plan-id <id>) [--seat <s>]',
   'add-page': 'library shared add-page <slug> <page> --content-path <file> (--preflight | [--user-confirmed] --plan-id <id>)',
   'replace-page': 'library shared replace-page <slug> <page> (--content-path <file> [--append-section <heading> | --add-section <heading>] | --from-change <record-id> (--base | --body)) (--preflight | [--user-confirmed] --plan-id <id>); --content-path takes the page body without frontmatter, or the section lines with a section option',
@@ -885,19 +1028,53 @@ const USAGE: Record<SharedAction, string> = {
   'get-page': 'library shared get-page <slug> <page> --out <file> [--seat <s>]',
 };
 
-/**
- * `shared get-page` (kickoffs/s211 row 2), read-only: the page exactly as read_open_book_page returns it, frontmatter and
- * body with LF endings, written to a new file, with the reader's hash and the replace-page line that takes it back. The
- * reader decides whether the Book is open on this seat's Desk; it is loaded when asked, since reader.ts reaches this file.
- */
+/** Quote a single value for the shell that runs the printed Deskpost command. */
 export function quoteSharedCommandPath(value: string, platform: NodeJS.Platform = process.platform, portable = false): string {
   // about_Quoting_Rules: PowerShell treats all five as single-quote delimiters, doubled to escape them.
   const quotes = /['\u2018-\u201b]/g;
   const quote = value.match(quotes)?.[0];
   if (portable && quote) refuse(`--out contains a single quote (U+${quote.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}); name a path without that character so the next command works in both shells. Nothing was written.`);
+  if (!portable && platform === 'win32' && (value === '' || /["&|<>^()]/.test(value) || value.endsWith('\\'))) {
+    // PowerShell 5.1 passes these frames to the native command line, including an empty frame.
+    // Pair interior quotes to keep the batch shim inside the argument, and double backslashes
+    // before the interior pairs and closing frame for the native argument parser.
+    value = '"' + value.replace(/(\\*)"/g, '$1$1""').replace(/\\+$/, '$&$&') + '"';
+  }
   return "'" + (platform === 'win32' ? value.replace(quotes, '$&$&') : value.replace(/'/g, "'\\''")) + "'";
 }
 
+/**
+ * Render a preview's own arguments with fresh approval flags. Make the explicit workspace absolute
+ * so the command still names the same Library when pasted from a different directory.
+ */
+export function applyCommand(words: string, argv: string[], table: ArgumentTable, planId: string, confirmed = false): string {
+  const valued = new Set([...(table.valued ?? []), ...(table.repeatable ?? []), 'workspace']);
+  const kept: string[] = [];
+  for (let index = 0; index < argv.length; index += 1) {
+    const item = argv[index]!;
+    const name = item.startsWith('--') ? item.substring(2) : null;
+    if (name !== null && valued.has(name)) {
+      const value = argv[index + 1] ?? '';
+      if (name !== 'plan-id') kept.push(item, name === 'workspace' && value !== '' ? path.resolve(value) : value);
+      index += 1;
+      continue;
+    }
+    if (name === 'preflight' || name === 'user-confirmed' || name === 'json') continue;
+    kept.push(item);
+  }
+  const word = (value: string) => {
+    const needsPowerShellQuotes = process.platform === 'win32'
+      && (value.startsWith('@') || (value.startsWith('-') && value.includes('.')));
+    return !needsPowerShellQuotes && /^[A-Za-z0-9_.,:/@+=-]+$/.test(value) ? value : quoteSharedCommandPath(value);
+  };
+  return ['deskpost', words, ...kept.map(word), ...(confirmed ? ['--user-confirmed'] : []), '--plan-id', planId].join(' ');
+}
+
+/**
+ * `shared get-page` (kickoffs/s211 row 2), read-only: the page exactly as read_open_book_page returns it, frontmatter and
+ * body with LF endings, written to a new file, with the reader's hash and the replace-page line that takes it back. The
+ * reader decides whether the Book is open on this seat's Desk; it is loaded when asked, since reader.ts reaches this file.
+ */
 async function runGetPage(parsed: ParsedArguments, workspace: string): Promise<Record<string, PsJsonValue>> {
   const usage = USAGE['get-page'];
   const slug = (parsed.positional[0] ?? '').trim();
@@ -981,7 +1158,7 @@ type Planned =
 async function writePlanned(opened: Opened, workspace: string, plan: Plan, madeBy: MadeBy = ''): Promise<Planned> {
   const { context } = opened;
   let written = plan.change;
-  let outcome = await writeChange(opened, workspace, written, madeBy);
+  let outcome = await writeChange(opened, workspace, written, madeBy, plan.refreshInputs);
   let retriedAfter: string | null = null;
   if (outcome.form === 'conflict') {
     // An `unknown` never comes here.
@@ -1008,16 +1185,16 @@ async function runWrite(action: SharedAction, parsed: ParsedArguments, workspace
   const { context } = opened;
   const slug = early.slug;
   // (c) THE BOOK, THE EXACT READ, THE PREVIEW AND ITS plan_id. A Catalog line restored from its record needs no Book.
-  if (!(action === 'catalog-line' && parsed.options.has('from-change'))
+  if (action !== 'refresh' && !(action === 'catalog-line' && parsed.options.has('from-change'))
     && (await readExactOrNull(context.session, context.project, `books/${slug}/wiki/_book.md`, { stopped: 'nothing was written' })) === null) {
     refuse(`The shared collection '${opened.collection}' has no Book at books/${slug}. Nothing was written.`);
   }
-  const plan = await planWrite(action, parsed, opened, early);
+  const plan = action === 'refresh' ? await planRefresh(parsed, opened) : await planWrite(action, parsed, opened, early);
   const { change } = plan;
   const baseDigest = change.current === null ? 'absent' : sha256(change.current);
   const bodyDigest = change.proposed === null ? 'absent' : sha256(change.proposed);
   const map = plan.second?.change;
-  const planId = 'shared-write-' + sha256([context.project, slug, action, change.notePath, baseDigest, bodyDigest, ...(map ? [map.notePath, sha256(map.current!), sha256(map.proposed!)] : [])].join('|'));
+  const planId = 'shared-write-' + sha256([context.project, slug, action, change.notePath, baseDigest, bodyDigest, ...(map ? [map.notePath, sha256(map.current!), sha256(map.proposed!)] : []), ...(plan.refreshInputs ? [JSON.stringify(plan.refreshInputs)] : [])].join('|'));
   // UPKEEP (item 16, second and third bullets): a seat this Library granted writes without a yes. The grant is read fresh
   // for every preview and every apply without --user-confirmed, since the plan_id does not bind it; an apply with the
   // reader's yes needs no grant and reads none.
@@ -1036,19 +1213,23 @@ async function runWrite(action: SharedAction, parsed: ParsedArguments, workspace
     // read_open_book_page and shared get-page give, so a seat compares one value with what it read.
     ...(action === 'replace-page' && plan.readerSha256 ? { reader_sha256: plan.readerSha256 } : {}),
     proposed_sha256: bodyDigest,
+    ...(action === 'replace-page' ? { line_count_scope: 'page body without frontmatter' } : {}),
     current_lines: change.current === null ? 0 : lineCount(change.current),
     proposed_lines: change.proposed === null ? 0 : lineCount(change.proposed),
-    diff: unifiedDiff(change.current ?? '', change.proposed ?? '', DIFF_LINES),
+    ...unifiedDiff(change.current ?? '', change.proposed ?? '', DIFF_LINES),
     plan_id: planId,
     confirmation_required: grant === null,
     ...(catalogRemoval ? { confirmation_reason: "Removing this Book's Catalog line needs the reader's yes, even with an upkeep grant." } : {}),
     ...(grant === null ? {} : { maintained_by: grant.names }),
     shared_library_write: true,
     scope: plan.scope,
-    ...(map ? { reader_map: { page: map.notePath, current_sha256: sha256(map.current!), proposed_sha256: sha256(map.proposed!), diff: unifiedDiff(map.current!, map.proposed!, DIFF_LINES) } } : {}),
+    ...(plan.refreshMetadata ? { metadata: plan.refreshMetadata } : {}),
+    ...(map ? { reader_map: { page: map.notePath, current_sha256: sha256(map.current!), proposed_sha256: sha256(map.proposed!), ...unifiedDiff(map.current!, map.proposed!, DIFF_LINES) } } : {}),
   };
-  if (baseDigest === bodyDigest && !plan.second) {
-    return { ...preview, status: 'unchanged', next: `${change.notePath} already holds this text; nothing was written.` };
+  const unchanged = baseDigest === bodyDigest && !plan.second;
+  const unchangedReceipt = () => ({ ...preview, status: 'unchanged', shared_library_write: action === 'refresh' ? false : true, next: `${change.notePath} already holds this text; nothing was written.` });
+  if (unchanged && (action !== 'refresh' || parsed.flags.has('preflight'))) {
+    return unchangedReceipt();
   }
   if (parsed.flags.has('preflight')) return preview;
   if ((parsed.options.get('plan-id') ?? '') !== planId) {
@@ -1058,7 +1239,9 @@ async function runWrite(action: SharedAction, parsed: ParsedArguments, workspace
     refuse(`Nothing was written: no upkeep grant from this Library names seat ${opened.seat} for shared/${slug}, so this write needs the reader's yes: rerun it with --user-confirmed --plan-id ${planId}.`);
   }
 
-  const done = baseDigest === bodyDigest ? null : await writePlanned(opened, workspace, plan);
+  if (action === 'refresh' && unchanged) return unchangedReceipt();
+  const madeBy = action === 'refresh' ? 'refresh' : '';
+  const done = baseDigest === bodyDigest ? null : await writePlanned(opened, workspace, plan, madeBy);
   if (done?.form === 'unchanged') {
     return { schema: 1, operation: plan.operation, book: `shared/${slug}`, target: change.target, page: CATALOG, status: 'unchanged', record_id: done.recordId,
       next: `${CATALOG} changed while it was written, and it now holds this Book's line as asked; nothing more was written. The first change record ${done.recordId} stays.` };
@@ -1072,18 +1255,18 @@ async function runWrite(action: SharedAction, parsed: ParsedArguments, workspace
     const repair = `deskpost shared ${action} ${slug} ${early.page}` + (contentPath ? ` --content-path ${quoteSharedCommandPath(contentPath)}` : '') + ' --preflight';
     refuse(`The page was ${action === 'remove-page' ? 'removed' : 'written'}; ${/unsettled/i.test(message) ? 'the reader map outcome is unsettled' : 'the reader map was not written'}. ${message}\nRepair: ${repair}\nThe same command verifies the completed page change and updates only the reader map; apply its new preview.`);
   }
-  if (done === null) return { schema: 1, operation: plan.operation, book: `shared/${slug}`, page: change.notePath, verdict: 'written',
+  if (done === null) return { schema: 1, operation: plan.operation, book: `shared/${slug}`, page: change.notePath, verdict: 'written', status: 'written',
     ...(mapDone ? { map_record_id: mapDone.form === 'written' ? mapDone.outcome.recordId : mapDone.recordId } : {}),
     shared_library_write: true, next: 'Only the reader map was updated; the completed page change was left unchanged.' };
   const { written, outcome, retriedAfter } = done;
-  const restore = restoreLine(written.target, slug, written.notePath, written.recordBase === null, outcome.recordId);
+  const restore = restoreLine(written.target, slug, written.notePath, written.recordBase === null, outcome.recordId, madeBy);
   return {
     schema: 1,
     operation: plan.operation,
     book: `shared/${slug}`,
     target: change.target,
     page: change.notePath,
-    verdict: 'written',
+    verdict: 'written', status: 'written',
     record_id: outcome.recordId,
     ...(action === 'replace-page' && plan.readerSha256 ? { reader_sha256: plan.readerSha256 } : {}),
     ...(mapDone === null ? {} : { map_record_id: mapDone.form === 'written' ? mapDone.outcome.recordId : mapDone.recordId }),
@@ -1265,7 +1448,7 @@ async function runNewBook(parsed: ParsedArguments, workspace: string, connection
     schema: 1,
     operation: 'Make a shared Book',
     book: `shared/${slug}`,
-    verdict: 'written',
+    verdict: 'written', status: 'written',
     records,
     shared_library_write: true,
     next: `Made shared/${slug}; open it with deskpost basic-memory open ${slug}. Its records are history, not restore sources: ${restoreLine('page', slug, '', true, '', 'new-book').says}.`,
@@ -1448,10 +1631,10 @@ async function runPromote(parsed: ParsedArguments, workspace: string, connection
   if (archived) {
     if ((await readNow(opened.context, `books/${slug}/wiki/_book.md`)) === null) refuse(`collection/books/${slug} was archived with _moved.md, and shared/${slug} has no _book.md. Nothing was written.`);
     const preview = { schema: 1, operation: 'Promote a Book to the shared collection', collection: opened.collection, book: `shared/${slug}`, steps: [{ step: 1, does: 'the copy and the archive are done: skipped' }, { step: 2, does: "swap this seat's own Desk entry, if it still holds books/" + slug }],
-      plan_id: 'shared-promote-' + sha256([opened.context.project, slug, 'desk'].join('\n')), confirmation_required: true, shared_library_write: false, scope };
+      estimated_write_seconds: 0, plan_id: 'shared-promote-' + sha256([opened.context.project, slug, 'desk'].join('\n')), confirmation_required: true, shared_library_write: false, scope };
     if (parsed.flags.has('preflight')) return preview;
     if ((parsed.options.get('plan-id') ?? '') !== preview.plan_id) refuse("Nothing was written: the plan_id given is not this preview's. Rerun --preflight and pass its exact plan_id.");
-    return { schema: 1, operation: preview.operation, book: `shared/${slug}`, verdict: 'written', records: [], archive: 'already archived', desk: swapDeskEntry(workspace, opened, parsed, slug), shared_library_write: false,
+    return { schema: 1, operation: preview.operation, book: `shared/${slug}`, verdict: 'written', status: 'written', records: [], archive: 'already archived', desk: swapDeskEntry(workspace, opened, parsed, slug), shared_library_write: false,
       next: `shared/${slug} is promoted; open it with deskpost basic-memory open ${slug}.` };
   }
 
@@ -1484,7 +1667,7 @@ async function runPromote(parsed: ParsedArguments, workspace: string, connection
     const preview = { schema: 1, operation: 'Promote a Book to the shared collection', collection: opened.collection, book: `shared/${slug}`,
       steps: [{ step: 1, does: 'the copy and the move are done: skipped' }, { step: 2, does: `finish the archive of collection/archive/${slug}: both catalogs, _moved.md and its Discovery manifest` },
         { step: 3, does: "swap this seat's own Desk entry, if it still holds books/" + slug }],
-      plan_id: 'shared-promote-' + sha256([opened.context.project, slug, 'finish', intent.text].join('\n')), confirmation_required: true, shared_library_write: false, scope };
+      estimated_write_seconds: 0, plan_id: 'shared-promote-' + sha256([opened.context.project, slug, 'finish', intent.text].join('\n')), confirmation_required: true, shared_library_write: false, scope };
     if (parsed.flags.has('preflight')) return preview;
     if ((parsed.options.get('plan-id') ?? '') !== preview.plan_id) refuse("Nothing was written: the plan_id given is not this preview's. Rerun --preflight and pass its exact plan_id.");
     const archive = await promoteArchive(slug, () => finishCollectionBookArchiveAsync(workspace, slug, {
@@ -1496,7 +1679,7 @@ async function runPromote(parsed: ParsedArguments, workspace: string, connection
       afterMove: (wiki) => writeMoved(workspace, wiki, slug, opened),
     }));
     fs.rmSync(intentFile(workspace, slug), { force: true });
-    return { schema: 1, operation: preview.operation, book: `shared/${slug}`, verdict: 'written', records: [],
+    return { schema: 1, operation: preview.operation, book: `shared/${slug}`, verdict: 'written', status: 'written', records: [],
       archive: { archive_path: String(archive['archive_path'] ?? `archive/${slug}`), moved_note: `collection/archive/${slug}/wiki/_moved.md`, finished: true },
       desk: swapDeskEntry(workspace, opened, parsed, slug), shared_library_write: false,
       next: `Promoted to shared/${slug}; the stopped archive was finished with _moved.md. Open it with deskpost basic-memory open ${slug}.` };
@@ -1524,6 +1707,7 @@ async function runPromote(parsed: ParsedArguments, workspace: string, connection
   const catalog = catalogStep({ change: catalogChange(catalogText, reapply(catalogText), slug), operation: '', scope: '', reapply }, slug);
   const archivePlan = localArchivePlanId(workspace, slug);
   const preview: Record<string, PsJsonValue> = {
+    estimated_write_seconds: 20 * (steps.filter((step) => !step.skip).length + Number(!catalog.skip)),
     ...bookPreview(opened, 'Promote a Book to the shared collection', steps, catalog, [archivePlan], scope),
     pages: [...digests].map(([name, digest]) => ({ page: `collection/books/${slug}/${name}`, sha256: digest })),
     target: `books/${slug}/ in ${opened.collection}`,
@@ -1564,7 +1748,7 @@ async function runPromote(parsed: ParsedArguments, workspace: string, connection
     schema: 1,
     operation: 'Promote a Book to the shared collection',
     book: `shared/${slug}`,
-    verdict: 'written',
+    verdict: 'written', status: 'written',
     records,
     archive: { archive_path: String(archive['archive_path'] ?? `archive/${slug}`), moved_note: `collection/archive/${slug}/wiki/_moved.md` },
     desk: swapDeskEntry(workspace, opened, parsed, slug),
@@ -1711,7 +1895,7 @@ async function runUpkeep(parsed: ParsedArguments, workspace: string, connection:
     if (parsed.options.get('plan-id') !== preview['plan_id']) refuse("Nothing was written: the plan_id given is not this preview's. The grant note may have changed since the preview; rerun --preflight and pass its exact plan_id.");
     await writeUpkeepNote(context, notePath, listed, proposed);
     fs.rmSync(upkeepCopy(workspace, slug), { force: true });
-    return { ...base, operation: preview['operation']!, verdict: 'written', shared_library_write: true, blocks_removed: removed,
+    return { ...base, operation: preview['operation']!, verdict: 'written', status: 'written', shared_library_write: true, blocks_removed: removed,
       next: `Removed ${removed} upkeep block(s). Upkeep of shared/${slug} by this Library is off: every write to it needs the reader's yes again.` };
   }
 
@@ -1751,8 +1935,10 @@ async function runUpkeep(parsed: ParsedArguments, workspace: string, connection:
   const preview: Record<string, PsJsonValue> = {
     ...base, operation: 'Grant upkeep of a shared Book',
     seats: anySeat ? 'any seat of this Library' : names.map((name, at) => ({ seat: name, seat_id: seatIds[at]! })),
+    removed_seats: anySeat || mine === undefined ? [] : mine.anySeat ? ['any seat of this Library']
+      : mine.seatIds.flatMap((id, at) => seatIds.includes(id) ? [] : [mine.names[at] || id]),
     book_record: making, current_sha256: currentDigest, proposed_sha256: proposedDigest,
-    diff: unifiedDiff(current ?? '', proposedAt('<the time of the apply>'), DIFF_LINES),
+    ...unifiedDiff(current ?? '', proposedAt('<the time of the apply>'), DIFF_LINES),
     plan_id: 'shared-upkeep-' + sha256([context.project, slug, 'grant', currentDigest, proposedDigest].join('|')),
     confirmation_required: true, shared_library_write: true,
     scope: `Writes this Library's block in ${notePath} only while it is still the text read here, keeping every other Library's block as it is. ` +
@@ -1781,7 +1967,7 @@ async function runUpkeep(parsed: ParsedArguments, workspace: string, connection:
   fs.mkdirSync(path.dirname(upkeepCopy(workspace, slug)), { recursive: true });
   writeAtomicText(upkeepCopy(workspace, slug), JSON.stringify({ schema: 1, slug, book: `shared/${slug}`, collection_id: context.project, library_id: opened.libraryId,
     seat_ids: seatIds, any_seat: anySeat, names: anySeat ? ['any seat'] : names, book_record: making, time }, null, 2) + '\n');
-  return { ...base, operation: preview['operation']!, verdict: 'written', book_record: making, time, shared_library_write: true,
+  return { ...base, operation: preview['operation']!, verdict: 'written', status: 'written', book_record: making, time, shared_library_write: true,
     next: `Granted: ${anySeat ? 'any seat of this Library' : names.join(', ')} may keep shared/${slug} up to date without a yes for each write. Turn it off with deskpost shared upkeep ${slug} --off --preflight.` };
 }
 
@@ -1927,16 +2113,17 @@ async function runReconcile(parsed: ParsedArguments, workspace: string, connecti
   // EACH TARGET'S CURRENT VALUE, read once: a page's or the sources' text, or THIS BOOK'S OWN CATALOG LINE (the Catalog is
   // every Book's; another Book's records sit in its own folder, so only this Book's line is judged).
   const value = (target: Target, textOf: string | null) => (target === 'catalog' ? ownedLineOf(textOf, slug) : textOf);
+  const groupKey = (record: ChangeRecord) => `${record.target}|${record.page}|${record.madeBy === 'refresh' ? 'refresh' : ''}`;
   const groups = new Map<string, LoadedRecord[]>();
   for (const one of loaded) {
     if (one.record === null) continue;
-    const key = `${one.record.target}|${one.record.page}`;
+    const key = groupKey(one.record);
     groups.set(key, [...(groups.get(key) ?? []), one]);
   }
   const currents = new Map<string, string | null>();
   for (const key of groups.keys()) {
-    const [target, notePath] = key.split('|') as [Target, string];
-    currents.set(key, value(target, await readNow(context, notePath)));
+    const [target, notePath, refresh] = key.split('|') as [Target, string, string];
+    currents.set(key, refresh ? (await listedRead(context, notePath))?.text ?? null : value(target, await readNow(context, notePath)));
   }
 
   const rows: PsJsonValue[] = [];
@@ -1947,21 +2134,23 @@ async function runReconcile(parsed: ParsedArguments, workspace: string, connecti
       rows.push({ ...row, class: CLASSES.damaged, why: one.damaged ?? 'unreadable', restore: null });
       continue;
     }
-    const key = `${record.target}|${record.page}`;
+    const key = groupKey(record);
+    const same = record.madeBy === 'refresh' ? compareRefresh : sameValue;
     const body = value(record.target, one.body);
     const others = groups.get(key)!.filter((other) => other !== one && other.damaged === null);
-    const kind = sameValue(body, currents.get(key) ?? null)
+    const kind = same(body, currents.get(key) ?? null)
       ? CLASSES.current
-      : others.some((other) => sameValue(value(record.target, other.base), body)) ? CLASSES.superseded : CLASSES.notCurrent;
+      : others.some((other) => same(value(record.target, other.base), body)) ? CLASSES.superseded : CLASSES.notCurrent;
     rows.push({ ...row, class: kind, ...(kind === CLASSES.current ? { restore: null } : restoreFields(record, slug)) });
   }
   const outside: PsJsonValue[] = [];
   for (const [key, group] of groups) {
-    const [target, notePath] = key.split('|') as [Target, string];
+    const [target, notePath, refresh] = key.split('|') as [Target, string, string];
+    const same = refresh ? compareRefresh : sameValue;
     const current = currents.get(key) ?? null;
     // A TEXT DESKPOST KNOWS is a record's body, or a record's base (a write that never landed leaves the base): only a
     // current text that is neither came from outside Deskpost.
-    if (!group.some((one) => one.damaged === null && (sameValue(value(target, one.body), current) || sameValue(value(target, one.base), current)))) {
+    if (!group.some((one) => one.damaged === null && (same(value(target, one.body), current) || same(value(target, one.base), current)))) {
       outside.push({ target, page: notePath, now: current === null ? 'absent' : 'present', says: 'changed outside Deskpost: its current text matches no change record' });
     }
   }
@@ -2026,7 +2215,8 @@ async function runChanges(parsed: ParsedArguments, workspace: string, connection
 
 /** `deskpost shared <action>` for the connection route's actions, on a local Library. */
 export async function runSharedAction(action: SharedAction, argv: string[], workspace: string): Promise<Record<string, PsJsonValue>> {
-  const parsed = parseArguments(argv, argumentTable('shared', action));
+  const table = argumentTable('shared', action);
+  const parsed = parseArguments(argv, table);
   if (action === 'get-page') {
     if (!isLocalBackend(workspace)) refuse('library shared get-page is for a local Library. Nothing was written.');
     return runGetPage(parsed, workspace);
@@ -2039,9 +2229,16 @@ export async function runSharedAction(action: SharedAction, argv: string[], work
     if (action === 'new-book') return await runNewBook(parsed, workspace, connection);
     if (action === 'promote') return await runPromote(parsed, workspace, connection);
     if (action === 'upkeep') return await runUpkeep(parsed, workspace, connection);
-    return await runWrite(action, parsed, workspace, connection);
+    const result = await runWrite(action, parsed, workspace, connection);
+    const planId = result['plan_id'];
+    if (action === 'replace-page' && parsed.flags.has('preflight') && result['status'] !== 'unchanged' && typeof planId === 'string') {
+      const next = applyCommand('shared replace-page', argv, table, planId, result['confirmation_required'] === true);
+      // Check after resolving the workspace. The batch shim can expand even quoted arguments.
+      if (process.platform !== 'win32' || !/[%!\r\n]/.test(next)) result['next'] = next;
+    }
+    return result;
   } catch (error) {
-    if (error instanceof BasicMemoryRefusal) refuse(`${error.message} (shared ${action} ${parsed.positional.join(' ')})`);
+    if (error instanceof BasicMemoryRefusal || (action === 'refresh' && error instanceof SharedReadFailure)) refuse(`${error.message} (shared ${action} ${parsed.positional.join(' ')})`);
     throw error;
   }
 }

@@ -119,12 +119,12 @@ export async function shelfDuplicates(argv: string[]): Promise<Record<string, Ps
   // THE ORACLE'S ORDER: the endpoint and the key before the workspace.
   if (embeddingUrl.trim().length === 0) {
     refuse(
-      'No embedding endpoint. Pass -EmbeddingUrl <url>, or set $env:TEI_EMBEDDING_URL before running. There is deliberately no default: ' +
+      'No embedding endpoint. Run `deskpost shelf duplicates --embedding-url <url>` or set TEI_EMBEDDING_URL before running. There is deliberately no default: ' +
         'the address of your inference server is yours, and a value committed here would ship in every clone.',
     );
   }
   if (apiKey.trim().length === 0) {
-    refuse('No embedding API key. Pass -ApiKey, or set $env:TEI_API_KEY before running. Never hardcode the key in this script or paste it into chat/logs.');
+    refuse('No embedding API key. Run `deskpost shelf duplicates --api-key <key>` or set TEI_API_KEY before running. Never hardcode the key or paste it into chat or logs.');
   }
   const workspace = requireWorkspace({ explicit: parsed.options.get('workspace') });
   // ONLY BOOKS OPEN ON THE SEAT THAT RUNS IT (kickoffs/s164 row 3; backlog "Code audit 3", finding 1): their text

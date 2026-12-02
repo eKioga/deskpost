@@ -90,6 +90,27 @@ async function section1002(): Promise<void> {
     check(unknown.exit !== 0 && unknown.stderr.includes('catalog'), '1002: unknown names catalog remedy');
     const apply = w.run([...args, '--plan-id', plan.plan_id, '--json']);
     equal(apply.exit, 0, '1002: apply: ' + apply.stderr);
+    const repeat = w.run([...args, '--plan-id', plan.plan_id, '--json']);
+    equal(repeat.exit, 0, '1002: exact plan retry succeeds');
+    if (repeat.exit === 0) equal(JSON.parse(repeat.stdout).status, 'already_exists_as_planned', '1002: exact plan retry reports the match');
+    const registry = join(w.workspace, '.claude/seats/_registry.json');
+    const changed = JSON.parse(fs.readFileSync(registry, 'utf8'));
+    changed.seats[0].card = 'changed card';
+    fs.writeFileSync(registry, JSON.stringify(changed));
+    const diverged = w.run([...args, '--plan-id', plan.plan_id, '--json']);
+    check(diverged.exit !== 0 && diverged.stderr.includes('changed card') && diverged.stderr.includes('card:'), '1002: plan retry names the actual difference');
+    delete changed.seats[0].card;
+    fs.writeFileSync(registry, JSON.stringify(changed));
+    const launch = join(w.workspace, '.claude/seats/first/launch.json');
+    fs.writeFileSync(launch, '{broken');
+    try {
+      const invalidLaunch = w.run([...args, '--plan-id', plan.plan_id, '--json']);
+      check(invalidLaunch.exit !== 0 && invalidLaunch.stderr.includes('assistant:'), '1002: invalid launch record does not match an unset assistant');
+    } finally { fs.unlinkSync(launch); }
+    changed.seats[0].creation_plan.settings = {};
+    fs.writeFileSync(registry, JSON.stringify(changed));
+    const incomplete = w.run([...args, '--plan-id', plan.plan_id, '--json']);
+    check(incomplete.exit !== 0 && incomplete.stderr.includes('incomplete settings'), '1002: a partial receipt cannot establish an exact retry');
     const desk = JSON.parse(w.run(['desk', '--seat', 'first', '--json']).stdout);
     same(desk.open_projects, ['projects/alpha', 'projects/beta'], '1002: bound and extra Projects open');
     const existing = w.run([...args, '--preflight']);
@@ -129,6 +150,13 @@ async function section1004(): Promise<void> {
   try {
     fs.writeFileSync(join(w.workspace, 'internal/notebook-layout.json'), '{"schema":1,"layout":"seat-owned"}');
     equal(w.run(['seat', 'start', 'former', '--project', 'alpha', '--no-launch']).exit, 0, '1004: seat');
+    const { enterSeatClaim, exitSeatClaim } = await import('../../src/seatclaim.ts');
+    const claim = enterSeatClaim(join(w.workspace, '.claude'), 'former');
+    try {
+      const refused = w.run(['seat', 'rename', 'former', 'current', '--preflight']);
+      check(refused.exit !== 0 && refused.stderr.includes(`process ${process.pid}`), '1004: held rename names its holder');
+      check(refused.stderr.includes('deskpost seat status former'), '1004: held rename gives the status command');
+    } finally { exitSeatClaim(claim); }
     const paths = ['collection/projects/alpha/notes/mention.md', 'shelf/example/wiki/mention.md', '.agents/skills/example/SKILL.md',
       'collection/projects/alpha/log.md', 'shelf/example/wiki/sources/mention.md', 'shelf/example/wiki/not-word.md'];
     for (const name of paths) {
@@ -143,6 +171,10 @@ async function section1004(): Promise<void> {
     equal(done.exit, 0, '1004: rename: ' + done.stderr);
     if (done.exit !== 0) return;
     const result = JSON.parse(done.stdout);
+    for (const args of [['former'], ['--seat', 'former']]) {
+      const status = w.run(['seat', 'status', ...args]);
+      check(status.stderr.includes('deskpost seat status ' + result.new), '1004: status points to the current name');
+    }
     equal(result.old_name_mentions?.count, 3, '1004: only allowed whole-word mentions');
     same(result.old_name_mentions?.paths, paths.slice(0, 3).sort(), '1004: exact paths');
     for (const name of paths.slice(0, 3)) equal(fs.readFileSync(join(w.workspace, name), 'utf8'), 'seat former lives here', '1004: scan is read only');
@@ -351,10 +383,6 @@ async function section1010(): Promise<void> {
         return () => fs.writeFileSync(marker, before);
       }],
       ['occupied destination', [occupied, '--preflight'], 'Choose a new folder, or empty it first'],
-      ['maintenance barrier', [destination, '--preflight'], 'Lift it with:', () => {
-        fs.mkdirSync(join(workspace, 'internal'), { recursive: true }); fs.writeFileSync(barrier, JSON.stringify({ run_id: 'fixture' }));
-        return () => fs.unlinkSync(barrier);
-      }],
       ['held seats', [destination, '--preflight', '--json'], 'close each session first', () => {
         const claims = ['busy', 'other'].map(seat => enterSeatClaim(state, seat));
         return () => claims.forEach(exitSeatClaim);
@@ -390,6 +418,38 @@ async function section1010(): Promise<void> {
         if (label === 'held seats') check(text.includes('busy') && text.includes('other'), '1010: names every held seat');
         same(snapshot(root), before, '1010: refusal writes nothing: ' + label);
       } finally { restore?.(); }
+    }
+    const rollback = 'deskpost library move --rollback move-fixture-1 --preflight';
+    const resume = 'deskpost library move --resume move-fixture-1 --user-confirmed';
+    const legacyArgs = '-Action LiftBarrier -RunId move-fixture-1 -UserConfirmed';
+    const legacyLift = `tools/Move-LibraryFolder.ps1 ${legacyArgs}`;
+    const inspection = [barrier, 'deskpost library list',
+      "For a move started by 'deskpost library move', the journal is in the move-journals folder beside this machine's Library registry.",
+      "For a move started by the older PowerShell tool, the journal is in this Library's internal/move-journals folder."];
+    const barrierCases: [string, string, string[]][] = [
+      ['kernel move', JSON.stringify({ run_id: 'move-fixture-1' }),
+        [`Start with the rollback preview '${rollback}'.`, `If the move is already past its commit point, finish it with '${resume}'.`]],
+      ['malformed JSON', '{', inspection],
+      ['non-object', '[]', inspection],
+      ['missing run id', '{}', inspection],
+      ['legacy command', JSON.stringify({ run_id: 'move-fixture-1', lift_command: legacyLift }), ['Lift it with: ', legacyArgs]],
+    ];
+    fs.mkdirSync(join(workspace, 'internal'), { recursive: true });
+    for (const [label, record, expected] of barrierCases) {
+      fs.writeFileSync(barrier, record);
+      try {
+        const before = snapshot(root), result = run([destination, '--preflight']);
+        equal(result.exit, 1, '1010: maintenance barrier refuses ' + label);
+        let previous = -1;
+        for (const phrase of ['maintenance barrier', ...expected, 'Reading is unaffected.']) {
+          const position = result.stderr.indexOf(phrase);
+          check(position > previous, `1010: ${label} names ${phrase} in order: ${result.stderr}`);
+          previous = Math.max(position, previous);
+        }
+        if (label === 'legacy command') check(!result.stderr.includes(rollback) && !result.stderr.includes(resume), '1010: stored command takes precedence');
+        else check(!/\.ps1\b/i.test(result.stderr), '1010: generated advice names no PowerShell helper: ' + label);
+        same(snapshot(root), before, '1010: maintenance barrier refusal writes nothing: ' + label);
+      } finally { fs.unlinkSync(barrier); }
     }
     const before = snapshot(root), good = run([destination, '--preflight', '--json']);
     check([0, 3].includes(good.exit), '1010: good preview: ' + good.stderr);
@@ -2250,6 +2310,7 @@ async function section1041(): Promise<void> {
 }
 
 async function section1042(): Promise<void> {
+  await checkOwnContext();
   const w = seatFixture('w47-1042-');
   try {
     const registry = join(w.workspace, '.claude/seats/_registry.json');
@@ -3013,8 +3074,10 @@ if (selected(1092)) await section1092();
 if (selected(1093) && prerequisite(1093, () => process.platform === 'win32' && KERNEL_COMMAND.length === 1 && /\.exe$/i.test(KERNEL_COMMAND[0]!), 'requires Windows compiled kernel')) await section1093();
 if (selected(1094) && prerequisite(1094, () => process.platform === 'win32' && KERNEL_COMMAND.length === 1 && /\.exe$/i.test(KERNEL_COMMAND[0]!), 'requires Windows compiled kernel')) await section1094();
 if (selected(1095) && prerequisite(1095, () => process.platform === 'win32' && KERNEL_COMMAND.length === 1 && /\.exe$/i.test(KERNEL_COMMAND[0]!), 'requires Windows compiled kernel')) await section1095();
+if (selected(1096)) await section1096();
 if (selected(1072) && prerequisite(1072, () => process.platform === 'win32' && KERNEL_COMMAND.length === 1 && /\.exe$/i.test(KERNEL_COMMAND[0]!), 'requires Windows compiled kernel')) await section1072();
 if (selected(1073) && prerequisite(1073, () => process.platform === 'linux', 'requires Linux')) await section1073();
+if (selected(1197) && prerequisite(1197, () => process.platform === 'win32' && KERNEL_COMMAND.length === 1 && /\.exe$/i.test(KERNEL_COMMAND[0]!), 'requires Windows compiled kernel')) await section1197();
 }
 
 async function section1070(): Promise<void> {
@@ -3714,10 +3777,11 @@ async function sectionDefaultGrants(section: number): Promise<void> {
   const { spawn } = await import('node:child_process');
   const { setTimeout: sleep } = await import('node:timers/promises');
   const { McpSession } = await import('../../src/basicmemory.ts');
+  const { enterSeatClaim, exitSeatClaim } = await import('../../src/seatclaim.ts');
   const root = fs.realpathSync(fs.mkdtempSync(join(os.tmpdir(), 'w51-default-grants-')));
   const workspace = join(root, 'library'), registry = join(root, 'registry'), storage = join(root, 'server');
-  const agent = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 600000)'], { stdio: 'ignore' });
-  const env = { HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root, CLAUDE_PID: String(agent.pid),
+  let claim: ReturnType<typeof enterSeatClaim> | null = null;
+  const env = { HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root, CLAUDE_PID: String(process.pid),
     LIBRARY_WORKSPACE: '', LIBRARY_SEAT: '', LIBRARY_SEAT_CLAIM: '', LIBRARY_WORKSPACES: registry,
     AI_LIBRARY_MCP_URL: '', AI_LIBRARY_PROJECT_ID: '', LIBRARY_SHARED_COLLECTION_ROOT: '' };
   const portFile = join(root, 'port');
@@ -3738,6 +3802,7 @@ async function sectionDefaultGrants(section: number): Promise<void> {
   put('server/books/README.md', '# Books\n\n## Open a Book\n');
   put('server/projects/README.md', '# Projects\n\n## Projects\n');
   const server = spawn(process.execPath, [join(HERE, 'fake-basic-memory.ts'), storage, portFile, '--call-log'], { stdio: 'ignore' });
+  const serverClosed = new Promise<void>(resolve => server.once('close', () => resolve()));
   const libraryId = 'bbbbbbbb-2222-4bbb-8bbb-bbbbbbbbbbbb';
   const noteName = (slug: string) => `server/_deskpost/upkeep/${slug}.md`;
   const read = (file: string) => fs.readFileSync(join(root, file), 'utf8');
@@ -3755,8 +3820,10 @@ async function sectionDefaultGrants(section: number): Promise<void> {
     }
     equal(runCli(['init', workspace, '--registry-root', registry], { cwd: root, env }).exit, 0, 'scratch Library initialized');
     answer(['hub', 'new', 'alpha', '--title', 'Alpha']);
-    const enter = ['seat', 'enter', 'first', '--create', '--project', 'alpha', '--agent-pid', String(agent.pid), '--deadline-seconds', '10'];
-    answer([...enter, '--plan-id', answer([...enter, '--preflight']).plan_id]);
+    answer(['seat', 'start', 'first', '--project', 'alpha', '--command', 'codex', '--no-launch']);
+    claim = enterSeatClaim(join(workspace, '.claude'), 'first');
+    env.LIBRARY_SEAT = 'first';
+    env.LIBRARY_SEAT_CLAIM = claim.token;
     const describe = ['seat', 'describe', 'first', '--role', 'performer', '--department', 'games'];
     answer([...describe, '--plan-id', answer([...describe, '--preflight']).plan_id]);
     const url = 'http://127.0.0.1:' + read('port').trim() + '/mcp';
@@ -3823,8 +3890,9 @@ async function sectionDefaultGrants(section: number): Promise<void> {
       equal(outcome(preview(), 'history-gap').outcome, 'unchanged', 'local receipt was published despite the history failure');
     }
   } finally {
+    exitSeatClaim(claim);
     server.kill();
-    agent.kill();
+    await serverClosed;
     fs.rmSync(root, { recursive: true, force: true });
   }
 }
@@ -4197,7 +4265,7 @@ async function section1088(linux = false, scenario: 'cancel-copy' | 'pick-move' 
     // https://learn.microsoft.com/en-us/windows/console/creating-a-pseudoconsole-session
     // https://github.com/microsoft/terminal/discussions/15814
     fs.writeFileSync(host, "import ctypes, json, os, subprocess, sys, threading, time\n\ncfg = json.load(open(sys.argv[1], encoding='utf-8'))\nos.environ.update(cfg.get('env', {}))\ncaptured = bytearray()\nsent_enter = sent_escape = sent_receipt = picked = False\n\ndef drive(chunk, send):\n    global sent_enter, sent_escape, sent_receipt, picked\n    captured.extend(chunk)\n    scenario = cfg.get('scenario', 'cancel-copy')\n    if scenario.startswith('pick-') and not picked and b'Which Library do you want to move?' in captured:\n        picked = True\n        if scenario == 'pick-escape':\n            send(b'\\x1b'); sent_escape = True\n        else:\n            send(b'\\x1b[B\\r')\n    if not sent_enter and b'Ready.' in captured:\n        send(b'\\r'); sent_enter = True\n    trigger = b'Moving the Library' if scenario == 'resume' else b'Step 2 of 4: copying files'\n    if scenario in ('cancel-copy', 'resume') and sent_enter and not sent_escape and trigger in captured:\n        send(b'\\x1b'); sent_escape = True\n    if (sent_enter or sent_escape) and not sent_receipt and (b'Cancelled.' in captured or b'Moved.' in captured or b'The Library could not be moved' in captured):\n        send(b'\\r'); sent_receipt = True\n\nif os.name == 'nt':\n    from ctypes import wintypes as w\n    k = ctypes.WinDLL('kernel32', use_last_error=True)\n    class COORD(ctypes.Structure):\n        _fields_ = [('X', ctypes.c_short), ('Y', ctypes.c_short)]\n    class STARTUPINFO(ctypes.Structure):\n        _fields_ = [('cb', w.DWORD), ('lpReserved', w.LPWSTR), ('lpDesktop', w.LPWSTR), ('lpTitle', w.LPWSTR), ('dwX', w.DWORD), ('dwY', w.DWORD), ('dwXSize', w.DWORD), ('dwYSize', w.DWORD), ('dwXCountChars', w.DWORD), ('dwYCountChars', w.DWORD), ('dwFillAttribute', w.DWORD), ('dwFlags', w.DWORD), ('wShowWindow', w.WORD), ('cbReserved2', w.WORD), ('lpReserved2', ctypes.c_void_p), ('hStdInput', w.HANDLE), ('hStdOutput', w.HANDLE), ('hStdError', w.HANDLE)]\n    class STARTUPINFOEX(ctypes.Structure):\n        _fields_ = [('StartupInfo', STARTUPINFO), ('lpAttributeList', ctypes.c_void_p)]\n    class PROCESSINFO(ctypes.Structure):\n        _fields_ = [('hProcess', w.HANDLE), ('hThread', w.HANDLE), ('dwProcessId', w.DWORD), ('dwThreadId', w.DWORD)]\n    signatures = {\n        'CreatePipe': ([ctypes.POINTER(w.HANDLE), ctypes.POINTER(w.HANDLE), ctypes.c_void_p, w.DWORD], w.BOOL),\n        'CreatePseudoConsole': ([COORD, w.HANDLE, w.HANDLE, w.DWORD, ctypes.POINTER(w.HANDLE)], ctypes.c_long),\n        'ClosePseudoConsole': ([w.HANDLE], None),\n        'CloseHandle': ([w.HANDLE], w.BOOL),\n        'InitializeProcThreadAttributeList': ([ctypes.c_void_p, w.DWORD, w.DWORD, ctypes.POINTER(ctypes.c_size_t)], w.BOOL),\n        'UpdateProcThreadAttribute': ([ctypes.c_void_p, w.DWORD, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p], w.BOOL),\n        'DeleteProcThreadAttributeList': ([ctypes.c_void_p], None),\n        'CreateProcessW': ([w.LPCWSTR, w.LPWSTR, ctypes.c_void_p, ctypes.c_void_p, w.BOOL, w.DWORD, ctypes.c_void_p, w.LPCWSTR, ctypes.c_void_p, ctypes.POINTER(PROCESSINFO)], w.BOOL),\n        'ReadFile': ([w.HANDLE, ctypes.c_void_p, w.DWORD, ctypes.POINTER(w.DWORD), ctypes.c_void_p], w.BOOL),\n        'WriteFile': ([w.HANDLE, ctypes.c_void_p, w.DWORD, ctypes.POINTER(w.DWORD), ctypes.c_void_p], w.BOOL),\n        'WaitForSingleObject': ([w.HANDLE, w.DWORD], w.DWORD),\n        'GetExitCodeProcess': ([w.HANDLE, ctypes.POINTER(w.DWORD)], w.BOOL),\n        'TerminateProcess': ([w.HANDLE, w.UINT], w.BOOL),\n    }\n    for name, (args, result) in signatures.items():\n        getattr(k, name).argtypes = args; getattr(k, name).restype = result\n    def require(ok):\n        if not ok: raise ctypes.WinError(ctypes.get_last_error())\n    ir, iw, or_, ow, console = w.HANDLE(), w.HANDLE(), w.HANDLE(), w.HANDLE(), w.HANDLE()\n    require(k.CreatePipe(ctypes.byref(ir), ctypes.byref(iw), None, 0)); require(k.CreatePipe(ctypes.byref(or_), ctypes.byref(ow), None, 0))\n    status = k.CreatePseudoConsole(COORD(80, 24), ir, ow, 0, ctypes.byref(console))\n    if status: raise RuntimeError('CreatePseudoConsole HRESULT ' + str(status))\n    size = ctypes.c_size_t(); k.InitializeProcThreadAttributeList(None, 1, 0, ctypes.byref(size))\n    attributes = ctypes.create_string_buffer(size.value)\n    require(k.InitializeProcThreadAttributeList(attributes, 1, 0, ctypes.byref(size)))\n    require(k.UpdateProcThreadAttribute(attributes, 0, 0x20016, console, ctypes.sizeof(w.HANDLE), None, None))\n    startup = STARTUPINFOEX(); startup.StartupInfo.cb = ctypes.sizeof(startup); startup.lpAttributeList = ctypes.cast(attributes, ctypes.c_void_p)\n    # Null standard handles plus STARTF_USESTDHANDLES prevent inheriting the host's redirected pipes.\n    # https://github.com/microsoft/terminal/discussions/15814\n    startup.StartupInfo.dwFlags = 0x100\n    info = PROCESSINFO(); command = ctypes.create_unicode_buffer(subprocess.list2cmdline(cfg['command']))\n    require(k.CreateProcessW(None, command, None, None, False, 0x80000 | 0x400, None, cfg['cwd'], ctypes.byref(startup), ctypes.byref(info)))\n    k.CloseHandle(ir); k.CloseHandle(ow)\n    k.CloseHandle(info.hThread)\n    def send(data):\n        count = w.DWORD(); require(k.WriteFile(iw, data, len(data), ctypes.byref(count), None))\n    errors = []\n    def read_output():\n        try:\n            buffer = ctypes.create_string_buffer(65536); count = w.DWORD()\n            while k.ReadFile(or_, buffer, len(buffer), ctypes.byref(count), None) and count.value:\n                drive(buffer.raw[:count.value], send)\n        except Exception as error: errors.append(str(error))\n    reader = threading.Thread(target=read_output, daemon=True); reader.start()\n    if k.WaitForSingleObject(info.hProcess, 60000) == 258:\n        k.TerminateProcess(info.hProcess, 1); k.WaitForSingleObject(info.hProcess, 10000); open(cfg['transcript'], 'wb').write(captured); raise RuntimeError('terminal smoke deadline')\n    code = w.DWORD(); require(k.GetExitCodeProcess(info.hProcess, ctypes.byref(code)))\n    k.ClosePseudoConsole(console); k.CloseHandle(iw); reader.join(5); k.CloseHandle(or_); k.CloseHandle(info.hProcess); k.DeleteProcThreadAttributeList(attributes)\n    if errors: raise RuntimeError('; '.join(errors))\n    child_exit = code.value\nelse:\n    import fcntl, pty, select, struct, termios\n    master, slave = pty.openpty(); fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))\n    before = termios.tcgetattr(slave)\n    child = subprocess.Popen(cfg['command'], cwd=cfg['cwd'], stdin=slave, stdout=slave, stderr=slave, start_new_session=True)\n    deadline = time.monotonic() + 60\n    try:\n        while time.monotonic() < deadline:\n            ready, _, _ = select.select([master], [], [], 0.05)\n            if ready:\n                try: chunk = os.read(master, 65536)\n                except OSError: break\n                if not chunk: break\n                drive(chunk, lambda data: os.write(master, data))\n            if child.poll() is not None: break\n        if child.poll() is None: child.kill(); child.wait(); open(cfg['transcript'], 'wb').write(captured); raise RuntimeError('terminal smoke deadline')\n        child_exit = child.returncode\n        cfg['host_modes_restored'] = before == termios.tcgetattr(slave)\n    finally:\n        if child.poll() is None: child.kill(); child.wait()\n        os.close(master); os.close(slave)\n\nopen(cfg['transcript'], 'wb').write(captured)\nprint(json.dumps({'child_exit': child_exit, 'entered': sent_enter, 'cancelled': sent_escape, 'host_modes_restored': cfg.get('host_modes_restored')}))\nscenario = cfg.get('scenario', 'cancel-copy')\nvalid = child_exit == (130 if scenario == 'pick-escape' else 0) and (sent_escape if scenario == 'pick-escape' else sent_enter and (scenario == 'pick-move' or sent_escape))\nsys.exit(0 if valid else 1)\n");
-    const env = { HOME: join(root, 'home'), USERPROFILE: join(root, 'home'), APPDATA: join(root, 'home'), LOCALAPPDATA: join(root, 'home'), LIBRARY_WORKSPACE: '', LIBRARY_SEAT: '', LIBRARY_SEAT_CLAIM: '' };
+    const env = { ...Object.fromEntries((await import('../../src/librarymove.ts')).MOVE_AGENT_VARIABLES.map(key => [key, ''])), HOME: join(root, 'home'), USERPROFILE: join(root, 'home'), APPDATA: join(root, 'home'), LOCALAPPDATA: join(root, 'home'), LIBRARY_WORKSPACE: '', LIBRARY_SEAT: '', LIBRARY_SEAT_CLAIM: '' };
     fs.writeFileSync(config, JSON.stringify({ command, cwd: root, transcript, env, scenario }));
     const result = spawnSync(linux ? 'python3' : 'python', ['-I', host, config], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 75000 });
     const evidence = process.env['DESKPOST_MOVE_TERMINAL_EVIDENCE'];
@@ -4454,9 +4522,9 @@ async function section1086(): Promise<void> {
 async function section1090(): Promise<void> {
   const move = await import('../../src/librarymove.ts'), { EventEmitter } = await import('node:events');
   const root = fs.realpathSync(fs.mkdtempSync(join(os.tmpdir(), 'c183-command-'))), previous = process.cwd();
-  const saved = ['HOME', 'USERPROFILE', 'APPDATA'].map(key => [key, process.env[key]] as const);
+  const saved = ['HOME', 'USERPROFILE', 'APPDATA', ...move.MOVE_AGENT_VARIABLES].map(key => [key, process.env[key]] as const);
   try {
-    process.chdir(root); for (const [key] of saved) process.env[key] = join(root, 'home');
+    process.chdir(root); for (const [key] of saved) { if (['HOME', 'USERPROFILE', 'APPDATA'].includes(key)) process.env[key] = join(root, 'home'); else delete process.env[key]; }
     for (const cancel of [false, true]) {
       const folder = join(root, String(cancel)), first = join(folder, 'first'), second = join(folder, 'second'), registryRoot = join(folder, 'registry'), destination = join(folder, 'target');
       for (const workspace of [first, second]) {
@@ -4532,9 +4600,9 @@ async function section1091(): Promise<void> {
 async function section1092(): Promise<void> {
   const move = await import('../../src/librarymove.ts'), { EventEmitter } = await import('node:events');
   const root = fs.realpathSync(fs.mkdtempSync(join(os.tmpdir(), 'c183-resume-escape-'))), previous = process.cwd();
-  const saved = ['HOME', 'USERPROFILE', 'APPDATA'].map(key => [key, process.env[key]] as const);
+  const saved = ['HOME', 'USERPROFILE', 'APPDATA', ...move.MOVE_AGENT_VARIABLES].map(key => [key, process.env[key]] as const);
   try {
-    process.chdir(root); for (const [key] of saved) process.env[key] = join(root, 'home');
+    process.chdir(root); for (const [key] of saved) { if (['HOME', 'USERPROFILE', 'APPDATA'].includes(key)) process.env[key] = join(root, 'home'); else delete process.env[key]; }
     for (const key of ['\x1b', '\x03']) {
       const folder = join(root, key === '\x1b' ? 'escape' : 'interrupt'), workspace = join(folder, 'source'), destination = join(folder, 'target'), registryRoot = join(folder, 'registry');
       fs.mkdirSync(join(workspace, '.library'), { recursive: true }); fs.mkdirSync(join(workspace, 'internal')); fs.mkdirSync(registryRoot);
@@ -4585,7 +4653,7 @@ async function section1087(): Promise<void> {
   const help = runCli(['library', 'move', '--help']);
   for (const flag of ['--plain', '--details', '--clean-up']) check(help.stdout.includes(flag), '1087: actual command help includes ' + flag);
   check(help.stdout.includes('130') && help.stdout.includes('3'), '1087: actual help includes readiness exits');
-  check(/(Next release|\d+\.\d+\.\d+ is released)[^\n]*one run/i.test(read('docs/roadmap.md')), '1087: roadmap names this change as the next release or as released');
+  check(/(Next release|\d+\.\d+\.\d+ is released)[^\n]*one run|^### \d+\.\d+\.\d+: Move a Library in one run/im.test(read('docs/roadmap.md')), '1087: roadmap names this change as the next release or as released');
 }
 
 async function section1093(): Promise<void> {
@@ -4596,4 +4664,231 @@ async function section1094(): Promise<void> {
 }
 async function section1095(): Promise<void> {
   await section1088(false, 'resume');
+}
+
+async function section1096(): Promise<void> {
+  const move = await import('../../src/librarymove.ts');
+  const { moveScreenModel } = await import('../../src/librarymovescreen.ts');
+  const { enterSeatClaim, exitSeatClaim } = await import('../../src/seatclaim.ts');
+  const { EventEmitter } = await import('node:events');
+  const root = fs.realpathSync(fs.mkdtempSync(join(os.tmpdir(), 'w56-1096-')));
+  const workspace = join(root, 'source'), destination = join(root, 'target'), registryRoot = join(root, 'registry'), home = join(root, 'home');
+  const state = join(workspace, '.claude'), skill = '.claude/skills/x/SKILL.md', script = '.claude/skills/x/scripts/default.sh';
+  const env = ['HOME', 'USERPROFILE', 'APPDATA', ...move.MOVE_AGENT_VARIABLES].map(key => [key, process.env[key]] as const);
+  const put = (file: string, body: string) => { fs.mkdirSync(join(file, '..'), { recursive: true }); fs.writeFileSync(file, body); };
+  const originalOpen = fs.promises.open;
+  const count = (text: string, phrase: string) => text.split(phrase).length - 1;
+  const once = (text: string, phrase: string, label: string) => equal(count(text, phrase), 1, '1096: ' + label);
+  try {
+    for (const [key] of env) {
+      if (['HOME', 'USERPROFILE', 'APPDATA'].includes(key)) process.env[key] = home;
+      else delete process.env[key];
+    }
+    put(join(workspace, '.library/workspace.json'), JSON.stringify({ id: 'w56' }));
+    put(join(workspace, 'internal/keep'), 'keep');
+    put(join(state, 'seats/_registry.json'), JSON.stringify({ seats: [{ seat: 'busy', project: 'busy' }] }));
+    put(join(registryRoot, 'workspaces.json'), JSON.stringify({ workspaces: [{ id: 'w56', path: workspace }] }));
+    for (const file of [skill, script]) put(join(workspace, file), 'look at prefix' + workspace + '/file\n');
+    const options = { workspace, destination, registryRoot, preflight: true, destinationRule: 'any' as const, processTable: () => [] };
+    const preview = (await move.previewLibraryMove(options)).value as { ready: boolean; plan_id: string } | null;
+    check(preview?.ready === true, '1096: clear preview is ready');
+    const planId = preview?.plan_id;
+    const apply = { ...options, preflight: false, userConfirmed: true, planId };
+    const manifestFile = join(workspace, 'internal/keep');
+    let unreadable = true, opens = 0;
+    fs.promises.open = async (file, ...args) => {
+      if (file === manifestFile) {
+        opens++;
+        if (unreadable) throw new Error('fixture read failure');
+      }
+      return originalOpen(file, ...args);
+    };
+    const failedPreview = await move.previewLibraryMove(options);
+    const failedApply = await move.moveLibrary(apply);
+    const repair = 'repair it, then run the preview again';
+    once(failedPreview.humanText ?? '', repair, 'manifest remedy once in preview');
+    once(failedApply.refusal ?? '', repair, 'manifest remedy once in apply');
+    check(failedApply.refusal?.includes(manifestFile + ': fixture read failure') === true, '1096: apply names the failed read');
+      const screenText = (value: any) => moveScreenModel({ phase: 'waiting', value }).items.map(item => item.text.trim()).join(' ').replace(/\s+/g, ' ');
+    once(screenText(failedPreview.value), repair, 'manifest remedy once on the waiting screen');
+    unreadable = false;
+    const fallback = await move.moveBlockers('move', { ...options, destination: undefined });
+    once(screenText({ blockers: fallback }), repair, 'reason without embedded remedy keeps its fallback');
+
+    const input = new EventEmitter() as any, output = new EventEmitter() as any;
+    let claim: ReturnType<typeof enterSeatClaim> | undefined, transcript = '', beforeApply = 0;
+    const orca = { pid: 990056, parentPid: 0, name: 'orca' };
+    input.setRawMode = () => {}; input.resume = () => {}; input.pause = () => {};
+    output.columns = 80; output.rows = 24;
+    output.write = (frame: string) => {
+      transcript += frame;
+      if (!claim && frame.includes('Ready.')) {
+        claim = enterSeatClaim(state, 'busy');
+        beforeApply = opens;
+        setImmediate(() => input.emit('data', '\r'));
+      }
+      if (claim && frame.includes('Nothing has moved.')) setImmediate(() => input.emit('data', '\x03'));
+    };
+    const blockedOptions = { ...options, processTable: () => claim ? [orca] : [] };
+    try {
+      const reply = await move.runLibraryMoveCommand({ ...blockedOptions, preflight: false }, { terminal: { input, output }, refreshMilliseconds: 1000 });
+      equal(reply.exitCode, 130, '1096: waiting screen exits on cancel');
+      check(transcript.includes('[ ] orca'), '1096: waiting screen also names Orca');
+      check(!transcript.includes('preparing the folder'), '1096: held seat stops before step 1');
+      equal(opens - beforeApply, 0, '1096: held seat stops interactive digest work');
+      const held = await move.previewLibraryMove(blockedOptions);
+      once(held.humanText ?? '', 'close each session first', 'held seat remedy once in explicit preview');
+      once(screenText(held.value), 'close each session first', 'held seat remedy once on the waiting screen');
+      let digests = 0;
+      const refused = await move.moveLibrary({ ...apply, processTable: blockedOptions.processTable, control: { cancelled: () => false, progress: event => { if (event.phase === 'hash') digests++; } } });
+      once(refused.refusal ?? '', 'close each session first', 'held seat remedy once in apply');
+      check(refused.refusal?.includes('orca (process 990056)') === true, '1096: apply names Orca');
+      equal(digests, 0, '1096: held seat stops apply digest work');
+      check(fs.existsSync(workspace) && !fs.existsSync(destination), '1096: blocked fixture stays put');
+    } finally { if (claim) exitSeatClaim(claim); }
+
+    const refreshed = (await move.previewLibraryMove(options)).value as { plan_id: string } | null;
+    const confirmed = { ...apply, planId: refreshed?.plan_id };
+    const stale = await move.moveLibrary({ ...confirmed, planId: 'not the full plan' });
+    check(stale.refusal?.includes('changed since the preview') === true, '1096: clear apply checks the full plan identifier');
+    const moved = await move.moveLibrary(confirmed);
+    equal(moved.refusal, null, '1096: fixture moves');
+    const tasks = (moved.value as { things_for_you: string[] } | null)?.things_for_you ?? [];
+    for (const file of [skill, script]) check(tasks.some(line => line.includes(join(destination, file))), '1096: receipt names ' + file);
+    const caches = ['orca-usage-worktree-history.json', 'terminal-reattach-paint.json'].map(name => join(home, 'orca', name));
+    const receipt = move.moveThingsForYou({ destination,
+      pointers: caches.map(file => ({ file, place: 'Orca store', rewrite: 'orca', occurrences: 0, ambiguous: 1 })),
+      listed: [caches[0] + ': 1 ambiguous occurrences; left as written', caches[1] + ': changed since the preview; left as written'],
+    });
+    same(receipt, [`Open ${destination} in Orca.`], '1096: receipt keeps Orca action and omits both cache leftovers');
+  } finally {
+    fs.promises.open = originalOpen;
+    for (const [key, value] of env) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function checkOwnContext(): Promise<void> {
+  const root = fs.mkdtempSync(join(os.tmpdir(), 'context-self-read-'));
+  const id = '33333333-3333-4333-8333-333333333333';
+  const env = { LIBRARY_WORKSPACE: '', CODEX_HOME: root, CLAUDE_CONFIG_DIR: root, CODEX_THREAD_ID: '', CLAUDE_CODE_SESSION_ID: '', DESKPOST_ASSISTANT: '',
+    ANTHROPIC_BASE_URL: '', CLAUDE_CODE_MAX_CONTEXT_TOKENS: '', CLAUDE_CODE_DISABLE_1M_CONTEXT: '',
+    CLAUDE_CODE_USE_BEDROCK: '', CLAUDE_CODE_USE_VERTEX: '', CLAUDE_CODE_USE_FOUNDRY: '' };
+  const run = (extra: Record<string, string>) => {
+    const result = runCli(['seat', 'context', '--json'], { env: { ...env, ...extra } });
+    equal(result.exit, 0, '1042: context command: ' + result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const write = (dir: string, name: string, records: unknown[]) => {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(join(dir, name), records.map(record => JSON.stringify(record)).join('\n') + '\n{"partial"');
+  };
+  try {
+    const token = (used: number) => ({ type: 'event_msg', payload: { type: 'token_count', info: {
+      last_token_usage: { input_tokens: used }, model_context_window: 800_000,
+    } } });
+    write(join(root, 'sessions', '2026', '11', '28'), `rollout-2026-11-28T00-00-00-${id}.jsonl`, [token(100), token(200_000)]);
+    const codex = run({ CODEX_THREAD_ID: id });
+    same([codex.harness, codex.used_tokens, codex.window_tokens, codex.percent], ['codex', 200_000, 800_000, 25], '1042: latest Codex measurement');
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      const unreadable = join(root, 'sessions', '2025');
+      fs.mkdirSync(unreadable);
+      fs.chmodSync(unreadable, 0);
+      try {
+        equal(run({ CODEX_THREAD_ID: id }).used_tokens, 200_000, '1042: an unreadable older folder does not hide the current rollout');
+      } finally { fs.chmodSync(unreadable, 0o700); }
+    }
+    const rollout = join(root, 'sessions', '2026', '11', '28', `rollout-2026-11-28T00-00-00-${id}.jsonl`);
+    const large = fs.openSync(rollout, 'w');
+    try {
+      const offset = 256 * 1024 * 1024;
+      const record = JSON.stringify({ ...token(300_000), padding: 'é'.repeat(40_000) });
+      fs.writeSync(large, '\n' + record + '\n{"partial"', offset, 'utf8');
+    } finally { fs.closeSync(large); }
+    const longSession = run({ CODEX_THREAD_ID: id });
+    same([longSession.status, longSession.used_tokens], ['known', 300_000], '1042: a large rollout reads a multibyte token record spanning chunks');
+    const usage = { input_tokens: 50_000, cache_read_input_tokens: 30_000, cache_creation_input_tokens: 20_000 };
+    const claudeFolder = join(root, 'projects', 'fixture');
+    const main = { type: 'assistant', message: { model: 'claude-opus-4-7', usage } };
+    write(claudeFolder, id + '.jsonl', [
+      main,
+      { type: 'assistant', isSidechain: true, message: { model: 'claude-opus-4-7', usage: { input_tokens: 1 } } },
+    ]);
+    const claude = run({ CLAUDE_CODE_SESSION_ID: id });
+    same([claude.harness, claude.used_tokens, claude.window_tokens, claude.percent], ['claude', 100_000, 1_000_000, 10], '1042: main-thread Claude usage includes cache');
+    const capped = run({ CLAUDE_CODE_SESSION_ID: id, CLAUDE_CODE_DISABLE_1M_CONTEXT: '1' });
+    same([capped.window_tokens, capped.percent], [200_000, 50], '1042: Claude window can be restricted');
+    write(claudeFolder, id + '.jsonl', [main, { type: 'assistant', message: { model: 'claude-opus-4-6', usage } }]);
+    equal(run({ CLAUDE_CODE_SESSION_ID: id }).status, 'unknown', '1042: later ambiguous Claude model supersedes earlier known window');
+    equal(run({}).status, 'unknown', '1042: never assumes the latest local session is this one');
+    equal(run({ CODEX_THREAD_ID: '22222222-2222-4222-8222-222222222222' }).status, 'unknown', '1042: missing rollout');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+}
+
+async function section1197(): Promise<void> {
+  const { spawnSync } = await import('node:child_process');
+  const path = await import('node:path');
+  const { childEnv } = await import('../gate-env.ts');
+  const scratch = join(path.parse(PROGRAM_ROOT).root, 'dev', 'scratch', 'deskpost');
+  fs.mkdirSync(scratch, { recursive: true });
+  const root = fs.realpathSync(fs.mkdtempSync(join(scratch, 'move-1197-')));
+  try {
+    const source = join(root, 'source');
+    const destination = join(root, 'destination');
+    const registry = join(root, 'registry');
+    const home = join(root, 'home');
+    const seat = 'move-fixture';
+    fs.mkdirSync(home);
+    const env: NodeJS.ProcessEnv = { ...childEnv(), HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home,
+      TEMP: home, TMP: home, TMPDIR: home, LIBRARY_WORKSPACES: registry, CLAUDECODE: '', CLAUDE_PID: '',
+      CODEX_SANDBOX: '', CODEX_THREAD_ID: '', AI_LIBRARY_MCP_URL: '', AI_LIBRARY_PROJECT_ID: '',
+      LIBRARY_SHARED_COLLECTION_ROOT: '', DESKPOST_LIBRARY_MOVE: '1' };
+    const powershell = ['powershell.exe', 'pwsh.exe'];
+    const pathEntries = (env['PATH'] ?? env['Path'] ?? '').split(path.delimiter)
+      .map(entry => entry.trim().replace(/^"|"$/g, ''))
+      .filter(entry => path.isAbsolute(entry) && !powershell.some(exe => fs.existsSync(join(entry, exe))));
+    for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH') delete env[key];
+    env['PATH'] = pathEntries.join(path.delimiter);
+    const where = join(process.env['SystemRoot'] ?? 'C:/Windows', 'System32', 'where.exe');
+    for (const exe of powershell) {
+      const match = spawnSync(where, ['$PATH:' + exe], { env, cwd: root, encoding: 'utf8', windowsHide: true, timeout: 60000 });
+      if (match.status !== 1) throw new Error('1197: PATH check for ' + exe + ': ' + JSON.stringify({ exit: match.status, stdout: match.stdout, stderr: match.stderr, error: match.error?.message }));
+    }
+    const [file, ...prefix] = KERNEL_COMMAND.length ? KERNEL_COMMAND : [process.execPath, join(PROGRAM_ROOT, 'kernel/src/cli.ts')];
+    const run = (step: string, args: string[]) => {
+      const result = spawnSync(file!, [...prefix, ...args], { env, cwd: root, encoding: 'utf8', windowsHide: true, timeout: 60000 });
+      if (result.status === 3 && result.stdout && (step === 'preview' || step === 'apply')) {
+        const held = JSON.parse(result.stdout);
+        throw new Error('1197: ' + step + ' held: ' + JSON.stringify(held.blockers));
+      }
+      if (result.status !== 0) throw new Error('1197: ' + step + ': ' + JSON.stringify({ exit: result.status, stdout: result.stdout, stderr: result.stderr, error: result.error?.message }));
+      return JSON.parse(result.stdout);
+    };
+    run('init', ['init', source, '--registry-root', registry, '--json']);
+    run('hub', ['hub', 'new', 'move-fixture', '--title', 'Move fixture', '--workspace', source, '--json']);
+    run('seat', ['seat', 'start', seat, '--project', 'move-fixture', '--no-launch', '--workspace', source, '--json']);
+    const fixture = 'fixture.bin';
+    const bytes = Buffer.from([0, 10, 13, 255]);
+    fs.writeFileSync(join(source, fixture), bytes);
+    const sourceDesk = run('source Desk', ['desk', '--workspace', source, '--seat', seat]);
+    if (typeof sourceDesk.library?.id !== 'string' || !sourceDesk.library.id) throw new Error('1197: source Desk has no Library identifier');
+
+    const args = ['library', 'move', destination, '--workspace', source, '--registry-root', registry, '--json'];
+    const preview = run('preview', [...args, '--preflight']);
+    if (preview.ready !== true || preview.executable !== true || typeof preview.plan_id !== 'string' || !preview.plan_id) {
+      throw new Error('1197: preview not executable and ready: ' + JSON.stringify({ ready: preview.ready, executable: preview.executable,
+        blockers: preview.blockers, reasons: preview.not_executable_reasons }));
+    }
+    const applied = run('apply', [...args, '--user-confirmed', '--plan-id', preview.plan_id]);
+    equal(applied.written, true, '1197: move wrote');
+    equal(applied.state, 'complete', '1197: move completed');
+    equal(applied.workspace, destination, '1197: apply names the requested destination');
+    const desk = run('destination Desk', ['desk', '--workspace', destination, '--seat', seat]);
+    equal(desk.workspace, destination, '1197: Desk reads the destination');
+    equal(desk.seat, seat, '1197: Desk reads the fixture seat');
+    equal(desk.library?.id, sourceDesk.library.id, '1197: Library identifier survives the move');
+    check(fs.readFileSync(join(destination, fixture)).equals(bytes), '1197: fixture bytes survive the move');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 }

@@ -20,7 +20,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parseArguments } from './argv.ts';
 import { argumentTable } from './verbs.ts';
-import { archivedSinceOpened, missingBookRepair, missingSinceOpened, movedNoteLine, pendingLetterPagesForSeat, pendingLetterGoForSeat, readSeatRegistry, splitBookRoot } from './desk.ts';
+import { archivedSinceOpened, missingBookRepair, missingSinceOpened, movedNoteLine, orphanedSeatPhraseIn, pendingLetterPagesForSeat, pendingLetterGoForSeat, readSeatRegistry, splitBookRoot } from './desk.ts';
 import { asText, BOOK_ROOT_ACCEPT_PATTERN, convertToBookRoot, field, readStateLines } from './guards.ts';
 import { readHookLedger, saveHookLedger, setHookServed, testHookServed } from './hookledger.ts';
 import { getShelfBook } from './shelfbook.ts';
@@ -285,7 +285,14 @@ export function deskContext(options: DeskContextOptions, stdinText: string): str
     if (seatState.source === 'binding') {
       seatNote = ', bound to this conversation';
       proven = true;
-      if (getSeatClaimState(stateDirectory, seat, agentPid).state === 'orphaned') {
+      const claim = getSeatClaimState(stateDirectory, seat, agentPid);
+      if (claim.state === 'orphaned' && claim.agentAbsent) {
+        // A STALE RECORD (kickoffs/s234): re-binding cannot repair it, so the warning names the release preview; the claim
+        // stays unproven and every write refuses until that release is approved.
+        proven = false;
+        seatNote = ', stale record';
+        seatWarning = ` Every write will refuse: seat '${seat}' ${orphanedSeatPhraseIn(claim, workspace)}.`;
+      } else if (claim.state === 'orphaned') {
         proven = false;
         seatNote = ', holder lost';
         seatWarning =

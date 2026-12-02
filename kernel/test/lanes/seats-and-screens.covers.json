@@ -39,6 +39,7 @@
     "1009": [],
     "1010": [
       "kernel/src/librarymove.ts",
+      "kernel/src/seatclaim.ts",
       "kernel/src/cli.ts",
       "kernel/src/verbs.ts"
     ],
@@ -72,6 +73,7 @@
     "1093": ["kernel/src/librarymove.ts", "kernel/src/librarymovescreen.ts"],
     "1094": ["kernel/src/librarymove.ts", "kernel/src/librarymovescreen.ts"],
     "1095": ["kernel/src/librarymove.ts", "kernel/src/librarymovescreen.ts"],
+    "1096": ["kernel/src/librarymove.ts", "kernel/src/librarymovescreen.ts"],
     "1080": ["kernel/src/librarymovescreen.ts"],
     "1081": ["kernel/src/librarymovescreen.ts"],
     "1082": ["kernel/src/librarymove.ts", "kernel/src/cli.ts", "kernel/src/verbs.ts"],
@@ -111,6 +113,7 @@
     "1050": ["kernel/src/win32proc.ts", "kernel/src/procstart.ts", "kernel/src/lifecycle.ts", "kernel/src/seat.ts", "kernel/src/librarymove.ts"],
     "1051": ["kernel/src/win32proc.ts", "kernel/src/processverb.ts", "kernel/src/librarymove.ts"],
     "1052": ["kernel/src/win32proc.ts"],
-    "1053": ["kernel/src/win32proc.ts", "kernel/src/librarymove.ts", "kernel/src/lifecycle.ts"]
+    "1053": ["kernel/src/win32proc.ts", "kernel/src/librarymove.ts", "kernel/src/lifecycle.ts"],
+    "1197": ["kernel/src/librarymove.ts", "kernel/src/win32proc.ts", "kernel/src/cli.ts", "kernel/src/desk.ts"]
   }
 }

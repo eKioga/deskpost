@@ -19,10 +19,13 @@ costs nothing in an ordinary session where the reader is using the Library rathe
 - Before changing the reader experience, write down its **reader benefit** and the **safety
   boundary** it must not cross, then test the change against ordinary reader requests — not only
   against fixtures. A boundary that only fixtures have ever crossed has not been tested.
-- Run `tools/Invoke-LibraryChecks.ps1 -Fast` after any change to a tool, a hook, or the reader — 23
-  seconds, and exactly what the pre-commit hook fires. Static checks run in both modes.
-  `-IncludeShared` adds the checks that reach the NAS. The bare full run spawns ~50 helper
-  self-tests and takes 20+ minutes: a phase gate, to be backgrounded, never an interactive wait.
+- For a chartered builder run, the Kickoff's hook and pull-request proof govern, and ordinary builder Kickoffs
+  never run a tier that takes every slot. The next rule is for ordinary repository work.
+- Run `node tools/gate.ts --tier commit` from the checkout after any change to a tool, a hook, or the
+  reader: the checks and self-test sections the staged paths select, which is what the pre-commit hook
+  runs for a code commit (a commit that stages only documents runs `node tools/docs-gate.ts` instead).
+  For a larger change outside a chartered builder run, the full suite is `node tools/gate.ts --tier cut`:
+  a phase gate, to be backgrounded, never an interactive wait.
 - For an audit or lint, report the inconsistencies, broken links, and gaps first. Make no
   non-mechanical change until that report has been read.
 
@@ -179,10 +182,16 @@ the next change, not records of a past one, so they belong beside the code they 
   it two days later; and a Phase 2 check sat inside the `-Fast` conditional's `else` branch, so it
   ran in the full gate and never in the pre-commit hook. Register the suite, then confirm it appears
   in the run you expect it to appear in.
-- **A new spawned suite goes in the `-Fast` roster as well as in the `else` branch.** A name in one
-  and not the other neither runs in `-Fast` **nor** is reported skipped, so the hook's summary
-  silently counts one fewer. `gate.fast-roster-matches-suites` derives both sets from the AST and
-  compares them, so a forgotten name now fails the gate instead of going quiet.
+- **A new self-test section is selected for the paths it reads.** The commit tier runs only the
+  sections `tools/check-map.json` and the kernel claim map select from the staged paths, so map those
+  paths and confirm with a focused run from `kernel/`
+  (`env -u LIBRARY_SELFTEST_KERNEL LIBRARY_SELFTEST_SECTIONS=<n> node test/run-parallel.ts
+  --require-sections <n>` in Git Bash) that the section runs rather than being skipped. While the
+  hook ran the PowerShell runner's `-Fast` mode, the same lesson meant naming each new spawned suite
+  in that runner's `-Fast` roster as well as in its `else` branch: a name in one and not the other
+  neither ran in `-Fast` nor was reported skipped, until
+  `gate.fast-roster-matches-suites` compared the two. That check now runs only when the legacy runner
+  itself is run.
 - **A list that stands for a table is checked BOTH WAYS, or the copy falls behind.** Twice now the
   same shape has shipped. `Invoke-LibraryChecks.ps1` holds the spawned-suite names as calls *and*
   as a `-Fast` roster string, and a name in one and not the other went quiet until

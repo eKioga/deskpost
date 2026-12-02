@@ -46,6 +46,8 @@ const MAX_MATCHED_BYTES = 65536;
 const MAX_COLLECTED_MATCHES = 5000;
 const MAX_LINE_CHARACTERS = 400;
 const WALL_CLOCK_SECONDS = 10;
+const SINGLE_SHARED_BOOK_SECONDS = 30;
+const SHARED_READ_CONCURRENCY = 4;
 const MAX_FILES_SCANNED = 5000;
 const MAX_FILE_BYTES = 2097152;
 
@@ -127,6 +129,7 @@ interface FullTextHit {
   line: number;
   text: string;
   line_truncated: boolean;
+  shared?: true;
 }
 
 export interface FullTextResult {
@@ -170,13 +173,6 @@ export async function findOpenBookLines(options: {
   const root = path.resolve(options.workspace);
   const needle = assertSearchQuery(options.query);
   const cap = options.maxResults ?? DEFAULT_MAX_RESULTS;
-  const budget: SearchBudget = newSearchBudget({
-    wallClockSeconds: Math.min(WALL_CLOCK_SECONDS, options.limits?.wallClockSeconds ?? WALL_CLOCK_SECONDS),
-    maxMatchedBytes: MAX_MATCHED_BYTES,
-    maxFilesScanned: Math.min(MAX_FILES_SCANNED, options.limits?.maxFilesScanned ?? MAX_FILES_SCANNED),
-    maxCollectedMatches: MAX_COLLECTED_MATCHES,
-  });
-
   // Disk pages and connection pages share one budget and the unconditional second Desk read.
   const localBackend = isLocalBackend(root);
   const byRoot = (left: ParsedRoot, right: ParsedRoot) => (left.root < right.root ? -1 : left.root > right.root ? 1 : 0);
@@ -197,6 +193,14 @@ export async function findOpenBookLines(options: {
   const collectionBooksOpen = parsedRoots.filter((entry) => placeOfRoot(entry, localBackend) === 'collection').sort(byRoot);
   const sharedBooksOpen = parsedRoots.filter(entry => placeOfRoot(entry, localBackend) === 'shared').sort(byRoot);
 
+  const timeLimit = sharedBooksOpen.length === 1 && parsedRoots.length === 1 ? SINGLE_SHARED_BOOK_SECONDS : WALL_CLOCK_SECONDS;
+  const budget: SearchBudget = newSearchBudget({
+    wallClockSeconds: Math.min(timeLimit, options.limits?.wallClockSeconds ?? timeLimit),
+    maxMatchedBytes: MAX_MATCHED_BYTES,
+    maxFilesScanned: Math.min(MAX_FILES_SCANNED, options.limits?.maxFilesScanned ?? MAX_FILES_SCANNED),
+    maxCollectedMatches: MAX_COLLECTED_MATCHES,
+  });
+
   const hits: { order: number; hit: FullTextHit }[] = [];
   const unavailable: Record<string, unknown>[] = [];
   const withheld: Record<string, unknown>[] = [];
@@ -205,7 +209,7 @@ export async function findOpenBookLines(options: {
   let pagesScanned = 0;
   let order = 0;
 
-  const scanPage = (openBook: ParsedRoot, title: string, kind: string, page: string, text: string): boolean => {
+  const scanPage = (openBook: ParsedRoot, title: string, kind: string, page: string, text: string, shared = false): boolean => {
     const slug = openBook.slug;
     let contributed = false;
     let lineNumber = 0;
@@ -225,11 +229,12 @@ export async function findOpenBookLines(options: {
           line: lineNumber,
           text: rendered.text,
           line_truncated: rendered.truncated,
+          ...(shared ? { shared: true } : {}),
         },
       });
       budget.collectedMatches += 1;
       contributed = true;
-      if (testSearchBudgetSpent(budget)) break;
+      if (shared ? budget.collectedMatches >= budget.maxCollectedMatches : testSearchBudgetSpent(budget)) break;
     }
     return contributed;
   };
@@ -338,7 +343,6 @@ export async function findOpenBookLines(options: {
   const reachedShared = new Set<string>();
   for (const openBook of sharedBooksOpen) {
     if (testSearchBudgetSpent(budget)) break;
-    reachedShared.add(openBook.root);
     order += 1;
     let title = openBook.slug;
     let kind = 'unknown';
@@ -349,46 +353,78 @@ export async function findOpenBookLines(options: {
       };
       if (!connection) throw new Error('This Library has no Basic Memory connection; run deskpost basic-memory setup.');
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(connection.collection_id)) throw new Error('The Basic Memory connection records no collection UUID; run deskpost basic-memory setup again.');
+      if (testSearchBudgetSpent(budget)) break;
       const session = new McpSession(connection.url, 'deskpost-shared-fulltext');
       await session.initialize();
-      if (testSearchBudgetSpent(budget)) {
-        partlySearched.push({ book: openBook.slug, book_root: openBook.root });
-        break;
-      }
+      if (testSearchBudgetSpent(budget)) break;
+      reachedShared.add(openBook.root);
       const project = { id: connection.collection_id, name: connection.collection_name || connection.collection_id };
       const wiki = openBook.storeWiki;
+      let listingBudgetSpent = false;
       let stopped = false;
-      // Keep the metadata walk clock-bounded; an exhausted page budget stops before the next content read.
-      // Finishing the iterator proves that no unread page remains, even at the exact page limit.
-      for await (const node of sharedPages(session, project.id, wiki, () => {
-        if ((Date.now() - budget.started) / 1000 < budget.wallClockSeconds) return false;
-        testSearchBudgetSpent(budget); stopped = true; return true;
-      })) {
-        const file = String(node.file_path);
-        const page = file.slice(wiki.length + 1, -3);
-        if (page === '_index') continue;
-        if (testSearchBudgetSpent(budget)) { stopped = true; break; }
-        try {
-          const text = await readListedContent(session, project, file, String(node.permalink ?? ''));
-          if (text === null) throw new Error('The listed page was not found; it was not scanned.');
-          const size = Buffer.byteLength(text, 'utf8');
-          if (size > MAX_FILE_BYTES) throw new Error(`the page is ${size} bytes, above the ${MAX_FILE_BYTES}-byte per-page cap; it was not scanned`);
-          if (page === '_book') {
-            title = /^#[ \t]+(.+)$/m.exec(text)?.[1]?.trim() ?? title;
-            kind = /^\s*-\s+\*\*Kind:\*\*\s+capture\s*$/m.test(text) ? 'capture' : 'curated';
+      // Let the iterator drain metadata it already holds. Only a new listing request needs time left.
+      const listingSession = new Proxy(session, {
+        get(target, property, receiver) {
+          if (property !== 'callTool') return Reflect.get(target, property, receiver);
+          return (...args: Parameters<McpSession['callTool']>) => {
+            if (testSearchBudgetSpent(budget)) {
+              listingBudgetSpent = true;
+              throw new Error('Shared search listing budget spent');
+            }
+            return target.callTool(...args);
+          };
+        },
+      });
+      const batch: { page: string; read: Promise<PromiseSettledResult<string | null>> }[] = [];
+      const scanBatch = async (): Promise<void> => {
+        const reads = await Promise.all(batch.map(({ read }) => read));
+        for (const [at, read] of reads.entries()) {
+          if (budget.collectedMatches >= budget.maxCollectedMatches) { budget.collectedMatchesHit = true; stopped = true; break; }
+          const page = batch[at]!.page;
+          try {
+            if (read.status === 'rejected') throw read.reason;
+            const text = read.value;
+            if (text === null) throw new Error('The listed page was not found; it was not scanned.');
+            const size = Buffer.byteLength(text, 'utf8');
+            if (size > MAX_FILE_BYTES) throw new Error(`the page is ${size} bytes, above the ${MAX_FILE_BYTES}-byte per-page cap; it was not scanned`);
+            if (page === '_book') {
+              title = /^#[ \t]+(.+)$/m.exec(text)?.[1]?.trim() ?? title;
+              kind = /^\s*-\s+\*\*Kind:\*\*\s+capture\s*$/m.test(text) ? 'capture' : 'curated';
+            }
+            budget.filesScanned += 1;
+            pagesScanned += 1;
+            contributed = scanPage(openBook, title, kind, page, text, true) || contributed;
+            if (budget.collectedMatches >= budget.maxCollectedMatches) { budget.collectedMatchesHit = true; stopped = true; }
+          } catch (error) {
+            withheld.push({ book: openBook.slug, book_root: openBook.root, page, reason: (error as Error).message });
           }
-          // The in-flight read may have crossed the clock limit; scan no further lines after that.
-          if ((Date.now() - budget.started) / 1000 >= budget.wallClockSeconds) { testSearchBudgetSpent(budget); stopped = true; break; }
-          budget.filesScanned += 1;
-          pagesScanned += 1;
-          contributed = scanPage(openBook, title, kind, page, text) || contributed;
-        } catch (error) {
-          withheld.push({ book: openBook.slug, book_root: openBook.root, page, reason: (error as Error).message });
         }
+        batch.length = 0;
+      };
+      try {
+        for await (const node of sharedPages(listingSession, project.id, wiki)) {
+          const file = String(node.file_path);
+          const page = file.slice(wiki.length + 1, -3);
+          if (page === '_index') continue;
+          if (testSearchBudgetSpent(budget)) { stopped = true; break; }
+          // Start the read while this listed page is available. A slow next directory must not strand it.
+          const read = readListedContent(session, project, file, String(node.permalink ?? '')).then(
+            (value) => ({ status: 'fulfilled', value } as const),
+            (reason) => ({ status: 'rejected', reason } as const),
+          );
+          batch.push({ page, read });
+          if (batch.length >= Math.min(SHARED_READ_CONCURRENCY, budget.maxFilesScanned - budget.filesScanned)) await scanBatch();
+        }
+      } catch (error) {
+        if (!listingBudgetSpent) throw error;
+        stopped = true;
+      } finally {
+        if (batch.length) await scanBatch();
       }
-      if (stopped || budget.collectedMatchesHit) partlySearched.push({ book: openBook.slug, book_root: openBook.root });
+      if (stopped) partlySearched.push({ book: openBook.slug, book_root: openBook.root });
       else searched.push(openBook.root);
     } catch (error) {
+      reachedShared.add(openBook.root);
       unavailable.push({ book: openBook.slug, book_root: openBook.root, collection: 'shared', book_shelf: openBook.shelf,
         reason: (error as Error).message, repair: `check the Basic Memory connection and retry, or close the Book with deskpost desk close book ${openBook.slug} --location shared` });
     }
@@ -514,7 +550,7 @@ export function formatFullTextResult(result: FullTextResult): string {
   if (!result.results.length) {
     lines.push(result.books_unavailable.length || result.pages_withheld.length || result.match_count_is_floor
       ? 'No matching line was returned from the pages searched.' : 'No page of the open Books carries that term.');
-    if (/\s/.test(result.query.trim()) && !result.books_unavailable.length && !result.pages_withheld.length && !result.books_partly_searched.length && !result.books_not_reached.length && !result.books_closed_during_query.length) {
+    if (/\s/.test(result.query.trim()) && !result.books_unavailable.length && !result.pages_withheld.length && !result.books_partly_searched.length && !result.books_not_reached.length && !result.books_closed_during_query.length && !result.match_count_is_floor) {
       const longest = result.query.trim().split(/\s+/).reduce((best, word) => (word.length > best.length ? word : best), '');
       lines.push(`The phrase '${result.query}' was matched whole, as written. Try one word, such as '${longest}'.`);
     }
@@ -522,6 +558,7 @@ export function formatFullTextResult(result: FullTextResult): string {
     // Grouped on the ROOT: `shelf/x` and `shelf/_archive/x` are two Books sharing one name, and a
     // slug key would print one heading over both.
     let currentBook = '';
+    const examples = new Set<string>();
     for (const hit of result.results) {
       if (hit.book_root !== currentBook) {
         currentBook = hit.book_root;
@@ -531,6 +568,13 @@ export function formatFullTextResult(result: FullTextResult): string {
       }
       const cut = hit.line_truncated ? ' [line truncated]' : '';
       lines.push(`  ${hit.page}:${hit.line}: ${hit.text}${cut}`);
+      if (hit.shared) {
+        const args = JSON.stringify({ slug: hit.book, page: hit.page, place: 'shared' });
+        if (!examples.has(args)) {
+          lines.push(`    read_open_book_page(${args})`);
+          examples.add(args);
+        }
+      }
     }
   }
   lines.push('');

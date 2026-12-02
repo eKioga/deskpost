@@ -242,7 +242,7 @@ _Avoid_: remote Hub, shared checkout
 
 **Handback**:
 The `## Handback` section a build session adds to its attempt page at close: what shipped, what
-parked, the Reports filed, the merge state, the stall log, and a draft scope for the next Kickoff. It
+parked, the Reports filed, the merge state, and a draft scope for the next Kickoff. It
 is what the support seat writes the next Kickoff from.
 _Avoid_: report, summary, status update
 
@@ -278,7 +278,7 @@ _Avoid_: batch, chunk
 
 **Attempt page**:
 The page `notes/<date>-<kickoff>-a<k>` a builder writes on its Hub for one try at a Kickoff: its
-`## Run` (the Kickoff hash, the yes, the seat and session), progress, standing answers applied,
+`## Run` (the Kickoff hash, the yes, the seat and session), progress,
 and at close the Handback. A restart is a new attempt page naming its predecessor.
 _Avoid_: log, run record, session page
 
@@ -289,9 +289,8 @@ kind of Approval.
 _Avoid_: permission, standing approval, scope
 
 **Standing answers**:
-A Kickoff's numbered decisions given in advance, so a builder decides and records instead of
-waiting: the template's defaults, then the unit's own. Each one applied is recorded on the
-attempt page under `## Standing answers applied`.
+A Kickoff's numbered decisions given in advance, so a builder decides instead of
+waiting: the template's defaults, then the unit's own.
 _Avoid_: defaults, assumptions, policy
 
 **"Needs you" list**:
@@ -300,12 +299,6 @@ every step only the reader can take. `/closeout` uses the same name. It was call
 list until 2026-10-13.
 _Avoid_: morning list, todo, blockers
 
-**Stall log**:
-The Handback's list of what stopped or slowed the session, each with its cause: Deskpost, or the
-harness (a permission prompt, the auto-mode classifier). An extra is built when a logged stall
-names it.
-_Avoid_: error log, blocker list
-
 **OWNS**:
 A Kickoff's list of the files, and the new self-test section and ADR numbers, its rows may change.
 Two open Kickoffs never own the same file unless the orchestrator says both may, at separate places.
@@ -313,7 +306,7 @@ _Avoid_: scope, allowlist, CODEOWNERS
 
 **MERGE** (a Kickoff section):
 The branches an integrator merges, in order, each with its base, tip and gate digest (the gate's
-summary line at the tip, with `git config core.bare` after it), or `none`.
+summary line at the tip), or `none`.
 _Avoid_: merge list, integration plan
 
 **Catalog**:

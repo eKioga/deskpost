@@ -313,10 +313,7 @@ export function refreshAfterCommand(argv: string[]): void {
   let args = argv;
   if (args[0] === '--workspace') args = [...args.slice(2), '--workspace', args[1] ?? ''];
   const [verb, action] = args;
-  // `kickoff check` READS A FILE AND WRITES NOTHING (kickoffs/s174 row 2), and `kickoff next` only reads the Hub, its pages
-  // and the closeout record to answer start or stop (kickoffs/s213-r2 row 7): both are exempt by verb and action, so the
-  // read never rewrites the vault's needs-you page. `check` and `next` are not read actions of other verbs:
-  // `checkpoint check` and `postbox check` keep refreshing.
+  // Both kickoff check and kickoff next leave the needs-you page alone.
   if (verb === undefined || !REFRESH_VERBS.has(verb) || READ_ACTIONS.has(action ?? '') || (verb === 'undo' && args.includes('--list'))
     || (verb === 'kickoff' && (action === 'check' || action === 'next')) || (verb === 'checkpoint' && action === 'prepare')) return;
   if (args.some((item) => ['--preflight', '--help', '-h', '--dry-run'].includes(item))) return;

@@ -43,7 +43,7 @@ import { psConvertToJson, type PsJsonValue } from './psjson.ts';
 import { utcRoundTrip } from './journal.ts';
 import { assertNoCollectionExport } from './locks.ts';
 import { deskStateDirectory } from './seatdesk.ts';
-import { agentProcessIdentity, currentAgentProcessId, launcherAgentProof, launcherChildAgent, testSeatAgentAlive } from './procstart.ts';
+import { agentProcessAbsent, agentProcessIdentity, currentAgentProcessId, launcherAgentProof, launcherChildAgent, testSeatAgentAlive } from './procstart.ts';
 
 export type ClaimState = 'free' | 'held' | 'orphaned';
 export type SeatOperation = 'enter' | 'mutate' | 'retire' | 'sweep';
@@ -440,6 +440,31 @@ export interface SeatClaimStatus {
   seatId: string;
   thisAgent: boolean;
   bindingStale: boolean;
+  /**
+   * ORPHANED ON A STALE RECORD (kickoffs/s233): the bound agent's identity cannot be read AND no process list contains
+   * its pid. The state stays `orphaned` -- nothing frees it on its own -- and `deskpost seat release` is its previewed
+   * way out. False in every other state, and whenever the process list cannot be read.
+   */
+  agentAbsent: boolean;
+}
+
+/** Quote the workspace as one literal argument in the platform's shell. */
+export function quoteReleaseWorkspace(workspace: string, platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'win32') {
+    return `'${workspace.replace(/['‘’‚‛]/g, (quote) => quote + quote)}'`;
+  }
+  return `'${workspace.replaceAll("'", "'\\''")}'`;
+}
+
+/**
+ * HOW AN ORPHANED SEAT IS DESCRIBED, one phrase for every surface (kickoffs/s233): after "Seat '<seat>' ". A stale
+ * record names the release command; a live agent keeps the words it always had.
+ */
+export function orphanedSeatPhrase(claim: { seat: string; agentPid: number; agentAbsent: boolean }): string {
+  return claim.agentAbsent
+    ? `is bound to agent process ${claim.agentPid}, which is not running: no process list contains it, so the seat's record is stale. ` +
+        `Release it with deskpost seat release ${claim.seat} --preflight, then its --plan-id`
+    : `is bound to agent process ${claim.agentPid}, which is still running though its claim holder is gone`;
 }
 
 export interface SeatBinding {
@@ -520,6 +545,8 @@ export function getSeatClaimState(stateDirectory: string, seat: string, agentPid
   let state: ClaimState = 'free';
   if (handleLive) state = 'held';
   else if (agentAlive) state = 'orphaned';
+  // ONLY AN ORPHANED SEAT IS CROSS-CHECKED, so the process list is read only when the sentinel rule kept a seat.
+  const agentAbsent = state === 'orphaned' && agentProcessAbsent(bindingPid);
   // This process's agent is only looked up when the binding could name it.
   const self = committed && agentAlive ? (agentPid < 0 ? currentAgentProcessId() : agentPid) : 0;
   return {
@@ -535,6 +562,7 @@ export function getSeatClaimState(stateDirectory: string, seat: string, agentPid
     // at that pid, so a reused pid reports false here instead of inheriting the binding.
     thisAgent: committed && agentAlive && self > 0 && bindingPid === self,
     bindingStale: committed && !agentAlive,
+    agentAbsent,
   };
 }
 
@@ -659,6 +687,13 @@ export function assertSeatClaimHeld(options: {
   // ONE REFUSAL PER STATE, EACH NAMING ITS OWN FIX. A reader told the wrong one takes the wrong
   // action: "start a session" is useless to somebody whose agent is running and whose holder died.
   if (claim.state === 'orphaned') {
+    if (claim.agentAbsent) {
+      throw new Error(
+        `Seat '${options.seat}' is bound to agent process ${claim.agentPid}, which has exited. The seat's record is stale. ` +
+          'Writes still refuse until the seat is released. Preview the release with ' +
+          `deskpost seat release ${options.seat} --workspace ${quoteReleaseWorkspace(path.resolve(options.workspace))} --preflight`,
+      );
+    }
     throw new Error(
       `Seat '${options.seat}' is bound to agent process ${claim.agentPid}, which is still running, but its claim ` +
         'holder is gone -- so nothing may be changed at it until the seat is re-bound. Re-bind it from that ' +
@@ -690,33 +725,27 @@ export function assertNoMaintenanceBarrier(workspace: string, operation: string)
   const file = path.join(workspace, 'internal', 'maintenance-barrier.json');
   if (!fs.existsSync(file)) return;
   let record: Record<string, unknown> | null = null;
-  let detail = '';
   try {
-    record = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, '')) as Record<string, unknown>;
-  } catch (error) {
-    detail = `could not be read: ${(error as Error).message}`;
-  }
-  if (record === null) {
+    const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) record = parsed as Record<string, unknown>;
+  } catch { /* An unreadable record still holds the barrier. */ }
+  const refusal = `The Library is under a maintenance barrier, so ${operation} is refused.`;
+  const lift = record?.['lift_command'];
+  if (typeof lift === 'string' && lift.trim()) {
     throw new Error(
-      `The Library is under a maintenance barrier, so ${operation} is refused. The barrier record at ` +
-        `${file} exists and ${detail} -- a damaged marker is treated as ENGAGED, because a ` +
-        'barrier that reads as absent when it is corrupt is not a barrier. Read the run it belongs to with ' +
-        'tools/Move-LibraryFolder.ps1 -Action Status, or repair the record by hand. Reading is unaffected.',
+      `${refusal} ${String(record?.['operation'] ?? '')} engaged it at ${String(record?.['engaged_utc'] ?? '')} ` +
+        `for: ${String(record?.['reason'] ?? '')}. Writes at every seat are blocked until the barrier is lifted. ` +
+        `Lift it with: ${lift}. Reading is unaffected.`,
     );
   }
-  const runId = 'run_id' in record ? String(record['run_id']) : '';
-  const lift =
-    'lift_command' in record && String(record['lift_command']).trim()
-      ? String(record['lift_command'])
-      : runId.trim()
-        ? `tools/Move-LibraryFolder.ps1 -Action LiftBarrier -RunId ${runId} -UserConfirmed`
-        : 'tools/Move-LibraryFolder.ps1 -Action Status';
-  throw new Error(
-    `The Library is under a maintenance barrier, so ${operation} is refused. ${String(record['operation'] ?? '')} engaged it at ` +
-      `${String(record['engaged_utc'] ?? '')} for: ${String(record['reason'] ?? '')}. Nothing may be changed at any seat until it is ` +
-      `lifted, which is what keeps a cutover's verified copy from going stale under a late write. Lift it with: ${lift}. ` +
-      'Reading is unaffected.',
-  );
+  const runId = record?.['run_id'];
+  const recovery = typeof runId === 'string' && /^move-[a-z0-9]+-[a-z0-9]+$/.test(runId)
+    ? `Start with the rollback preview 'deskpost library move --rollback ${runId} --preflight'. ` +
+      `If the move is already past its commit point, finish it with 'deskpost library move --resume ${runId} --user-confirmed'.`
+    : `Inspect the barrier record at ${file}. Run 'deskpost library list' to see the registered Libraries. ` +
+      "For a move started by 'deskpost library move', the journal is in the move-journals folder beside this machine's Library registry. " +
+      "For a move started by the older PowerShell tool, the journal is in this Library's internal/move-journals folder.";
+  throw new Error(`${refusal} ${recovery} Reading is unaffected.`);
 }
 
 /**
@@ -737,6 +766,10 @@ export function writeSeatActivity(options: {
   keepConversation?: boolean;
   /** The conversation a launcher is starting here: Write-SeatActivity's -Conversation. Advisory, never identity. */
   conversation?: string;
+  /** When that conversation was recorded, kept rather than re-stamped (a released binding's `bound_utc`, kickoffs/s233). */
+  conversationRecordedUtc?: string;
+  /** When the seat was last seen, kept rather than re-stamped, so a release does not make an old seat look recent. */
+  lastSeenUtc?: string;
   /** Which assistant owns that conversation (ADR-0059); absent means Claude Code, as every pre-1.1 record is. */
   assistant?: 'claude' | 'codex';
   /** The name the Desk hook gave a session (1.2.6), with the session it names. Advisory, never identity. */
@@ -748,12 +781,12 @@ export function writeSeatActivity(options: {
     advisory:
       'ADVICE ONLY. This record never authorizes or unblocks a mutation, and it is not a lease. Liveness is the seat claim.',
     seat: options.seat,
-    last_seen_utc: utcRoundTrip(),
+    last_seen_utc: options.lastSeenUtc?.trim() ? options.lastSeenUtc : utcRoundTrip(),
     note: options.note,
   };
   if (options.conversation && options.conversation.trim()) {
     record['session_id'] = options.conversation;
-    record['conversation_recorded_utc'] = String(record['last_seen_utc']);
+    record['conversation_recorded_utc'] = options.conversationRecordedUtc?.trim() ? options.conversationRecordedUtc : String(record['last_seen_utc']);
     if (options.assistant) record['assistant'] = options.assistant;
   } else if (options.keepConversation) {
     const previous = readSeatActivity(options.stateDirectory, options.seat);

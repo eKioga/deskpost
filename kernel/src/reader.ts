@@ -44,7 +44,7 @@ import { sharedPages } from './sharedmanifests.ts';
 import { assertSearchQuery, newSearchBudget, testSearchBudgetSpent, testSearchBudgetAcceptsText, testSearchContains, convertToSearchDisplay, getSearchBudgetNote } from './rawsearch.ts';
 import { findBookPages, formatDiscoveryResult } from './discovery.ts';
 import { projectSlugArgument } from './hubslug.ts';
-import { captureBookRows } from './desk.ts';
+import { captureBookRows, movedNoteLine } from './desk.ts';
 import { deskPin, markerConnection, McpSession, readValidatedRecord, resolveMcpUrl } from './basicmemory.ts';
 import {
   BOOK_ROOT_ACCEPT_PATTERN,
@@ -539,12 +539,36 @@ async function readValidatedBookPageContent(context: ReaderContext, slug: string
       );
     }
     const local = bookRoot.form !== 'shared' && isLocalCollection(context);
-    refuse('That page is not in this Book.' + (local ? didYouMean([
+    const near = local ? [
       ...pagesEndingIn(path.join(openCollection(context.workspace).root, ...bookRoot.wikiRoot.split('/')), page),
       ...pagesCutShort(path.join(openCollection(context.workspace).root, ...bookRoot.wikiRoot.split('/')), page),
-    ]) : '') + capturePageHint(context.workspace, slug));
+    ] : await sharedPageSuggestions(context, bookRoot, page, state.projectId);
+    refuse('That page is not in this Book.' + didYouMean(near) + capturePageHint(context.workspace, slug));
   }
   return record.content;
+}
+
+/** List canonical names in this already-open Book, without reading a substitute page. */
+async function sharedPageSuggestions(context: ReaderContext, book: BookRoot, page: string, projectId: string): Promise<string[]> {
+  const until = Date.now() + 2000;
+  try {
+    const connection = book.form === 'shared' ? connectionFor(context) : null;
+    const session = connection === null ? await remoteSession(context.workspace) : new McpSession(connection.url, 'deskpost-shared-page-suggestions');
+    if (connection !== null) await session.initialize();
+    const wiki = book.storeWiki;
+    const near: string[] = [];
+    const underscored = path.posix.join(path.posix.dirname(page), '_' + path.posix.basename(page));
+    for await (const node of sharedPages(session, connection?.collectionId ?? projectId, wiki, () => Date.now() >= until)) {
+      const candidate = node.file_path!.slice(wiki.length + 1, -3);
+      if (candidate === underscored || candidate.endsWith('/' + page) || (page.includes('/') && candidate === page.slice(page.indexOf('/') + 1))) {
+        near.push(book.slug + '/' + candidate);
+        if (near.length === 5) break;
+      }
+    }
+    return deskState(context).openBooks.includes(book.root) ? near.sort() : [];
+  } catch {
+    return [];
+  }
 }
 
 function readShelfCatalog(workspace: string): string {
@@ -567,6 +591,17 @@ async function readSharedBookCatalog(context: ReaderContext, requested: string):
   });
   if (record === 'absent') refuse(`The ${what} has not been created yet.`);
   return record.content;
+}
+
+function summarizePromotedCatalog(workspace: string, catalog: string): string {
+  // Keep the original catalog until an archived movement record confirms the destination.
+  const prose = catalog.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith('#'));
+  if (prose.some((line) => line !== "The Books in this workspace's local collection.")) return catalog;
+  const archive = path.join(openCollection(workspace).root, 'archive');
+  if (!fs.existsSync(archive)) return catalog;
+  const moved = fs.readdirSync(archive, { withFileTypes: true })
+    .some((entry) => entry.isDirectory() && BOOK_SLUG_PATTERN.test(entry.name) && movedNoteLine(workspace, entry.name) !== null);
+  return moved ? 'The local collection is empty. Promoted Books are in the shared collection.' : catalog;
 }
 
 const ARCHIVE_CATALOG_NOTE =
@@ -606,8 +641,9 @@ async function readValidatedBookCatalog(context: ReaderContext, location: string
   }
   if (location === 'shared' && connected) return readConnectionBookCatalog(context, 'books/README');
   if (location === 'archive') return (await readSharedBookCatalog(context, 'archive/README')) + ARCHIVE_CATALOG_NOTE;
-  if (location === 'shared' || location === 'collection') return readSharedBookCatalog(context, 'books/README');
   const shared = await readSharedBookCatalog(context, 'books/README');
+  const localCatalog = isLocalCollection(context) ? summarizePromotedCatalog(context.workspace, shared) : shared;
+  if (location === 'shared' || location === 'collection') return localCatalog;
   let connection = '';
   if (connected) {
     try {
@@ -624,7 +660,7 @@ async function readValidatedBookCatalog(context: ReaderContext, location: string
     shelf = `# Local Shelf\n\n${(error as Error).message}`;
   }
   return (
-    shared + connection + '\n\n---\n\n' + shelf +
+    localCatalog + connection + '\n\n---\n\n' + shelf +
     (connected
       ? "\n\nBooks under Basic Memory connection belong to the connection; open them with deskpost desk open book <slug> --location shared. The Library's own Books use --location collection, and Shelf Books --location shelf. All are read through read_open_book_page."
       : '\n\nShared Books open with deskpost desk open book <slug> --location shared; Shelf Books with --location shelf. Both are read through read_open_book_page.')
@@ -695,6 +731,7 @@ async function readSharedProjectPage(context: ReaderContext, slug: string, page:
     const elsewhere: string[] = [];
     for (const root of state.openBooks) {
       const book = splitBookRoot(root), place = placeOfRoot(book, isLocalCollection(context));
+      if (place !== 'collection' && place !== 'shelf') continue;
       try {
         await readValidatedBookPageContent(context, book.slug, page, place);
         elsewhere.push(`Open Book ${book.root} holds ${page}; use read_open_book_page with slug: ${book.slug}, page: ${page}, place: ${place}.`);

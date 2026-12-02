@@ -31,7 +31,7 @@ claude -p --tools Skill "Do not invoke any tool. List, by name only, every skill
 ```
 
 Use the fixture recipe below. K1b's signed-in discovery row is unverified; its fallback is the
-release rehearsal. Record unavailable harness checks as stalls with their exact output, never as
+release rehearsal. Record unavailable harness checks with their exact output, never as
 a passing discovery result or a unit failure. Source-fixture observations are separate from
 certification of an exact release binary; release-matrix verdicts remain pending until that binary
 is observed. Include discovery checks in the upgrade rehearsal alongside seat holding, reader
@@ -47,7 +47,7 @@ approves it, and the proof restores it and shows restoration by path and matchin
 comparison, never contents. The program that makes a fixture removes it in `finally`, under its
 session's temp folder. After an abnormal end, the handback names residue paths and their contents'
 kind; the reader or a later run of that same program removes them, never a shell delete. A refused
-cleanup is a stall, not permission to retry another way.
+cleanup is not permission to retry another way.
 
 ## Evidence location
 

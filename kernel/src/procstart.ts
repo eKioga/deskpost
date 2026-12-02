@@ -55,6 +55,8 @@ const identityCache = new Map<number, string | null>();
  */
 export function agentProcessIdentity(pid: number, options: { fresh?: boolean } = {}): string | null {
   if (!Number.isInteger(pid) || pid <= 0) return null;
+  const probed = probe?.identity?.(pid);
+  if (probed !== undefined) return probed;
   if (!options.fresh && identityCache.has(pid)) return identityCache.get(pid)!;
   const identity = readIdentity(pid);
   identityCache.set(pid, identity);
@@ -69,6 +71,96 @@ export function testSeatAgentAlive(pid: number, startUtc: string, options: { fre
   // recorded, counts as alive -- the oracle's sentinel rule.
   if (identity === UNREADABLE_IDENTITY || !startUtc.trim()) return true;
   return identity === startUtc;
+}
+
+/**
+ * IS THIS PID IN THE PROCESS LIST? `true` listed, `false` absent, `null` when the list cannot be read (kickoffs/s233,
+ * train `seat-orphan-absent-agent`). Asked only after a start time read `unreadable`: Windows has answered access-denied
+ * (EPERM) for an exited agent whose pid was absent from the process list, and the sentinel rule kept
+ * that seat orphaned for ever. Fresh reads, never cached: a release acts on the answer.
+ *
+ * `false` ONLY WHERE IT CAN BE TRUSTED (the s233 self-review):
+ * - Windows only. Off Windows, EPERM means the process exists, and `/proc` mounted `hidepid` hides another user's live
+ *   process from `ps`, so a missing row proves nothing: `null`.
+ * - The compiled program only, from its own Toolhelp32 walk that must END with ERROR_NO_MORE_FILES; a walk that stopped
+ *   early, or Node asking the installed program, is `null`.
+ * - A list that does not contain THIS process is not a reading: `null`.
+ * - Absent from two such lists in a row, or it is `true`.
+ */
+export function processListed(pid: number): boolean | null {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  const probed = probe?.listed?.(pid);
+  if (probed !== undefined) return probed;
+  // Node on Windows would ask the installed program, whose table cannot tell a stopped walk from the end: unknown.
+  if (process.platform !== 'win32') return null;
+  try {
+    if (nativeProcessCalls() === null) return null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const pids = completeWindowsPidList();
+      if (pids === null || !pids.includes(process.pid)) return null;
+      if (pids.includes(pid)) return true;
+    }
+    return false;
+  } catch {
+    return null;
+  }
+}
+
+const ERROR_NO_MORE_FILES = 18;
+const TH32CS_SNAPPROCESS = 0x2;
+/** sizeof(PROCESSENTRY32W) on x64, as win32proc.ts sizes it; th32ProcessID is at offset 8. */
+const PROCESSENTRY32W_SIZE = 568;
+
+/**
+ * EVERY PID IN ONE TOOLHELP32 SNAPSHOT, or null unless the walk ENDED: Process32NextW returning false with
+ * ERROR_NO_MORE_FILES. `nativeProcessTable` treats any false as the end, which is right for display and wrong for a
+ * release that acts on a pid's absence (the s233 second read).
+ */
+function completeWindowsPidList(): number[] | null {
+  const api = nativeProcessCalls()!;
+  const snapshot = api.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snapshot === 0 || snapshot === -1) return null;
+  try {
+    const entry = new Uint8Array(PROCESSENTRY32W_SIZE);
+    const view = new DataView(entry.buffer);
+    view.setUint32(0, PROCESSENTRY32W_SIZE, true);
+    const pids: number[] = [];
+    for (let more = api.Process32FirstW(snapshot, entry); ; more = api.Process32NextW(snapshot, entry)) {
+      if (!more) return api.GetLastError() === ERROR_NO_MORE_FILES ? pids : null;
+      pids.push(view.getUint32(8, true));
+      view.setUint32(0, PROCESSENTRY32W_SIZE, true);
+    }
+  } finally {
+    api.CloseHandle(snapshot);
+  }
+}
+
+/**
+ * AN AGENT WHOSE IDENTITY CANNOT BE READ AND WHICH NO PROCESS LIST CONTAINS: its binding is a stale record, not a live
+ * session. False for a readable identity (alive or gone, the ordinary rules decide), and false when the list cannot be
+ * read -- "I cannot tell" still protects the seat. Both reads are fresh.
+ */
+export function agentProcessAbsent(pid: number): boolean {
+  if (agentProcessIdentity(pid, { fresh: true }) !== UNREADABLE_IDENTITY) return false;
+  return processListed(pid) === false;
+}
+
+/** What a self-test makes the machine answer for a pid; `undefined` falls through to the real read. */
+export interface ProcessProbe {
+  identity?: (pid: number) => string | null | undefined;
+  listed?: (pid: number) => boolean | null | undefined;
+}
+
+let probe: ProcessProbe | null = null;
+
+/**
+ * IN-PROCESS ONLY, FOR THE SELF-TEST (kickoffs/s233 section 143): no live Library can stage an absent pid that answers
+ * EPERM. Nothing outside this process reaches it -- no environment variable or argument sets it -- so a reader's
+ * command never runs against a faked machine. `null` restores the real reads and drops the identity cache.
+ */
+export function setProcessProbeForSelfTest(next: ProcessProbe | null): void {
+  probe = next;
+  identityCache.clear();
 }
 
 function processExists(pid: number): boolean {

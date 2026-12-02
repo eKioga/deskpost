@@ -1,20 +1,17 @@
 /**
  * ON macOS AND LINUX A REMEDY NAMES A COMMAND THE MACHINE CAN RUN (S42).
  *
- * The kernel's refusals, guard denials and `next` lines are the PowerShell oracle's sentences, and they name
- * the oracle's helpers -- `tools/Set-VirtualDesk.ps1 -Action Open ...`, `tools/Start-LibrarySeat.ps1 -Seat`.
- * Measured in a clean Linux distro: `library desk` with no seat told a reader with no PowerShell to use a
- * `.ps1`. So where a sentence LEAVES the kernel on POSIX -- a refusal, a denial, the Desk hook's text, a
- * result's remedy fields -- each helper invocation with a ported verb is rewritten to that verb, and one with
- * no port is named as PowerShell-only rather than offered as a thing to do. Kernel self-test section 23.
+ * Kernel advice originally named the PowerShell oracle's helpers. Producers now name kernel commands directly
+ * where their advice has been updated. At the POSIX output boundary, remaining helpers in the rewrite table
+ * are translated to their kernel verbs. Other helpers receive the PowerShell-only suffix. Kernel self-test section 23.
  *
  * A COMPILED KERNEL ON WINDOWS REWRITES TOO (S47, the reader's ruling). Measured in S7's Windows Sandbox: the
  * plugin's Read guard told a reader who installed the kernel to run `tools/Set-VirtualDesk.ps1`, a path relative
- * to a workspace that has no `tools/`. So a compiled kernel says the ported verb there as well. A helper with no
- * port was named by its full path in the installed program until 1.3.2; a release ships no `tools/*.ps1` since
+ * to a workspace that has no `tools/`. A compiled kernel applies the same table. A helper missing from the
+ * table was named by its full path in the installed program until 1.3.2; a release ships no `tools/*.ps1` since
  * (D9), so it is now named as a source-checkout helper the install does not ship, with no PowerShell (D4). A
- * kernel run from source on Windows keeps the oracle's sentences; the acceptance matrix, judging a compiled
- * kernel, passes the oracle's sentence through this same rewrite before it compares (ADR-0045).
+ * kernel run from source on Windows leaves remedy text unchanged. ADR-0045 describes the former matrix
+ * comparison, which retired in ADR-0096 (c174-r2).
  *
  * NEVER APPLIED TO CONTENT: a page read through the reader is the reader's to return byte for byte, and a
  * note that quotes a helper is a note.
@@ -40,21 +37,7 @@ function parameters(text: string): Map<string, string> {
   return found;
 }
 
-function deskCommand(text: string): string | null {
-  const given = parameters(text);
-  const action = (given.get('action') ?? 'open').toLowerCase();
-  if (!['open', 'close', 'clear'].includes(action)) return null;
-  if (action === 'clear') return 'library desk clear';
-  const kind = (given.get('kind') ?? 'book').toLowerCase();
-  const slug = given.get('slug') ?? '<slug>';
-  const parts = ['library desk', action, kind === 'project' ? 'project' : 'book', slug];
-  if ((given.get('location') ?? '').toLowerCase() === 'shelf') parts.push('--location shelf');
-  if ((given.get('shelf') ?? '').toLowerCase() === 'archive') parts.push('--shelf archive');
-  return parts.join(' ');
-}
-
 const REWRITES: { helper: string; to: (parameterText: string) => string | null }[] = [
-  { helper: 'Set-VirtualDesk', to: deskCommand },
   {
     helper: 'Enter-LibrarySeat',
     to: (text) => {
@@ -73,45 +56,11 @@ const REWRITES: { helper: string; to: (parameterText: string) => string | null }
   },
   { helper: 'Retire-Seat', to: (text) => `library seat retire ${parameters(text).get('seat') ?? '<name>'}` },
   { helper: 'Get-DeskOverview', to: () => 'library desk' },
-  { helper: 'ShelfCatalog', to: (text) => (parameters(text).has('render') ? 'library shelf render' : null) },
   { helper: 'NotebookIndex', to: (text) => (parameters(text).has('render') ? 'library notebook render' : null) },
-  { helper: 'Add-ShelfNote', to: (text) => `library capture ${parameters(text).get('bookslug') ?? '<book>'} --title <title> --body <text>` },
-  // THE WRITERS A SEAT IS SENT TO (S67): `shelf new`'s next line and the Shelf refusals named these helpers, so an
-  // installed kernel told a reader to run a PowerShell script for a verb it already has.
-  {
-    helper: 'Add-ShelfBookPage',
-    to: (text) => {
-      const given = parameters(text);
-      return `library book add-page ${given.get('bookslug') ?? '<slug>'} ${given.get('pagepath') ?? '<page>'} --content-path <file>`;
-    },
-  },
   { helper: 'Edit-ProjectHub', to: (text) => `library hub edit ${parameters(text).get('projectslug') ?? '<slug>'} --mode ${parameters(text).get('mode') ?? '<mode>'}` },
   { helper: 'New-ProjectHub', to: (text) => `library hub new ${parameters(text).get('projectslug') ?? '<slug>'} --title <title>` },
-  // EVERY OTHER HELPER A SENTENCE NAMES THAT HAS A VERB (S83, PLAN-no-powershell-runtime.md D4): a release ships no
-  // tools/*.ps1 but the reader adapter's closure (D9), so on an installed kernel these would otherwise be dead ends.
-  {
-    helper: 'Set-CollectionOwner',
-    to: (text) => {
-      const given = parameters(text);
-      const command = given.has('acquire')
-        ? `library collection owner --acquire${given.has('force') ? ' --force' : ''}`
-        : `library collection owner ${given.has('release') ? '--release' : '--status'}`;
-      // ITS PARAMETERS ARE ALL SWITCHES, so a word the pattern took as the last one's value is the sentence's own
-      // (`-Acquire -Force if that workspace is gone`, `-Status to confirm it`), and it is put back.
-      const last = [...text.matchAll(new RegExp(String.raw`-([A-Za-z]+)(?:\s+(${VALUE}))?`, 'g'))].pop();
-      return last?.[2] ? `${command} ${last[2]}` : command;
-    },
-  },
-  {
-    helper: 'Archive-ShelfBook',
-    to: (text) => {
-      const given = parameters(text);
-      const action = (given.get('action') ?? '').toLowerCase();
-      return action === 'restore' || action === 'archive' ? `library shelf ${action} ${given.get('bookslug') ?? '<slug>'}` : null;
-    },
-  },
+  // Remaining S83 advice translations (PLAN-no-powershell-runtime.md D4).
   { helper: 'Copy-LocalPagesToProject', to: (text) => `library hub copy-pages ${parameters(text).get('projectslug') ?? '<slug>'}` },
-  { helper: 'Initialize-LibraryWorkspace', to: () => 'library init' },
   // Only bare: `-PlanPath` names a route the kernel's `triage batch` refuses by name.
   { helper: 'Invoke-LibraryTriage', to: (text) => (text.trim() ? null : 'library triage') },
   {

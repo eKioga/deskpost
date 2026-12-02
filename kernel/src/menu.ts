@@ -36,7 +36,7 @@ import { COMMAND_NAME, findAssistant, installRootOf } from './machine.ts';
 import { spawnSync } from 'node:child_process';
 import { programRoot, releaseTuple } from './programroot.ts';
 import { installedVersion, readUpdateRecord, readyVersion, recordUpdateCheck, updateCheckDue, updateCheckSetting, updateLineText, upgradeVerb } from './upgrade.ts';
-import { getSeatClaimState, readSeatActivity } from './seatclaim.ts';
+import { getSeatClaimState, orphanedSeatPhrase, readSeatActivity } from './seatclaim.ts';
 import { deskStateDirectory, resolveSeatName } from './seatdesk.ts';
 import { activeProjects, newSeatVerdict, retireSeat, SeatPlanChanged, seatRegistryRows, seatStartChoiceArguments, startSeat, type SeatStartChoices } from './seat.ts';
 import { departmentOrchestrator, registryDepartments } from './seatstartplan.ts';
@@ -189,6 +189,8 @@ export interface MenuRow {
   state: string;
   state_note: string;
   agent_pid: number;
+  /** An orphaned seat whose agent no process list contains: a stale record, released by `seat release` (kickoffs/s233). */
+  agent_absent?: boolean;
   last_active_utc: string;
   opened_utc?: string;
   view: ConversationView;
@@ -275,7 +277,8 @@ export function menuRows(workspace: string, options: { transcriptRoot?: string; 
       row.state = state.state;
       row.agent_pid = Number(state.agentPid) || 0;
       row.opened_utc = state.bindingStale ? '' : state.boundUtc;
-      if (state.state === 'orphaned') row.state_note = `agent ${row.agent_pid} alive, claim holder gone`;
+      row.agent_absent = state.agentAbsent;
+      if (state.state === 'orphaned') row.state_note = state.agentAbsent ? `agent ${row.agent_pid} not running, stale record` : `agent ${row.agent_pid} alive, claim holder gone`;
       const activity = readSeatActivity(stateDirectory, seat);
       if (activity && typeof activity['last_seen_utc'] === 'string') row.last_active_utc = activity['last_seen_utc'];
       row.view = seatConversationView(stateDirectory, seat, { transcriptRoot: options.transcriptRoot, skipTitle: options.skipTitles });
@@ -536,9 +539,10 @@ function updateLineDue(state: MenuState): string | null {
 }
 
 /** Whether a seat can be sat at now. An OCCUPIED seat says who holds it and offers another, never a second session. */
-function occupied(row: MenuRow): string | null {
+export function occupied(row: MenuRow): string | null {
   if (row.state === 'held') return `Seat '${row.seat}' is in use: a live session holds it${row.agent_pid ? ` (agent process ${row.agent_pid})` : ''}. One session per seat: pick another seat, or + for a new one.`;
-  if (row.state === 'orphaned') return `Seat '${row.seat}' is bound to agent process ${row.agent_pid}, which is still running though its claim holder is gone. Re-bind it from that conversation, or pick another seat.`;
+  if (row.state === 'orphaned' && row.agent_absent) return `Seat '${row.seat}' ${orphanedSeatPhrase({ seat: row.seat, agentPid: row.agent_pid, agentAbsent: true })}, or pick another seat.`;
+  if (row.state === 'orphaned') return `Seat '${row.seat}' ${orphanedSeatPhrase({ seat: row.seat, agentPid: row.agent_pid, agentAbsent: false })}. Re-bind it from that conversation, or pick another seat.`;
   if (row.state === 'unreadable') return `Seat '${row.seat}' could not be read: ${row.state_note}`;
   return null;
 }

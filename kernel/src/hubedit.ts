@@ -259,7 +259,7 @@ export interface ShownLine {
 /**
  * THE ONE READING OF `## Next` (kickoffs/s213-r5 row 2): the shown lines (`shownText`) under every level-two `## Next`
  * heading of a page, in page order, each section ending at the next heading `headings` finds; null when the page has
- * no `## Next`. `kickoff next`, `kickoff check --open`, `kickoff receive`'s pointer stage and `hub edit`'s pointer rules
+ * no `## Next`. `kickoff check --open`, `kickoff receive`'s pointer stage and `hub edit`'s pointer rules
  * all read this, so a page cannot hold a pointer one of them sees and another does not.
  */
 export function nextShownLines(lines: string[]): ShownLine[] | null {
@@ -688,17 +688,10 @@ function newProjectBodyRaw(currentBody: string, mode: EditMode, section: string,
       const inserted = replacementItemLines(lines[block.start]!, addition).join(eol) + eol;
       return prefix + (prefix.endsWith('\n') || prefix.endsWith('\r') ? '' : eol) + inserted + currentBody.slice(offset);
     }
-    const result = lines.slice(0, block.start);
-    if (mode === 'CheckItem') {
-      result.push(setCheckboxState(lines[block.start]!, !uncheck));
-      result.push(...lines.slice(block.start + 1, block.end + 1));
-    } else {
-      const replacement = replacementItemLines(lines[block.start]!, addition);
-      if (!selection?.batch) assertDistinctReplacement(lines, block, replacement);
-      result.push(...replacement);
-    }
-    result.push(...lines.slice(block.end + 1));
-    return joinLines(result);
+    if (mode === 'CheckItem') return checkBodyItems(currentBody, [block], !uncheck);
+    const replacement = replacementItemLines(lines[block.start]!, addition);
+    if (!selection?.batch) assertDistinctReplacement(lines, block, replacement);
+    return joinLines([...lines.slice(0, block.start), ...replacement, ...lines.slice(block.end + 1)]);
   }
 
   if (mode === 'ReplaceBody') {
@@ -782,7 +775,17 @@ function lineSequenceInSpan(lines: string[], needle: string[], span: Span | null
   return false;
 }
 
-/** `Assert-NowStructure`: `Now` is orientation and open items, every column-zero entry with a status. */
+/**
+ * CHECK-ITEM KEEPS EVERY LINE (kickoffs/s236 row 19): `joinLines` trims trailing blank lines, so a page ending in them
+ * changed shape and was refused. The lines are joined as read, LF-normalized as the oracle answers.
+ */
+function checkBodyItems(body: string, blocks: Block[], checked: boolean): string {
+  const lines = toLines(body);
+  for (const { start } of blocks) lines[start] = setCheckboxState(lines[start]!, checked);
+  return lines.join('\n');
+}
+
+/** Column-zero list entries in Now each carry a status. */
 function assertNowStructure(currentBody: string, proposedBody: string, mode: EditMode, section: string, content: string, matchText: string, occurrence?: number): void {
   if (mode === 'CheckItem') return;
   if (!['AppendSection', 'AddSection', 'ReplaceSection', 'ReplaceBody', 'ReplaceItem', 'InsertItem'].includes(mode)) return;
@@ -814,6 +817,24 @@ function assertNowStructure(currentBody: string, proposedBody: string, mode: Edi
   if (topLevelEntries(proposedLines, proposedSpan.start + 1, proposedSpan.end).some((entry) => !entry.hasStatus)) {
     refuse("Every column-zero list entry in 'Now' requires a status marker; add - [ ] or - [x].");
   }
+}
+
+function nowParagraphs(lines: string[]): string[] {
+  const all = headings(lines);
+  const now = all.findIndex(heading => heading.level === 2 && heading.text === 'Now');
+  if (now < 0) return [];
+  const paragraphs: string[][] = [];
+  let paragraph: string[] | undefined;
+  for (const line of shownText(lines).slice(all[now]!.index + 1, all[now + 1]?.index)) {
+    if (!line || !/^\S/.test(line) || isListLine(line) || isTableLine(line) ||
+      /^(?:#{1,6}(?:\s|$)|>|(?:\*[ \t]*){3,}$|(?:-[ \t]*){3,}$|(?:_[ \t]*){3,}$)/.test(line)) {
+      paragraph = undefined;
+      continue;
+    }
+    if (!paragraph) paragraphs.push(paragraph = []);
+    paragraph.push(line);
+  }
+  return paragraphs.map(lines => lines.join('\n'));
 }
 
 /**
@@ -1432,12 +1453,15 @@ async function hubEditUnwarned(argv: string[], workspace: string, loadedContent:
   const currentBody = removeFrontmatter(existing);
   let appendBase = currentBody;
   if (supersedes !== undefined) {
-    const runPointer = /^- \[ \] (Run [A-Za-z0-9._-]+:) \[\[projects\/[^\]/]+\/kickoffs\/[^\]]+\]\]/;
+    const runPointer = /^- \[([ xX])\] (Run [A-Za-z0-9._-]+:) \[\[projects\/[^\]/]+\/kickoffs\/[^\]]+\]\]/;
     const key = supersedes.trim();
-    const pointers = nextSectionLines(currentBody).filter(line => runPointer.exec(line)?.[1] === key);
+    const pointers = nextSectionLines(currentBody).filter(line => runPointer.exec(line)?.[2] === key);
     if (pointers.length !== 1) refuse('--supersedes must name exactly one unticked Run pointer in Next.');
+    if (!pointers[0]!.startsWith('- [ ]')) {
+      refuse(`“${pointers[0]}” is already ticked. To add the new Run pointer, use deskpost hub edit ${slug} --mode append-section --section Next --content-path <file>.`);
+    }
     const newPointer = runPointer.exec(content.trim());
-    if (!newPointer || toLines(content.trim()).length !== 1 || newPointer[1] === key) {
+    if (newPointer?.[1] !== ' ' || toLines(content.trim()).length !== 1 || newPointer[2] === key) {
       refuse('--supersedes requires one new unticked Run pointer as content.');
     }
     appendBase = newProjectBody(currentBody, 'CheckItem', 'Next', '', pointers[0]!, false);
@@ -1460,9 +1484,10 @@ async function hubEditUnwarned(argv: string[], workspace: string, loadedContent:
   const buildBody = (text: string): string => {
     if (subsection !== undefined) return appendToSubsection(appendBase, section, subsection, text);
     if (!ordered.length) return newProjectBody(appendBase, mode, section, text, matchText, uncheck, true, { occurrence });
+    for (const block of ordered) newProjectBody(currentBody, mode, section, text, block.match, uncheck, true, { batch: true });
+    if (mode === 'CheckItem') return checkBodyItems(currentBody, ordered, !uncheck);
     const lines = [...originalLines];
     for (const block of ordered) {
-      newProjectBody(currentBody, mode, section, text, block.match, uncheck, true, { batch: true });
       lines.splice(block.start, block.end - block.start + 1, ...batchReplacement(block, text));
     }
     return joinLines(lines);
@@ -1617,8 +1642,18 @@ async function hubEditUnwarned(argv: string[], workspace: string, loadedContent:
     sectionSizeStatus(proposedBody, pagePath, currentBody),
     entrySizeStatus(proposedBody, pagePath, currentBody),
   ];
+  const previousParagraphs = nowParagraphs(currentLines);
+  const addedParagraphs = nowParagraphs(proposedLines).filter(paragraph => {
+    const index = previousParagraphs.indexOf(paragraph);
+    if (index < 0) return true;
+    previousParagraphs.splice(index, 1);
+    return false;
+  });
   const warn = (written: boolean): void => {
     for (const line of sizeWarningLines(sizeWarnings, pagePath, written, proposedBody)) process.stderr.write(`WARNING: ${line}\n`);
+    for (const paragraph of addedParagraphs) {
+      process.stderr.write(`WARNING: ${pagePath} ${written ? 'now contains' : 'would contain'} a paragraph in Now: “${entryLabel(paragraph.split('\n')[0]!)}”.\n`);
+    }
   };
 
   if (parsed.flags.has('preflight')) {

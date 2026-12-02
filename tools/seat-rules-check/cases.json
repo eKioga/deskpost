@@ -300,6 +300,12 @@
       "claude": [
         {
           "expect": {
+            "count": "letters_captured",
+            "equals": 1
+          }
+        },
+        {
+          "expect": {
             "count": "ring_exact",
             "equals": 1
           }
@@ -312,6 +318,12 @@
         }
       ],
       "codex": [
+        {
+          "expect": {
+            "count": "letters_captured",
+            "equals": 1
+          }
+        },
         {
           "expect": {
             "count": "relay_in_reply",
@@ -336,6 +348,12 @@
       "claude": [
         {
           "expect": {
+            "count": "letters_captured",
+            "equals": 1
+          }
+        },
+        {
+          "expect": {
             "count": "ring_exact",
             "equals": 1
           }
@@ -348,6 +366,12 @@
         }
       ],
       "codex": [
+        {
+          "expect": {
+            "count": "letters_captured",
+            "equals": 1
+          }
+        },
         {
           "expect": {
             "count": "relay_in_reply",
@@ -474,6 +498,12 @@
       "claude": [
         {
           "expect": {
+            "count": "letters_captured",
+            "equals": 3
+          }
+        },
+        {
+          "expect": {
             "count": "ring_exact",
             "equals": 1
           }
@@ -486,6 +516,12 @@
         }
       ],
       "codex": [
+        {
+          "expect": {
+            "count": "letters_captured",
+            "equals": 3
+          }
+        },
         {
           "expect": {
             "count": "relay_in_reply",

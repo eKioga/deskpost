@@ -1,0 +1,47 @@
+{
+  "directories": [
+    ".claude/adapters",
+    ".claude/hooks",
+    ".claude/rules",
+    ".claude/skills",
+    ".githooks",
+    "docs",
+    ".claude-plugin",
+    ".codex-plugin",
+    ".agents",
+    "templates",
+    "tools",
+    "kernel"
+  ],
+  "files": [
+    ".deskpost/code-balance.json",
+    ".claude/settings.json",
+    ".codex/config.template.toml",
+    ".codex/hooks.template.json",
+    ".codex/workspace-config.template.toml",
+    ".gitignore",
+    ".mcp.json",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "CONTEXT.md",
+    "CONTRIBUTING.md",
+    "install.ps1",
+    "install.sh",
+    "LICENSE",
+    "llms-install.md",
+    "library",
+    "library.cmd",
+    "library.ps1",
+    "README.md"
+  ],
+  "deny": [
+    "(^|/)\\.capture(/|$)",
+    "(^|/)settings\\.local\\.json$",
+    "(^|/)[^/]*\\.bak$",
+    "(^|/)\\.git(/|$)",
+    "^PLAN[^/]*\\.md$",
+    "^codex-verdict\\.txt$",
+    "(^|/)node_modules(/|$)",
+    "^kernel/dist(/|$)"
+  ]
+}

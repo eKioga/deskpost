@@ -74,6 +74,17 @@ export function isSharedCollectionRoot(root: string): boolean {
   }
 }
 
+const OWNER_STATUS = 'deskpost collection owner --status';
+
+/** The next step when no backend is configured: a local Library connects for reading; a Basic Memory backend names its settings. */
+function backendAdvice(localLibrary: boolean): string {
+  return localLibrary
+    ? 'This is a local Library: deskpost basic-memory setup --url <url> --collection <name> connects it to a Basic Memory ' +
+        'server for reading, and the writable role stays unavailable here.'
+    : 'To give this workspace its Basic Memory backend, set AI_LIBRARY_MCP_URL (or put the endpoint in .claude/.library-mcp-url) ' +
+        `and AI_LIBRARY_PROJECT_ID (or put the collection id in .claude/.library-project), then run ${OWNER_STATUS}.`;
+}
+
 /**
  * `Get-CollectionBackendState`: one state, in the oracle's precedence.
  *
@@ -92,9 +103,8 @@ export function collectionBackendState(workspace: string): BackendState {
       collection_root: '',
       refusal:
         `A Basic Memory endpoint is configured (${mcpUrl}) but no collection id is, so there is an ` +
-        'address and nothing to address at it. Set AI_LIBRARY_PROJECT_ID, or run ' +
-        'tools/Initialize-CodexLibrary.ps1 -McpUrl <url> -CollectionId <id> once to write ' +
-        '.claude/.library-project for this workspace.',
+        'address and nothing to address at it. Set AI_LIBRARY_PROJECT_ID, or put the collection id in ' +
+        `.claude/.library-project for this workspace, then run ${OWNER_STATUS}.`,
     };
   }
   if (collectionId && !mcpUrl) {
@@ -103,9 +113,8 @@ export function collectionBackendState(workspace: string): BackendState {
       collection_root: '',
       refusal:
         `A collection id is configured (${collectionId}) but no Basic Memory endpoint is, so no ` +
-        'shared Book or Project Hub can be reached. Set AI_LIBRARY_MCP_URL, or run ' +
-        'tools/Initialize-CodexLibrary.ps1 -McpUrl <url> -CollectionId <id> once to write ' +
-        '.claude/.library-mcp-url for this workspace.',
+        'shared Book or Project Hub can be reached. Set AI_LIBRARY_MCP_URL, or put the endpoint in ' +
+        `.claude/.library-mcp-url for this workspace, then run ${OWNER_STATUS}.`,
     };
   }
   if (!mcpUrl) {
@@ -119,9 +128,7 @@ export function collectionBackendState(workspace: string): BackendState {
           `exposes ${foreign.length} Basic Memory server(s): ${foreign.join(', ')}. The Library ` +
           "neither uses nor guards those -- a guard inside the Library's own server cannot " +
           'intercept a server exposed beside it (ADR-0030), so reads and writes through them are ' +
-          'outside every Desk and Shelf boundary this program enforces. To give the Library a ' +
-          'backend, configure it explicitly with tools/Initialize-CodexLibrary.ps1 -McpUrl <url> ' +
-          '-CollectionId <id>.',
+          `outside every Desk and Shelf boundary this program enforces. ${backendAdvice(localMarker)}`,
       };
     }
     const local = path.join(workspace, 'collection');
@@ -130,9 +137,7 @@ export function collectionBackendState(workspace: string): BackendState {
       collection_root: fs.existsSync(local) ? local : '',
       refusal:
         'This workspace is in local mode: no Basic Memory endpoint is configured, so there is no ' +
-        'shared collection to reach. Local-collection reads and writes are unaffected. To attach ' +
-        'a shared collection, run tools/Initialize-CodexLibrary.ps1 -McpUrl <url> -CollectionId ' +
-        '<id>.',
+        `shared collection to reach. Local-collection reads and writes are unaffected. ${backendAdvice(localMarker)}`,
     };
   }
   if (!sharedRoot) {
@@ -206,10 +211,10 @@ export function readCollectionOwnership(collectionRoot: string): Ownership {
   };
   if (fs.existsSync(ownerDirectory) && fs.statSync(ownerDirectory).isFile()) {
     refuse(
-      `The collection's ownership record at ${ownerDirectory} is a FILE. It is a directory of ` +
+      `The collection's ownership record at ${ownerDirectory} is a FILE. It must be a directory of ` +
         'per-incarnation claim and release records, because a single file cannot be handed ' +
-        'from one owner to the next atomically -- see tools/CollectionOwnership.ps1. Move that ' +
-        'file aside by hand; nothing here will overwrite it.',
+        'from one owner to the next atomically. Move that file aside by hand, out of the collection ' +
+        `folder; nothing here will overwrite it. Then run ${OWNER_STATUS}.`,
     );
   }
   if (!fs.existsSync(ownerDirectory)) return result;
@@ -507,8 +512,10 @@ export async function runCollectionVerb(argv: string[], workspace: string): Prom
     if (action === 'rebuild') {
       if (!isLocalBackend(workspace)) {
         refuse(
-          "library collection rebuild rebuilds a local Library's own collection, and this workspace is attached to Basic Memory: " +
-            'its shared manifests are rebuilt by tools/Update-SharedBookManifests.ps1. Nothing was changed.',
+          "deskpost collection rebuild rebuilds a local Library's own Discovery manifests, and this workspace is attached to Basic " +
+            'Memory, so it cannot rebuild them here. Run deskpost collection rebuild from a local Library connected to the same ' +
+            "collection (deskpost basic-memory setup --url <url> --collection <name>) to build that Library's manifests, shared " +
+            'Books included. Nothing was changed.',
         );
       }
       const value = rebuildAllCollectionManifests(workspace);
@@ -521,12 +528,16 @@ export async function runCollectionVerb(argv: string[], workspace: string): Prom
       return { refusal: null, value };
     }
     if (action !== 'owner') {
-      return { refusal: `library collection has no action '${action}'. It has: add-page, owner, rebuild, replace-page.`, value: null };
+      const said = action ? `has no action '${action}'` : 'needs an action';
+      return { refusal: `deskpost collection ${said}. It has: add-page, owner, rebuild, replace-page.`, value: null };
     }
     const acquire = parsed.flags.has('acquire');
     const release = parsed.flags.has('release');
     if (acquire && release) {
-      refuse('Pass one of -Acquire or -Release, or neither for -Status. Acquiring and releasing in one run would be two decisions in one command.');
+      refuse(
+        'Run one of deskpost collection owner --acquire, deskpost collection owner --release or deskpost collection owner --status. ' +
+          'Acquiring and releasing in one run would be two decisions in one command.',
+      );
     }
     const backend = collectionBackendState(workspace);
     const workspaceId = markerField(readMarker(workspace), 'id');

@@ -226,7 +226,7 @@ function indexDrift(notebookRoot: string, relative: string, repair: string, abse
   let actual = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   if (actual.length > 0 && actual.charCodeAt(0) === 0xfeff) actual = actual.substring(1);
   if (actual !== expected) {
-    problems.push(`${relative}/_master-index.md does not match the topics on disk; re-render it with ${repair}`);
+    problems.push(`${relative}/_master-index.md does not match the topics on disk; re-render it with deskpost notebook render`);
   }
   return problems;
 }
@@ -481,7 +481,7 @@ export function topicJournalEvidence(workspace: string, topic: string): Record<s
     newest_publication_utc: newest,
     note:
       complete > 0
-        ? `a published Book of this slug has ${complete} completed publication journal(s), newest ${newest}. This topic's source can be rebuilt from that Book by Restore-BookSource (a helper in the Deskpost source checkout; this installed program does not ship it), which needs that Book OPEN on the Desk, refuses to overwrite an existing notebook/${topic}, and aborts if any page fails its hash. Evidence that a route exists, not a promise that it will run.`
+        ? `a published Book of this slug has ${complete} completed publication journal(s), newest ${newest}. The journals record publication, and page hashes are needed to establish whether the Book still holds current copies of this topic.`
         : 'no completed publication journal names a Book of this slug, so nothing here can rebuild this topic if it is lost. Treat it as the only copy.',
   };
 }
@@ -506,7 +506,7 @@ export function topicReproducibility(workspace: string, topic: string): Record<s
   const reproducible = completeJournals > 0 && measured && pageCount > 0 && unproven === 0;
   let note: string;
   if (reproducible) {
-    note = `all ${pageCount} page(s) of notebook/${topic} are hash-bound current copies of a published Book, named by ${completeJournals} completed publication journal(s), newest ${String(journals['newest_publication_utc'])}. Nothing in this topic would be lost that tools/Restore-BookSource.ps1 -Book ${topic} could not rebuild.`;
+    note = `all ${pageCount} page(s) of notebook/${topic} are hash-bound current copies of a published Book, named by ${completeJournals} completed publication journal(s), newest ${String(journals['newest_publication_utc'])}.`;
   } else if (!measured) {
     const because = inventoryError ? `the Notebook inventory could not be read: ${inventoryError}` : 'no page of it was found on disk';
     note = `notebook/${topic}'s pages could not be measured, because ${because}. Nothing here says whether it is reproducible, and an unmeasured topic is not a proven one.`;
@@ -535,10 +535,7 @@ function assertExclusionEarned(workspace: string, topic: string, acceptReproduci
     throw new Error(
       `notebook/${topic} may not be declared excluded: it is provably reproducible (ADR-0025). ` +
         String(evidence['note']) +
-        " An excluded topic sits outside every seat's reset at every scope, so this " +
-        'declaration would make a rebuildable topic unreachable -- which is the 2026-09-15 episode ADR-0025 ' +
-        'records, and a judgement two sessions have already got wrong. Let a reset clear it and rebuild it from ' +
-        `its published Book ${topic}, which needs that Book open on the Desk. If this topic must be excluded ` +
+        " An excluded topic sits outside every seat's reset at every scope. If this topic must be excluded " +
         'regardless, accept that it is reproducible explicitly and the record is written with that choice reported.',
     );
   }
@@ -655,7 +652,7 @@ function sweepDisposition(
       seat, seat_id: seatId, incarnation_status: status, claim_state: 'not-probed', decision: 'skip', reason: 'unaccounted-incarnation',
       note:
         `no registry entry and no retirement record name ${which} of seat '${seat}', so nothing can say the work there is finished -- ` +
-        'and a seat directory deleted by hand is not a retirement. Take the topic over with tools/Set-NotebookTopicOwner.ps1, declare it shared, or recreate the seat and retire it properly.',
+        'and a seat directory deleted by hand is not a retirement. Run deskpost migrate --preflight to review the material owned by this incarnation and decide where it goes.',
     };
   }
   const state = getSeatClaimState(stateDirectory, seat).state;
@@ -753,8 +750,8 @@ export function notebookResetTargets(options: { workspace: string; seat: string;
   if (selection.unmapped.length) {
     selection.refusals.push(
       `these Notebook topics are owned by no seat: ${selection.unmapped.map((row) => row.topic).join(', ')}. ` +
-        'Map each one with tools/Set-NotebookTopicOwner, or declare it shared or excluded. A reset will not ' +
-        'guess at material nobody has claimed.',
+        'Run deskpost migrate --preflight and review each topic. For each one, assign it to an existing seat or set it aside. ' +
+        'A reset will not guess at material nobody has claimed.',
     );
   }
   if (wholeTree && selection.foreign.length) {
@@ -779,9 +776,8 @@ export function notebookResetTargets(options: { workspace: string; seat: string;
     selection.refusals.push(
       `a whole-tree reset will not touch material whose owning seat cannot be accounted for: ${detail}. ` +
         'No registry entry names those incarnations and internal/seat-archive/ holds no retirement record for them, so ' +
-        'nothing can say the work there is finished -- and a seat directory deleted by hand is not a retirement. Take the ' +
-        `topic over with tools/Set-NotebookTopicOwner.ps1 -Topic <topic> -Seat ${seat}, declare it with -Scope shared ` +
-        'if it is common ground, or recreate the seat and retire it properly.',
+        'nothing can say the work there is finished -- and a seat directory deleted by hand is not a retirement. ' +
+        `From acting seat '${seat}', run deskpost migrate --preflight to review the topics listed above and decide where they go.`,
     );
   }
   return selection;

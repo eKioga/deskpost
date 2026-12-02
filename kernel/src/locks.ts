@@ -119,7 +119,7 @@ export function assertNoCollectionExport(workspace: string, operation = 'this wr
   throw new Error(
     `A collection-wide export holds this workspace, so ${operation} is refused: the export is ` +
       'copying the whole collection and a write landing inside that capture would be mirrored ' +
-      `half-done. Wait for tools/Export-CollectionToVault.ps1 to finish. ${lockPath} (${detail}). ` +
+      `half-done. Wait for the collection export to finish. ${lockPath} (${detail}). ` +
       "If no export is running, that file is a crashed run's leftover and removing it is safe.",
   );
 }

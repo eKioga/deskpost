@@ -12,17 +12,23 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { CHECKING_LABEL, SHA, forgejoClient, repositoryApi, type Label, type Pull, type Reply } from './land.mts';
 
-export const LANDER_VERSION = '1.1.4';
+export const LANDER_VERSION = '1.2.0';
 /** The one status context the master rule requires. */
 export const CONTEXT = 'ci / linux (pull_request)';
-export const LABELS = { queued: 'lander: queued', checking: CHECKING_LABEL, red: 'lander: red', held: 'lander: held' } as const;
-const COLORS: Record<string, string> = { [LABELS.queued]: '#8caaee', [LABELS.checking]: '#e5c890', [LABELS.red]: '#e78284', [LABELS.held]: '#ca9ee6' };
+/** `freeze` marks a release freeze issue and `release` the release pull request (PLAN-lander-release-freeze r6, D1 and D3). */
+export const LABELS = { queued: 'lander: queued', checking: CHECKING_LABEL, red: 'lander: red', held: 'lander: held',
+  freeze: 'lander: freeze', release: 'lander: release' } as const;
+const COLORS: Record<string, string> = { [LABELS.queued]: '#8caaee', [LABELS.checking]: '#e5c890', [LABELS.red]: '#e78284', [LABELS.held]: '#ca9ee6',
+  [LABELS.freeze]: '#81c8be', [LABELS.release]: '#a6d189' };
 const BODY_LIMIT = 5 * 1024 * 1024;
 const USAGE = 'usage: node tools/lander.mts serve | reset <pull request number> | nudge';
 
 /** `source`, when set, names where the secrets came from for the one start line; it never holds a value. */
 export type Secrets = { token: string; webhook: string; source?: string };
 type Comment = { id: number; body: string; user?: { login?: string } };
+type Issue = { number: number; labels?: Label[]; pull_request?: unknown };
+/** An open freeze issue with the lander's own comments on it, read once per pass. */
+type Freeze = { number: number; said: string[] };
 type Run = { id: number; index_in_repo: number; workflow_id: string; event: string; commit_sha: string;
   status: string; event_payload: string | { label?: { name?: string }; pull_request?: { number?: number } } };
 
@@ -242,6 +248,90 @@ export function createLander(options: LanderOptions) {
     } catch (error) { if (stale) throw error; return true; }
   }
 
+  /**
+   * The open issues labelled `lander: freeze` (D1), oldest first. Every refused read, 404 included, stops the pass
+   * before it starts, updates or merges anything: a freshly started lander cannot tell a missing list from a
+   * confirmed freeze it has not read yet, so it fails closed (s243-r2).
+   */
+  async function freezeIssues(): Promise<Issue[]> {
+    const all: Issue[] = [];
+    const seen = new Set<number>();
+    for (let page = 1; ; page++) {
+      const route = `/issues?state=open&type=issues&labels=${encodeURIComponent(LABELS.freeze)}&limit=50&page=${page}`;
+      const reply = await request(route);
+      if (!reply.ok) throw Error(`Forgejo read refused (HTTP ${reply.code}) on ${route}`);
+      const list = reply.data as Issue[];
+      if (!Array.isArray(list)) throw Error('Forgejo issue list is invalid');
+      for (const issue of list) {
+        if (!Number.isSafeInteger(issue?.number)) throw Error('Forgejo issue list is invalid');
+        if (seen.has(issue.number)) throw Error('Forgejo issue list repeated an issue from an earlier page');
+        seen.add(issue.number);
+        if (!issue.pull_request && issue.labels?.some(l => l.name === LABELS.freeze)) all.push(issue);
+      }
+      if (list.length < 50) break;
+    }
+    return all.sort((a, b) => a.number - b.number);
+  }
+  /**
+   * D5: an open freeze issue whose `lander: release #n` pull request is merged gets one thaw comment and is closed.
+   * Re-read on every pass, so a failed close, a restart or a merge made by someone else is finished by the next pass.
+   */
+  async function thaw(freeze: Freeze): Promise<boolean> {
+    const released = new Set(freeze.said.flatMap(body => { const m = /^lander: release #(\d+)$/.exec(body); return m ? [Number(m[1])] : []; }));
+    for (const n of released) {
+      const pull = await get(`/pulls/${n}`) as { merged?: boolean; merge_commit_sha?: string | null };
+      if (pull?.merged !== true) continue;
+      if (!freeze.said.some(body => body.startsWith('lander: thawed by merge of #')))
+        await comment(freeze.number, `lander: thawed by merge of #${n} ${pull.merge_commit_sha ?? 'with no merge commit named'}`);
+      await must(`Closing freeze issue ${freeze.number}`, `/issues/${freeze.number}`, 'PATCH', { state: 'closed' });
+      say(`closed freeze issue #${freeze.number}`);
+      return true;
+    }
+    return false;
+  }
+  /**
+   * A pass while a freeze is requested (D1, D3, D4). The lander confirms the freeze on each open freeze issue, starts
+   * a run only for the single `lander: release` pull request, and never demotes, merges or starts another run for any
+   * other pull request: one already checking keeps its run, is judged as today, and a green result waits.
+   * The window between each fresh read and its write is accepted because only deskpost-lead moves the release label
+   * under the release route (`deskpost-release`).
+   */
+  async function frozenPass(pulls: Pull[], queue: Pull[], freezes: Freeze[]): Promise<boolean> {
+    const requireSoleRelease = async (number: number) => {
+      const marked = (await openPulls()).filter(p => has(p, LABELS.release));
+      if (marked.length !== 1 || marked[0]?.number !== number)
+        throw Error(`pull request #${number} is no longer the sole marked release`);
+    };
+    const runs = await allRuns();
+    for (const freeze of freezes) if (!freeze.said.some(body => /^lander: frozen after run \d+$/.test(body)))
+      await comment(freeze.number, `lander: frozen after run ${highest(runs)}`);
+    const releases = pulls.filter(p => has(p, LABELS.release));
+    let head: Pull | undefined;
+    if (releases.length > 1) {
+      const body = `lander: several release pull requests: ${releases.map(p => `#${p.number}`).join(', ')}; leave the label on one`;
+      for (const freeze of freezes) if (!freeze.said.includes(body)) await comment(freeze.number, body);
+    } else if (releases.length === 1) {
+      const release = releases[0]!;
+      // Every open freeze issue names the release before any run request or merge for it; D5's thaw reads this.
+      for (const freeze of freezes) if (!freeze.said.includes(`lander: release #${release.number}`)) {
+        await requireSoleRelease(release.number);
+        await comment(freeze.number, `lander: release #${release.number}`);
+      }
+      if (queue.includes(release)) head = release;
+    }
+    let advanced = false;
+    for (const pull of queue) {
+      if (pull === head || has(pull, LABELS.checking)) {
+        if (await act(pull, runs, pull !== head, pull === head ? requireSoleRelease : undefined)) advanced = true;
+        continue;
+      }
+      const body = `lander: frozen behind issue #${freezes[0]!.number} at ${pull.head.sha}`;
+      if (!has(pull, LABELS.queued)) await addLabel(pull.number, LABELS.queued);
+      if (!(await myComments(pull.number)).includes(body)) await comment(pull.number, body);
+    }
+    return advanced;
+  }
+
   /** One pass: read every open pull request to master and act on the head of the queue. */
   async function pass(): Promise<boolean> {
     if (accountMismatch) return false;
@@ -267,6 +357,12 @@ export function createLander(options: LanderOptions) {
       }
     }
     const queue = pulls.filter(p => !has(p, LABELS.red) && !has(p, LABELS.held));
+    const freezes: Freeze[] = [];
+    for (const issue of await freezeIssues()) freezes.push({ number: issue.number, said: await myComments(issue.number) });
+    let thawed = false;
+    for (const freeze of freezes) if (await thaw(freeze)) thawed = true;
+    if (thawed) return true; // the next pass, at once, reads what is still frozen
+    if (freezes.length) return frozenPass(pulls, queue, freezes);
     const checkingPulls = [];
     for (const pull of queue.filter(p => has(p, LABELS.checking))) {
       const requests = (await myCommentRows(pull.number)).filter(c => /^lander: run-request [a-f0-9]{40} #\d+ after run \d+$/.test(c.body));
@@ -281,6 +377,14 @@ export function createLander(options: LanderOptions) {
       if (demoted || !has(pull, LABELS.queued)) await comment(pull.number, `lander: queued behind #${head!.number}`);
     }
     if (!head) return false;
+    return act(head);
+  }
+
+  /**
+   * Judge the head's run and act on it. With `withhold` (an unmarked pull request while frozen, D4) every judgment
+   * stands (attribution, holds, red) but the lander starts, updates and merges nothing; a green run gets one comment.
+   */
+  async function act(head: Pull, known?: Run[], withhold = false, requireSoleRelease?: (number: number) => Promise<void>): Promise<boolean> {
     const n = head.number, H = head.head.sha;
     const mine = await myComments(n);
     const resetAt = lastMatch(mine, new RegExp(`^lander: reset ${H} after run (\\d+)$`));
@@ -290,7 +394,7 @@ export function createLander(options: LanderOptions) {
       const match = new RegExp(`^lander: run-request ${H} #(\\d+) after run (\\d+)$`).exec(body);
       return match ? [{ k: Number(match[1]), R: Number(match[2]) }] : [];
     });
-    const runs = await allRuns();
+    const runs = known ?? await allRuns();
     const pullRuns = runs.flatMap(run => {
       if (run.workflow_id !== 'ci.yml' || run.event !== 'pull_request') return [];
       let payload: Exclude<Run['event_payload'], string>;
@@ -328,7 +432,9 @@ export function createLander(options: LanderOptions) {
       start = true;
     }
     if (start) {
+      if (withhold) return false;
       if (await masterAhead(H)) {
+        if (requireSoleRelease) await requireSoleRelease(n);
         const updated = await request(`/pulls/${n}/update?style=rebase`, 'POST');
         if (!updated.ok) { await hold(head, `update refused (HTTP ${updated.code})`); return true; }
         await comment(n, `lander: updated ${H} onto master by rebase`);
@@ -343,8 +449,16 @@ export function createLander(options: LanderOptions) {
         await hold(head, 'run budget: two requests or runs already used');
         return true;
       }
+      if (requireSoleRelease) await requireSoleRelease(n);
       await comment(n, `lander: run-request ${H} #${requests.length + 1} after run ${highest(runs)}`);
+      // Adding checking is the pull_request labeled event that starts the workflow.
+      if (requireSoleRelease) await requireSoleRelease(n);
       await addLabel(n, LABELS.checking);
+      return false;
+    }
+    const green = `lander: green ${H} run ${row?.index_in_repo}; merge waits for the freeze to end`;
+    if (result === 'success' && withhold) {
+      if (!mine.includes(green)) await comment(n, green);
       return false;
     }
     if (result === 'success') {
@@ -354,7 +468,16 @@ export function createLander(options: LanderOptions) {
         await hold(head, `branch read drifted (protected ${branch?.protected}, enable_status_check ${branch?.enable_status_check}, status_check_contexts ${JSON.stringify(contexts)}); run ${row!.index_in_repo}`);
         return true;
       }
-      if (await masterAhead(H)) { await hold(head, `master moved ahead of the checked head; run ${row!.index_in_repo}`); return true; }
+      if (await masterAhead(H)) {
+        // A green run that waited out a freeze is rebased for a fresh run on its new head, never held (D5).
+        if (!mine.includes(green)) { await hold(head, `master moved ahead of the checked head; run ${row!.index_in_repo}`); return true; }
+        if (requireSoleRelease) await requireSoleRelease(n);
+        const updated = await request(`/pulls/${n}/update?style=rebase`, 'POST');
+        if (!updated.ok) { await hold(head, `update refused (HTTP ${updated.code})`); return true; }
+        await comment(n, `lander: updated ${H} onto master by rebase`);
+        return false;
+      }
+      if (requireSoleRelease) await requireSoleRelease(n);
       const merged = await request(`/pulls/${n}/merge`, 'POST', { Do: 'merge', head_commit_id: H });
       if (!merged.ok) { await hold(head, `merge refused (HTTP ${merged.code}); run ${row!.index_in_repo}`); return true; }
       await removeLabel(n, LABELS.checking);

@@ -83,38 +83,8 @@ import { convertToBookPagePath } from './pagepath.ts';
 import { localDate as today } from './localdate.ts';
 import { releaseTuple } from './programroot.ts';
 import { deleteRecallRecord, readRecallRecord, recallRecordLabel, recallRecordPath, recallRecordTakenRefusal, writeRecallRecord } from './recallrecord.ts';
-import type { ArgumentTable } from './argv.ts';
-import { quoteSharedCommandPath } from './sharedwrite.ts';
-
-/**
- * THE EXACT COMMAND THAT APPLIES A PREVIEW (kickoffs/s221 row 3): the preview's own arguments as the verb read them,
- * without `--preflight`, a stale `--plan-id`, `--user-confirmed` and `--json`, then the approval. A word a shell would
- * split or expand is quoted as `quoteSharedCommandPath` quotes a path. `confirmed` adds `--user-confirmed` for the verbs
- * that take it; the Shelf writers apply with `--plan-id` alone, and refuse a flag they never read.
- *
- * IT NAMES THE LIBRARY THE PREVIEW READ (kickoffs/s221-r2 row 2): a `--workspace` the preview carried is kept, made
- * absolute against the folder the preview ran in (as workspace.ts resolves it), so the command run from anywhere applies
- * to that Library and not the caller's own.
- */
-export function applyCommand(words: string, argv: string[], table: ArgumentTable, planId: string, confirmed = false): string {
-  const valued = new Set([...(table.valued ?? []), ...(table.repeatable ?? []), 'workspace']);
-  const dropped = new Set(['plan-id']);
-  const kept: string[] = [];
-  for (let index = 0; index < argv.length; index += 1) {
-    const item = argv[index]!;
-    const name = item.startsWith('--') ? item.substring(2) : null;
-    if (name !== null && valued.has(name)) {
-      const value = argv[index + 1] ?? '';
-      if (!dropped.has(name)) kept.push(item, name === 'workspace' && value !== '' ? path.resolve(value) : value);
-      index += 1;
-      continue;
-    }
-    if (name === 'preflight' || name === 'user-confirmed' || name === 'json') continue;
-    kept.push(item);
-  }
-  const word = (value: string) => (/^[A-Za-z0-9_.,:/@+=-]+$/.test(value) ? value : quoteSharedCommandPath(value));
-  return ['deskpost', words, ...kept.map(word), ...(confirmed ? ['--user-confirmed'] : []), '--plan-id', planId].join(' ');
-}
+import { applyCommand } from './sharedwrite.ts';
+export { applyCommand } from './sharedwrite.ts';
 
 /** Whether a Shelf slug has a recall record (S70). Unreadable counts as present: the writer says so rather than skip it. */
 function recallRecordExists(workspace: string, slug: string): boolean {

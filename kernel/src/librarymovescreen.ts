@@ -3,7 +3,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { createRequire } from 'node:module';
 import { screenState, drawScreen, reduceScreen, screenDecoder, plainRequired, terminalStart, terminalRestore, type ScreenModel, type ScreenState, type ScreenKey, type ScreenTerminal } from './menuscreen.ts';
 import type { MoveControl, Blocker } from './librarymove.ts';
-import { cleanupPlanId } from './librarymove.ts';
+import { cleanupPlanId, moveBlockerText } from './librarymove.ts';
 
 export interface MoveReply { refusal: string | null; value: any; humanText?: string; exitCode?: number; uninspectable?: number }
 export interface MoveEngine { check(selected?: string[]): Promise<MoveReply>; apply(planId: string, control: MoveControl, selected?: string[]): Promise<MoveReply> }
@@ -38,7 +38,7 @@ export function moveScreenModel(view: MoveView): ScreenModel {
       const structural = rows.some(row => row.kind === 'reason' || row.kind === 'folder');
       const label = name + (count > 1 ? ` (${count} processes)` : '');
       return { id: name, text: '[ ] ' + label + (structural ? '' : '  still open'), disabled: true,
-        detail: rows.flatMap(row => wrapMove(moveWords(structural ? row.detail + '. ' + row.fix : row.kind === 'holder' ? row.fix : /sandbox-service/i.test(name) ? row.fix : ''))) };
+        detail: rows.flatMap(row => wrapMove(moveWords(structural ? moveBlockerText(row, '. ') : row.kind === 'holder' ? row.fix : /sandbox-service/i.test(name) ? row.fix : ''))) };
     })];
     if (typeof value.files === 'number') before.push(`${value.files.toLocaleString('en-US')} files, ${Math.ceil(value.bytes / 1024 / 1024)} megabytes;`, `${Math.floor(value.destination_free_bytes / 1024 / 1024)} megabytes free.`);
     if (value.obsidian_vault) before.push(...wrapMove('It leaves your Obsidian vault ' + value.obsidian_vault + '.'));
@@ -103,8 +103,8 @@ export function preserveConsoleModes(): (() => void) | undefined {
 
 export class MoveSession {
   private engine: MoveEngine;
-  private options: { terminal?: ScreenTerminal; colour?: boolean; refreshMilliseconds?: number };
-  constructor(engine: MoveEngine, options: { terminal?: ScreenTerminal; colour?: boolean; refreshMilliseconds?: number } = {}) { this.engine = engine; this.options = options; }
+  private options: { terminal?: ScreenTerminal; colour?: boolean; refreshMilliseconds?: number; prepareOnProgress?: boolean };
+  constructor(engine: MoveEngine, options: { terminal?: ScreenTerminal; colour?: boolean; refreshMilliseconds?: number; prepareOnProgress?: boolean } = {}) { this.engine = engine; this.options = options; }
   async run(): Promise<MoveReply> {
     const terminal = this.options.terminal ?? { input: process.stdin, output: process.stdout };
     let width = Math.min(60, terminal.output.columns ?? 60), height = terminal.output.rows ?? 24;
@@ -172,8 +172,10 @@ export class MoveSession {
         }
         let copied = 0; const started = Date.now();
         promoted = latest.value?.past_promotion === true;
-        view = { phase: 'moving', value: { ...latest.value, move_stage: 1, move_copied: 0 } }; paint();
+        const movingView: MoveView = { phase: 'moving', value: { ...latest.value, move_stage: 1, move_copied: 0 } };
+        if (!this.options.prepareOnProgress) { view = movingView; paint(); }
         const reply = await this.engine.apply(confirmed, { cancelled: () => cancelled, progress: event => {
+          view = movingView;
           if (event.phase === 'promote') promoted = true;
           if (event.phase === 'copy' || event.phase === 'rewrite') view.value.move_stage = 2;
           if (['copy-verify', 'before-stat', 'promote'].includes(event.phase)) view.value.move_stage = 3;

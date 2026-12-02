@@ -21,12 +21,14 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { openLettersFor } from './capture.ts';
 import { readSeatRegistry } from './desk.ts';
 import { nextShownLines, removeFrontmatter, sectionSpan, shownText, toLines } from './hubedit.ts';
 import { hubPages } from './hubpages.ts';
 import { readNeedsYou } from './needsyou.ts';
 import type { PsJsonValue } from './psjson.ts';
 import { deskEntriesForSeat, requireSeat } from './seatdesk.ts';
+import { seatIncarnation } from './seatincarnation.ts';
 import { getShelfBook } from './shelfbook.ts';
 import { shelfNotes } from './shelfnote.ts';
 import { frontCar, readTrain } from './train.ts';
@@ -36,7 +38,7 @@ export const STATUS_WIDTH = 69;
 
 export interface StatusLine {
   /** The block the line belongs to. */
-  group: 'hub' | 'pointers' | 'queue' | 'train' | 'letters' | 'needs-you' | 'pages';
+  group: 'hub' | 'pointers' | 'queue' | 'orphans' | 'train' | 'letters' | 'needs-you' | 'pages';
   /** The record the line came from. */
   source: string;
   text: string;
@@ -46,6 +48,7 @@ const GROUP_HEADINGS: Record<StatusLine['group'], string> = {
   hub: '',
   pointers: 'Named in Now and Next',
   queue: 'Run queue',
+  orphans: 'Kickoffs without Run pointers',
   train: 'Library train',
   letters: 'Letters',
   'needs-you': 'Needs you',
@@ -89,15 +92,30 @@ function namesRecord(condition: string, record: string): boolean {
   return new RegExp(`(?<![\\w-])${escaped}(?![\\w-])`, 'i').test(condition);
 }
 
+interface RunTarget { id: string; page: string | null }
+type RunPointer = RunTarget & { pending: boolean };
+
+function linkedKickoff(text: string): string | null {
+  return /\[\[(projects\/[a-z0-9-]+\/kickoffs\/[A-Za-z0-9._-]+)(?:[|#][^\]\r\n]*)?\]\]/i.exec(text)?.[1] ?? null;
+}
+
 /**
  * The Run pointers of a Hub's `## Next`, in page order, ticked or not, read through the one reading every other reader
  * of `## Next` uses (`nextShownLines`, kickoffs/s213-r6 row 1), so a pointer in a fence or an HTML comment is none here.
  */
-function runPointers(body: string): { id: string; pending: boolean }[] {
-  const runs: { id: string; pending: boolean }[] = [];
+function runPointers(body: string): RunPointer[] {
+  const runs: RunPointer[] = [];
+  let current: RunPointer | undefined;
+  let previous = -1;
   for (const line of nextShownLines(toLines(body)) ?? []) {
     const match = /^\s*- \[([ xX])\] Run ([A-Za-z0-9._-]+):/.exec(line.text);
-    if (match) runs.push({ id: match[2]!, pending: match[1] === ' ' });
+    if (match) {
+      current = { id: match[2]!, pending: match[1] === ' ', page: linkedKickoff(line.text) };
+      runs.push(current);
+    } else if (current && line.index === previous + 1 && /^[ \t]+(?![ \t]|(?:[-*+]|\d+\.)\s)\S/.test(line.text)) {
+      current.page ??= linkedKickoff(line.text);
+    } else current = undefined;
+    previous = line.index;
   }
   return runs;
 }
@@ -107,13 +125,14 @@ export function fitLine(text: string, width = STATUS_WIDTH): string {
   return text.length <= width ? text : text.substring(0, width - 3).trimEnd() + '...';
 }
 
-export function hubStatus(workspace: string, slug: string, seatOption?: string): { schema: 1; operation: string; hub: string; seat: string; lines: StatusLine[] } {
+export function hubStatus(workspace: string, slug: string, seatOption?: string): { schema: 1; operation: string; hub: string; seat: string; lines: StatusLine[]; pending_runs: RunTarget[] } {
   const stateDirectory = path.join(workspace, '.claude');
   const seat = requireSeat({ seat: seatOption, stateDirectory });
   const openProjects = deskEntriesForSeat(stateDirectory, seat, 'projects');
   const openBooks = deskEntriesForSeat(stateDirectory, seat, 'books');
   const lettersOpen = openBooks.includes('shelf/letters');
   const lines: StatusLine[] = [];
+  const pendingRuns: RunTarget[] = [];
   const add = (group: StatusLine['group'], source: string, text: string) => lines.push({ group, source, text });
   const hubSource = `projects/${slug}/_project`;
   const readRoot = (hub: string): string => removeFrontmatter(fs.readFileSync(path.join(workspace, 'collection', 'projects', hub, '_project.md'), 'utf8').replace(/^﻿/, ''));
@@ -221,29 +240,46 @@ export function hubStatus(workspace: string, slug: string, seatOption?: string):
     }
     // 2. THIS HUB'S QUEUE, in page order.
     const pending = ownRuns.filter((run) => run.pending);
+    pendingRuns.push(...pending.map(({ id, page }) => ({ id, page })));
     pending.forEach((run, index) => add('queue', `${hubSource} ## Next`, `${index + 1}. Run ${run.id}${index === 0 ? ' (the one to open)' : ''}`));
     // A Kickoff page no Run pointer names (kickoffs/s219 row 3): not in `## Next`, ticked or not, nor on a `notes/` page
     // a pointer moved to, and more than an hour old, so a page just posted waits for its pointer. Any `notes/` page holding
     // a pointer line counts, since tidy history has had other names (`hub-history-s142-tidy`, `h5-sort`).
-    const named = new Set(ownRuns.map((run) => run.id.toLowerCase()));
+    const named = new Set<string>();
+    const ownKickoffs = `projects/${slug}/kickoffs/`;
+    const nameKickoff = ({ id, page }: RunTarget) => {
+      const target = page?.toLowerCase();
+      if (target === undefined) named.add(id.toLowerCase());
+      else if (target.startsWith(ownKickoffs)) named.add(target.slice(ownKickoffs.length));
+    };
+    ownRuns.forEach(nameKickoff);
     const notes = path.join(workspace, 'collection', 'projects', slug, 'notes');
     try {
       for (const entry of fs.readdirSync(notes, { withFileTypes: true })) {
         if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
-        for (const line of shownText(toLines(fs.readFileSync(path.join(notes, entry.name), 'utf8')))) {
-          const match = /^\s*[-*+] \[[ xX]\] Run ([A-Za-z0-9._-]+):/.exec(line ?? '');
-          if (match) named.add(match[1]!.toLowerCase());
-        }
+        // A POINTER WRAPPED OVER TWO LINES (kickoffs/s239 row 4) names the page its second line links.
+        const lines = shownText(toLines(fs.readFileSync(path.join(notes, entry.name), 'utf8')));
+        lines.forEach((line, index) => {
+          if (line === null) return;
+          const match = /^\s*(?:[-*+]|\d+[.)])[ \t]+\[[ xX]\] Run ([A-Za-z0-9._-]+)(?: (?:\((?:[^()]|\([^()]*\))*\)|\([^)]*\)))?:/.exec(line);
+          if (!match) return;
+          // The second line counts only when it starts with a Kickoff link, so a sub-item, quote or code example under the
+          // pointer never stands in for it.
+          const next = lines[index + 1];
+          const page = linkedKickoff(line)
+            ?? (next == null ? null : /^[ \t]+\[\[(projects\/[a-z0-9-]+\/kickoffs\/[A-Za-z0-9._-]+)(?:[|#][^\]\r\n]*)?\]\]/i.exec(next)?.[1] ?? null);
+          nameKickoff({ id: match[1]!, page });
+        });
       }
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') add('queue', `projects/${slug}/notes`, `projects/${slug}/notes: unreadable: ${(error as Error).message}`);
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') add('orphans', `projects/${slug}/notes`, `projects/${slug}/notes: unreadable: ${(error as Error).message}`);
     }
     const folder = path.join(workspace, 'collection', 'projects', slug, 'kickoffs');
-    for (const id of kickoffPagesOf(slug, 'queue')) {
+    for (const id of kickoffPagesOf(slug, 'orphans')) {
       if (named.has(id.toLowerCase())) continue;
       let age = 0;
       try { age = Date.now() - fs.statSync(path.join(folder, `${id}.md`)).mtimeMs; } catch { continue; }
-      if (age > 60 * 60 * 1000) add('queue', `projects/${slug}/kickoffs/${id}`, `kickoffs/${id}: no Run pointer names it`);
+      if (age > 60 * 60 * 1000) add('orphans', `projects/${slug}/kickoffs/${id}`, `kickoffs/${id}: no Run pointer names it`);
     }
   }
 
@@ -264,8 +300,8 @@ export function hubStatus(workspace: string, slug: string, seatOption?: string):
   if (owner !== null) {
     try {
       const book = getShelfBook(workspace, 'letters');
-      const open = shelfNotes(book).filter((note) => note.review !== 'done' && note.forSeat === owner);
-      const oldest = open.map((note) => note.captured).filter((at) => at && at !== 'unknown').sort()[0];
+      const open = openLettersFor(book, seatIncarnation(stateDirectory, owner));
+      const oldest = open.map((note) => note.captured).filter((at) => at && at !== 'unknown').sort((left, right) => left.localeCompare(right))[0];
       add('letters', 'letters', `${lettersOpen ? '' : 'letters: closed on this Desk; '}${open.length} open for ${owner}${oldest ? `, the oldest from ${oldest}` : ''}`);
     } catch (error) {
       add('letters', 'letters', `letters: unreadable: ${(error as Error).message}`);
@@ -292,7 +328,7 @@ export function hubStatus(workspace: string, slug: string, seatOption?: string):
       add('pages', `projects/${slug}/${String(row['page'])}`, `${String(row['page'])}: ${String(row['size_bytes'])} of ${String(row['limit_bytes'])} bytes${row['over'] === true ? ', over its limit' : ''}`);
     }
   }
-  return { schema: 1, operation: 'Hub status', hub: `projects/${slug}`, seat, lines };
+  return { schema: 1, operation: 'Hub status', hub: `projects/${slug}`, seat, lines, pending_runs: pendingRuns };
 }
 
 /** A text cut to `width` columns from its middle, keeping its start and its end (kickoffs/s219 row 2). */
@@ -317,8 +353,30 @@ function fitPointer(text: string): string[] {
   return [shortenMiddle(name, STATUS_WIDTH - 1) + ':', fitLine('    ' + rest.slice(2))];
 }
 
+/** Wrap action text, splitting a token only if it exceeds the continuation width. */
+function wrapAction(text: string): string[] {
+  if (text.length <= STATUS_WIDTH) return [text];
+  const lines: string[] = [];
+  const indent = '    ';
+  let line = '  ';
+  for (let word of text.trim().split(/\s+/)) {
+    if (line.trim() && line.length + 1 + word.length > STATUS_WIDTH) {
+      lines.push(line);
+      line = indent;
+    }
+    while (line.length + word.length > STATUS_WIDTH) {
+      const available = STATUS_WIDTH - line.length;
+      lines.push(line + word.slice(0, available));
+      word = word.slice(available);
+      line = indent;
+    }
+    line += (line.trim() ? ' ' : '') + word;
+  }
+  return [...lines, line];
+}
+
 /** The terminal view: a heading per block, each line indented, none wider than STATUS_WIDTH columns. */
-export function hubStatusText(status: ReturnType<typeof hubStatus>): string {
+export function hubStatusText(status: Omit<ReturnType<typeof hubStatus>, 'pending_runs'>): string {
   const out: string[] = [fitLine(`${status.hub}: live state, read now`)];
   for (const group of Object.keys(GROUP_HEADINGS) as StatusLine['group'][]) {
     const lines = status.lines.filter((line) => line.group === group);
@@ -330,6 +388,7 @@ export function hubStatusText(status: ReturnType<typeof hubStatus>): string {
       if (group === 'pointers' && revisionAt >= 0 && text.length > STATUS_WIDTH) {
         out.push(...fitPointer(text.slice(0, revisionAt + 1)), fitLine('    ' + text.slice(revisionAt + 2)));
       } else if (group === 'pointers') out.push(...fitPointer(text));
+      else if (group === 'needs-you') out.push(...wrapAction(text));
       else out.push(fitLine(text));
     }
   }

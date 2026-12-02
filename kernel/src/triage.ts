@@ -1114,6 +1114,9 @@ export function runTriageVerb(argv: string[], workspace: string): TriageResult {
         if (!parsed.flags.has('pending')) return { refusal: '--book narrows the pending list, so it needs --pending. Nothing was listed.', value: null };
         if (!['reports', 'letters', 'holding'].includes(book ?? '')) return { refusal: '--book must name reports, letters or holding. Nothing was listed.', value: null };
       }
+      // A PROGRESS LINE ON STANDARD ERROR (kickoffs/s236 row 6): a pending read of many capture Books printed nothing until
+      // its end, so the reader saw no sign it had started; standard output stays the JSON alone.
+      if (parsed.flags.has('pending')) process.stderr.write('Reading the capture Books for the notes that wait for triage; the list follows once every Book is read.\n');
       const inventory = triageInventory(workspace, relative, { pendingOnly: parsed.flags.has('pending'), forSeat, book });
       if (scopedSeat !== null) inventory['notebook_scope'] = `seat ${scopedSeat}: ${relative}/ only; another seat's Notebook is its own`;
       return { refusal: null, value: inventory as PsJsonValue };

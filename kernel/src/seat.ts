@@ -47,7 +47,7 @@ import {
 import { assertSeatRegistered, psSortCompare, readNotebookTopicOwners, seatIncarnationStatus } from './notebook.ts';
 import { letterTally, pendingCaptureNotes, pendingLetterPagesForSeat, pendingLetterGoForSeat, readSeatRegistry, readSeatRetirementRecords } from './desk.ts';
 import { isAddressedTo } from './shelfnote.ts';
-import { identityRowsOfRegistry, pastNameRefusal, seatIncarnation } from './seatincarnation.ts';
+import { identityRowsOfRegistry, pastNameRefusal, readSeatIdentityView, renamedAway, seatIncarnation } from './seatincarnation.ts';
 import { openCollection } from './collection.ts';
 import { activateFreshNotebookLayout, migratingRefusal, readNotebookLayout, seatNotebookRelative } from './notebooklayout.ts';
 import {
@@ -58,12 +58,14 @@ import {
   getSeatClaimState,
   getSeatStateDecision,
   launcherProofDetail,
+  orphanedSeatPhrase,
   readSeatBinding,
   seatBindingForAgent,
   seatBindingPath,
   seatClaimField,
   testSeatAgentAlive,
   readSeatActivity,
+  seatActivityPath,
   testSeatClaim,
   writeSeatActivity,
   type HeldClaim,
@@ -71,7 +73,7 @@ import {
 import { currentAgentAssistant, currentAgentProcessId } from './procstart.ts';
 import { nativeProcessCalls, nativeWaitForExit, runInstalledProcess } from './win32proc.ts';
 import { agentExecutable, findAssistant, installRootOf, resolveOnPath } from './machine.ts';
-import { ASSISTANT_LABEL, isConversationId, seatConversationView, newConversationId, recordAssistant, seatMessageAddress, type Assistant } from './conversation.ts';
+import { ASSISTANT_LABEL, isConversationId, seatConversationRecord, seatConversationView, newConversationId, recordAssistant, seatMessageAddress, type Assistant } from './conversation.ts';
 import { isCompiled, programRoot } from './programroot.ts';
 import { addedDirArguments, addedDirsPath, addedDirsStatus, lettersPromptArguments, nameArguments, seatDirsResult } from './seatdirs.ts';
 import { seatStatusText } from './human.ts';
@@ -89,6 +91,7 @@ import {
   registryFileDigest,
   SEAT_START_OPTIONS,
   seatCreationPlanId,
+  creationPlanSettings,
   seatStartPlan,
   SeatStartPlanRefusal,
   type SeatStartPlan,
@@ -631,8 +634,8 @@ export function assertSeatNameFree(options: { workspace: string; stateDirectory:
     refuse(
       `Seat name '${seat}' cannot be used yet: ${blockers.join('; ')}. Taking the name would strand that material ` +
         'for good -- the slug would belong to the new seat, so the old incarnation could never be retired and no ' +
-        'reset would reach the topic again. Take it over with tools/Set-NotebookTopicOwner.ps1 -Topic <topic> -Seat ' +
-        '<a seat that exists>, or declare it with -Scope shared, and then this name is free.',
+        'reset would reach the topic again. If this Library still uses a shared Notebook, run deskpost migrate --preflight and review how it handles each topic named above. ' +
+        'If it already uses seat-owned Notebooks, ask the Library maintainer to review internal/notebook-topic-owners.json. You can choose another available seat name now.',
     );
   }
   if (!SEAT_SLUG_PATTERN.test(seat)) {
@@ -968,6 +971,7 @@ async function seatEnter(argv: string[]): Promise<Record<string, PsJsonValue>> {
     const state = getSeatClaimState(stateDirectory, seat, agentPid);
     const decision = getSeatStateDecision('enter', state.state, state.thisAgent);
     if (decision === 'refuse') {
+      if (state.state === 'orphaned' && state.agentAbsent) refuse(`Seat '${seat}' ${orphanedSeatPhrase(state)}, or work at another seat.`);
       if (state.state === 'orphaned') {
         refuse(
           `Seat '${seat}' is bound to agent process ${state.agentPid}, which is still running; its claim ` +
@@ -1424,7 +1428,7 @@ async function seatStart(argv: string[], options: { human?: boolean } = {}): Pro
       inbound: inboundArgumentsFor(inbound), letters: lettersWaiting, lettersWithGo, passthrough });
     // Inbound encoding depends on the executable selected by the planner.
     command = preview.command; assistant = preview.assistant;
-    if (!parsed.options.has('command') && record.state === 'valid' && record.record.assistant && findAssistant(record.record.assistant) === null) {
+    if (!(row && planId) && !parsed.options.has('command') && record.state === 'valid' && record.record.assistant && findAssistant(record.record.assistant) === null) {
       refuse('Seat ' + seat + ' is set to ' + ASSISTANT_LABEL[record.record.assistant] + ', which is not found here; change it with s<number>.');
     }
     const searchPath = process.env[Object.keys(process.env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH'] ?? '';
@@ -1499,10 +1503,41 @@ async function seatStart(argv: string[], options: { human?: boolean } = {}): Pro
     } else {
       // A PLAN FOR A CREATION IS NOT AN ENTRY: a seat that appeared while its preview was open is shown again, not entered.
       if (planId) {
-        throw new SeatPlanChanged(
-          `Seat '${seat}' was not created: it was created by another session while the plan was open. Nothing was written; ` +
-            'look at the seats again.',
-        );
+        const receipt = existing['creation_plan'];
+        if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt) || receipt['id'] !== planId) {
+          throw new SeatPlanChanged(`Seat '${seat}' already exists. Its creation does not match this plan id; nothing was written.`);
+        }
+        const expected = receipt['settings'];
+        if (!expected || typeof expected !== 'object' || Array.isArray(expected)) {
+          throw new SeatPlanChanged(`Seat '${seat}' already exists. Its creation plan receipt cannot be read; nothing was written.`);
+        }
+        const actualInbound = readInbound();
+        const launch = readSeatLaunch(stateDirectory, seat, String(existing['seat_id'] ?? ''));
+        const current: Record<string, PsJsonValue> = {
+          project: existing['project'] ?? null,
+          department: existing['department'] ?? null,
+          role: existing['role'] ?? null,
+          card: existing['card'] ?? null,
+          template: existing['template'] ?? null,
+          assistant: launch.state === 'valid' ? launch.record.assistant : launch.state === 'unset' ? null : launch.reason,
+          inbound: actualInbound.state === 'valid' ? actualInbound.value : actualInbound.state === 'unset' ? null : actualInbound.reason,
+          books: readDeskFileLines(deskFilePath(stateDirectory, seat, 'books')).filter(Boolean).sort(),
+          projects: readDeskFileLines(deskFilePath(stateDirectory, seat, 'projects')).filter(Boolean).sort(),
+          declined_books: readDeskFileLines(path.join(deskDirectory, '.declined-books')).filter(Boolean).sort(),
+        };
+        const fields = Object.keys(current);
+        if (Object.keys(expected).length !== fields.length || fields.some(key => !Object.hasOwn(expected, key))) {
+          throw new SeatPlanChanged(`Seat '${seat}' already exists. Its creation plan receipt has incomplete settings; nothing was written.`);
+        }
+        const differences = fields.filter(key => JSON.stringify(expected[key]) !== JSON.stringify(current[key]));
+        if (differences.length) {
+          const detail = differences.map(key => `${key}: planned ${JSON.stringify(expected[key])}, found ${JSON.stringify(current[key])}`).join('; ');
+          throw new SeatPlanChanged(`Seat '${seat}' already exists with differences (${detail}). Nothing was written.`);
+        }
+        return { result: {
+          operation: 'Start a Library seat', status: 'already_exists_as_planned', seat, project: current['project']!,
+          seat_created: false, plan_id: planId, message: `Seat '${seat}' already exists as planned. Nothing was written.`,
+        }, exitCode: 0 };
       }
       if (parsed.options.has('inbound')) {
         refuse(`Seat '${seat}' already exists, so --inbound does not apply to it: an existing seat's inbound policy changes with deskpost seat settings ${seat} --inbound <value> --preflight, then its --plan-id. Nothing was changed.`);
@@ -1525,10 +1560,7 @@ async function seatStart(argv: string[], options: { human?: boolean } = {}): Pro
     const claimState = getSeatClaimState(stateDirectory, seat);
     if (parsed.flags.has('preflight')) {
       if (claimState.state !== 'free') {
-        const because =
-          claimState.state === 'orphaned'
-            ? `is bound to agent process ${claimState.agentPid}, which is still running even though its claim holder is gone`
-            : 'already has a live session';
+        const because = claimState.state === 'orphaned' ? orphanedSeatPhrase(claimState) : 'already has a live session';
         refuse(
           `Seat '${seat}' ${because}, so starting one here would be refused and this preflight will not plan it. One ` +
             'session per seat: finish or close that one, or start work at another seat with deskpost seat start <name>.',
@@ -1569,6 +1601,7 @@ async function seatStart(argv: string[], options: { human?: boolean } = {}): Pro
       };
     }
     if (claimState.state === 'orphaned' && getSeatStateDecision('enter', 'orphaned', claimState.thisAgent) === 'refuse') {
+      if (claimState.agentAbsent) refuse(`Seat '${seat}' ${orphanedSeatPhrase(claimState)}, or start work at another seat with deskpost seat start <name>.`);
       refuse(
         `Seat '${seat}' is bound to agent process ${claimState.agentPid}, which is still running; its claim holder is gone, ` +
           'which is not the same as the seat being free. Re-bind it from that conversation, or start work at another ' +
@@ -1603,6 +1636,8 @@ async function seatStart(argv: string[], options: { human?: boolean } = {}): Pro
       // THE ROW, as it always was with no field; the fields after its four keys, in the registry's order, only when set.
       const row: Record<string, PsJsonValue> = { seat, project: bound, created_utc: created, seat_id: seatId };
       for (const [field, value] of Object.entries(fields)) if (value !== null) row[field] = value;
+      const savedAssistant = startOptions.recordAssistant ?? requestedAssistant;
+      if (planId) row['creation_plan'] = { id: planId, settings: creationPlanSettings(plan!, bound, savedAssistant) };
       // THE ATTEMPT LOG (S96 ruling 4): a record only when a field is set, before the one atomic replace, then the commit.
       let attempt: string | null = null;
       if (planSetsFields(plan!)) {
@@ -1625,7 +1660,6 @@ async function seatStart(argv: string[], options: { human?: boolean } = {}): Pro
       seatStartFault('registry-write');
       writeSeatRegistry(stateDirectory, [...rows, row]);
       rowWritten = true;
-      const savedAssistant = startOptions.recordAssistant ?? requestedAssistant;
       if (savedAssistant) {
         try {
           seatStartFault('launch-record');
@@ -1893,6 +1927,10 @@ function seatStatus(argv: string[]): Record<string, PsJsonValue> {
   const current = resolveSeatName({ stateDirectory });
   if (requested !== undefined) {
     if (named.status !== 'named') refuse(named.message);
+    const redirect = renamedAway(readSeatIdentityView(stateDirectory), named.seat!);
+    if (redirect) {
+      refuse(`'${named.seat}' was renamed to '${redirect.seat}' on ${redirect.date}. Run deskpost seat status ${redirect.seat}.`);
+    }
     assertSeatRegistered(stateDirectory, named.seat!);
   }
   // ONE VALIDATED PROJECTION OVER THE WHOLE REGISTRY (1.3.8, kickoffs/s96 row 1): the raw rows above are a writer's.
@@ -1962,10 +2000,8 @@ function seatRetire(argv: string[]): Record<string, PsJsonValue> {
     // for an operation already certain to fail is worse than no approval.
     const claim = getSeatClaimState(stateDirectory, seat);
     if (getSeatStateDecision('retire', claim.state, false) !== 'allow') {
-      const because =
-        claim.state === 'orphaned'
-          ? `is bound to agent process ${claim.agentPid}, which is still running even though its claim holder is gone`
-          : 'has a live session';
+      // A STALE RECORD IS RELEASED FIRST (kickoffs/s233): the phrase names `seat release`, and retiring follows it.
+      const because = claim.state === 'orphaned' ? orphanedSeatPhrase(claim) : 'has a live session';
       refuse(
         `Seat '${seat}' ${because}, and cannot be retired. Retirement makes a seat's material ` +
           'eligible for a whole-tree reset, so retiring an active seat would hand its work to the next one. ' +
@@ -2182,6 +2218,170 @@ function seatRetire(argv: string[]): Record<string, PsJsonValue> {
   }
 }
 
+// --- seat release (kickoffs/s233, train seat-orphan-absent-agent) ------------------------------------
+
+/**
+ * `library seat release <seat> (--preflight | --plan-id <id>)`: archive the committed binding of an ORPHANED seat whose
+ * agent no process list contains, so the seat reads free. The one supported way out of a stale record; until it, a reader
+ * moved `binding.json` by hand on their machine.
+ *
+ * ONLY A STALE RECORD IS RELEASED, decided by the same fresh reads at preflight and again at apply, under the registry
+ * lock: a held seat, an orphaned seat whose agent is running or cannot be ruled out (its identity readable, its pid
+ * listed, or the process list unreadable), and a free seat are each refused, and nothing changes. The plan id binds the
+ * seat, its id, the agent pid and the binding's exact bytes, so an enter that rebinds the seat in between makes the
+ * approval stale. The binding is copied, read back identical, and only then removed; the copy is kept.
+ */
+export function seatRelease(argv: string[]): Record<string, PsJsonValue> {
+  const parsed = parseArguments(argv, argumentTable('seat', 'release'));
+  const workspace = requireWorkspace({ explicit: parsed.options.get('workspace') });
+  const stateDirectory = path.join(workspace, '.claude');
+  // THE SEAT IS NAMED, never inherited from LIBRARY_SEAT: a release acts ON a seat, as retire does, not from one.
+  if (!(parsed.positional[0] ?? '').trim()) refuse('Nothing was released: name the seat, as in deskpost seat release <seat> --preflight.');
+  const resolved = resolveSeatName({ seat: parsed.positional[0]!, stateDirectory });
+  if (resolved.status !== 'named') refuse(resolved.message);
+  const seat = resolved.seat!;
+  const approvedPlanId = parsed.options.get('plan-id') ?? '';
+  const preflight = parsed.flags.has('preflight');
+  if (preflight === Boolean(approvedPlanId)) {
+    refuse('Nothing was released: run with --preflight, show the reader what it reports, and rerun with its exact --plan-id after one clear yes.');
+  }
+
+  const lock = enterSeatRegistryLock(workspace);
+  try {
+    assertNoSeatRename(workspace, seat);
+    const entry = assertSeatRegistered(stateDirectory, seat);
+    const claim = getSeatClaimState(stateDirectory, seat);
+    if (claim.state === 'held') {
+      refuse(`Seat '${seat}' has a live session ${seatHolderPhrase(stateDirectory, seat, claim)}, so its binding is not a stale record. Nothing was released.`);
+    }
+    if (claim.state === 'free') {
+      refuse(
+        `Seat '${seat}' is free: no live session holds it${claim.bindingStale ? ', and its old record is replaced the next time the seat is entered' : ''}. Nothing to release.`,
+      );
+    }
+    if (!claim.agentAbsent) {
+      refuse(
+        `Seat '${seat}' ${orphanedSeatPhrase(claim)}. A binding is released only when its agent's start time cannot be read and no process list contains it; ` +
+          'this one may still be running, so it stays protected. Re-bind it from that conversation, or end that session. Nothing was released.',
+      );
+    }
+    const bindingFile = seatBindingPath(stateDirectory, seat);
+    const bytes = fs.readFileSync(bindingFile);
+    const sha256Of = (data: Buffer): string => crypto.createHash('sha256').update(data).digest('hex');
+    const bindingSha256 = sha256Of(bytes);
+    // THE BINDING'S CONVERSATION OUTLIVES IT (the s233 self-review): the menu's resume reads the binding or the activity
+    // record, and an old seat seeds its history from the binding. Both writes are DECIDED HERE, before anything is
+    // written, shown in the preview, and bound by the plan id with the two records' bytes; a record that cannot be read
+    // refuses now, never after the archive is written.
+    let last: ReturnType<typeof seatConversationRecord>;
+    try {
+      last = seatConversationRecord(stateDirectory, seat);
+    } catch (error) {
+      refuse(`The activity record of seat '${seat}' cannot be read (${(error as Error).message}), so the release cannot say what it keeps. Nothing was released.`);
+    }
+    const conversationsFile = seatConversationsPath(stateDirectory, seat);
+    const activityFile = seatActivityPath(stateDirectory, seat);
+    const binding = readSeatBinding(stateDirectory, seat);
+    const seeds = !fs.existsSync(conversationsFile) && binding !== null && binding.state === 'committed' && Boolean((binding.session_id ?? '').trim());
+    const carries = last.source === 'binding';
+    const recordSha256 = (file: string): string => (fs.existsSync(file) ? sha256Of(fs.readFileSync(file)) : 'absent');
+    const plannedActivity = recordSha256(activityFile);
+    const planId =
+      'seat-release-' +
+      // THE WORKSPACE IS BOUND TOO, as its real path on disk (the s233 self-review): an id previewed in one Library never
+      // applies in another, whatever the spelling or the folder's case rules.
+      crypto
+        .createHash('sha256')
+        .update(
+          `${fs.realpathSync.native(workspace)}|${seat}|${entry.seatId}|${claim.agentPid}|${bindingSha256}` +
+            `|conversations=${recordSha256(conversationsFile)}|activity=${plannedActivity}`,
+          'utf8',
+        )
+        .digest('hex')
+        .substring(0, 32);
+    const archiveRoot = path.join(workspace, 'internal', 'seat-bindings-released');
+    const base = {
+      schema: LIBRARY_OUTPUT_SCHEMA,
+      operation: 'Release a stale seat binding',
+      seat,
+      seat_id: entry.seatId,
+      agent_pid: claim.agentPid,
+      agent_start_utc: claim.agentStartUtc,
+      bound_utc: claim.boundUtc,
+      binding_sha256: bindingSha256,
+    };
+    const keeps = {
+      conversations_json: seeds ? `created, naming the binding's conversation ${binding!.session_id}` : 'untouched',
+      activity_json: carries ? `takes over the binding's conversation ${last.session_id}, so the menu can still resume it` : 'untouched',
+    };
+    if (preflight) {
+      return {
+        ...base,
+        plan_id: planId,
+        agent_running: false,
+        why: `Agent process ${claim.agentPid}'s start time cannot be read and no process list contains it: the binding is a stale record.`,
+        archive_destination: path.join(archiveRoot, `${seat}-<timestamp>.json`),
+        changes: `Moves .claude/seats/${seat}/binding.json to that archive; the seat then reads free. Its Desk and letters are untouched.`,
+        keeps,
+        recoverable: true,
+        shared_library_write: false,
+      };
+    }
+    if (approvedPlanId !== planId) {
+      refuse(
+        `Nothing was released: that plan_id does not match seat '${seat}' as it stands now. Either it is not the one the preflight issued, ` +
+          'or the binding or its conversation records changed since. Rerun the preflight, show the reader what it says, and ask again.',
+      );
+    }
+    // CHECKED AGAIN BEFORE THE FIRST WRITE, so a refusal for a moved record leaves no archive and no seeded history.
+    if (carries && recordSha256(activityFile) !== plannedActivity) {
+      refuse(`Nothing was released: the activity record of seat '${seat}' changed after the approval. Rerun the preflight and ask again.`);
+    }
+    const now = new Date();
+    const pad = (value: number): string => String(value).padStart(2, '0');
+    const stamp =
+      `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}-` +
+      `${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}`;
+    fs.mkdirSync(archiveRoot, { recursive: true });
+    let archived = path.join(archiveRoot, `${seat}-${stamp}.json`);
+    for (let n = 2; fs.existsSync(archived); n += 1) archived = path.join(archiveRoot, `${seat}-${stamp}-${n}.json`);
+    fs.writeFileSync(archived, bytes, { flag: 'wx' });
+    if (!bytes.equals(fs.readFileSync(archived))) {
+      refuse(`Nothing was released: ${archived} did not read back identical to ${bindingFile}. The binding is where it was.`);
+    }
+    if (seeds) syncSeatConversationSeed(workspace, stateDirectory, seat);
+    // SOME ACTIVITY WRITERS TAKE NO REGISTRY LOCK (the s233 third read): one that landed during this apply is newer than
+    // the approval, so it is never overwritten; the binding stays, beside its archived copy.
+    if (carries && recordSha256(activityFile) !== plannedActivity) {
+      refuse(
+        `Nothing was released: the activity record of seat '${seat}' changed while the release ran, so the approval no longer covers it. ` +
+          `The binding is where it was (a copy is at ${archived}). Rerun the preflight and ask again.`,
+      );
+    }
+    if (carries) {
+      // AN UNPARSEABLE STAMP IS NOT CARRIED (the reader would refuse it and lose the resume); the seat's last-seen time is
+      // kept, so an old seat does not jump to the top of the menu.
+      const parseable = (value: unknown): string | undefined => (typeof value === 'string' && !Number.isNaN(Date.parse(value)) ? value : undefined);
+      const recorded = parseable(last.recorded_utc);
+      const previous = readSeatActivity(stateDirectory, seat);
+      writeSeatActivity({
+        stateDirectory,
+        seat,
+        note: `seat release: kept the conversation of the released binding (${path.basename(archived)})`,
+        conversation: last.session_id,
+        conversationRecordedUtc: recorded,
+        lastSeenUtc: parseable(previous?.['last_seen_utc']) ?? recorded,
+        assistant: last.assistant,
+      });
+    }
+    fs.rmSync(bindingFile);
+    const after = getSeatClaimState(stateDirectory, seat);
+    return { ...base, plan_id: planId, released: true, archived_to: archived, keeps, state_after: after.state, shared_library_write: false };
+  } finally {
+    exitBookLock(lock);
+  }
+}
+
 function isFile(file: string): boolean {
   return fs.existsSync(file) && fs.statSync(file).isFile();
 }
@@ -2315,6 +2515,7 @@ const REDIRECT_DONE: Record<string, string> = {
   describe: 'changed',
   dirs: 'changed',
   retire: 'retired',
+  release: 'released',
   cards: 'shown',
 };
 
@@ -2371,6 +2572,9 @@ export async function runSeatVerb(
         return 0;
       case 'retire':
         emitResult(seatRetire(rest));
+        return 0;
+      case 'release':
+        emitResult(seatRelease(rest));
         return 0;
       case 'hold':
         return await seatHold(rest);

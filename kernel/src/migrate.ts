@@ -57,7 +57,7 @@ import { writeAtomicText } from './fsx.ts';
 import { enterSeatRegistryLock, exitBookLock } from './locks.ts';
 import { resolveSeatName } from './seatdesk.ts';
 import { assertSeatClaimHeld, getSeatClaimState } from './seatclaim.ts';
-import { readSeatRegistry, readSeatRetirementRecords, type SeatRegistryEntry } from './desk.ts';
+import { orphanedSeatPhraseIn, readSeatRegistry, readSeatRetirementRecords, type SeatRegistryEntry } from './desk.ts';
 import {
   invokeNotebookRender,
   masterIndexDrift,
@@ -415,8 +415,13 @@ function claimRefusals(workspace: string, actingSeat: string | null, registry: S
   const refusals: string[] = [];
   for (const entry of registry) {
     if (entry.seat === actingSeat) continue;
-    const state = getSeatClaimState(stateDirectory, entry.seat).state;
-    if (state !== 'free') {
+    const claim = getSeatClaimState(stateDirectory, entry.seat);
+    const state = claim.state;
+    if (state === 'orphaned' && claim.agentAbsent) {
+      // A STALE RECORD (kickoffs/s234): there is no session to end, so the refusal names the release preview; the
+      // migration still refuses until that release is approved.
+      refusals.push(`seat '${entry.seat}' ${orphanedSeatPhraseIn(claim, workspace)}; its Notebook is not moved until the seat is released.`);
+    } else if (state !== 'free') {
       refusals.push(
         `seat '${entry.seat}' ${state === 'held' ? 'has a live session' : 'has a live agent whose claim holder was lost'}, and its Notebook is ` +
           'not moved out from under it. End that session first.',

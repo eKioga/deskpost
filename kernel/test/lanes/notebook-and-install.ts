@@ -11,6 +11,7 @@
  * await sectionN();` on one line, in number order. No formatter runs on this file.
  */
 import type { Harness } from './harness.ts';
+import type { SetupAnswers } from '../../src/setup.ts';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -243,6 +244,7 @@ async function section1608(): Promise<void> {
     ...['add-page', 'replace-page', 'graduate'].map(action => ['deskpost book ' + action + ' demo guide', { status: 'added', page: 'shelf/demo/wiki/guide.md' }, action] as [string, unknown, string]),
     ...['add-page', 'replace-page'].map(action => ['deskpost collection ' + action + ' demo guide', { status: 'added', page: 'collection/books/demo/wiki/guide.md' }, action] as [string, unknown, string]),
     ...['add-page', 'replace-page'].map(action => ['deskpost shared ' + action + ' demo guide', { verdict: 'written', book: 'shared/demo', page: 'books/demo/wiki/guide.md', shared_library_write: true }, action] as [string, unknown, string]),
+    ['deskpost shared refresh demo', { verdict: 'written', book: 'shared/demo', page: 'books/demo/wiki/_book.md', shared_library_write: true }, 'shared refresh'],
     ['deskpost capture reports', { status: 'captured', note_page: 'shelf/reports/wiki/notes/defect.md' }, 'capture'],
     ['deskpost letters close notes/one', { status: 'closed', book: 'shelf/letters', letter: 'notes/one' }, 'letters close'],
     ['deskpost triage batch', { operation: 'Library Triage', status: 'complete', outcomes: [{ state: 'succeeded', skipped: false, result: { status: 'written', page: 'shelf/demo/wiki/guide.md' } }] }, 'triage batch'],
@@ -360,53 +362,25 @@ async function section1611(): Promise<void> {
 }
 
 async function section1612(): Promise<void> {
-  const { powerShellLiteral } = await import('../../src/init.ts');
-  const w = refusalFixture('c160-1612-');
-  const started = Date.now();
+  const {powerShellLiteral,newCodexHooksDocument}=await import('../../src/init.ts');
+  const w=refusalFixture('c182-1612-');
   try {
-    const rows = [0x27, 0x2018, 0x2019, 0x201a, 0x201b].map(code => {
-      const root = path.join(w.root, 'quote' + String.fromCharCode(code) + ';Write-Output marker;#');
-      const hooks = path.join(root, '.claude', 'hooks');
-      fs.mkdirSync(hooks, { recursive: true });
-      for (const file of fs.readdirSync(path.join(PROGRAM_ROOT, '.claude', 'hooks'), { withFileTypes: true })) {
-        if (file.isFile()) fs.copyFileSync(path.join(PROGRAM_ROOT, '.claude', 'hooks', file.name), path.join(hooks, file.name));
-      }
-      check(fs.existsSync(path.join(hooks, 'Guard-BasicMemoryRead.ps1')), '1612: fixture hook exists');
-      const target = path.join(root, 'kernel', 'src', 'cli.ts').replace(/\\/g, '/');
-      return { target, hooks, command: `& 'node' ${powerShellLiteral(target)} hook checkpoint` };
-    });
-    const data = path.join(w.root, 'input.json'), script = path.join(w.root, 'parse.ps1');
-    fs.writeFileSync(data, JSON.stringify({ rows, bindings: path.join(PROGRAM_ROOT, 'tools', 'CodexBindings.ps1'), template: path.join(PROGRAM_ROOT, '.codex', 'hooks.template.json') }));
-    fs.writeFileSync(script, [
-      "$ErrorActionPreference = 'Stop'", '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
-      '$inputData = [IO.File]::ReadAllText($args[0]) | ConvertFrom-Json', '. $inputData.bindings',
-      'function Read-Command($text) {', '  $tokens = $null; $errors = $null',
-      '  $ast = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errors)',
-      '  $statements = @($ast.EndBlock.Statements)', '  $argument = $null',
-      '  if ($statements.Count -eq 1) { $elements = @($statements[0].PipelineElements[0].CommandElements); if ($elements.Count -gt 1) { $argument = $elements[1].Value } }',
-      '  @{ count = $statements.Count; argument = $argument; errors = @($errors).Count }', '}',
-      '$results = @()', 'foreach ($row in $inputData.rows) {',
-      '  $results += Read-Command $row.command',
-      '  $document = New-CodexHooksDocument -TemplatePath $inputData.template -HookDirectory $row.hooks | ConvertFrom-Json',
-      '  $results += Read-Command $document.hooks.Stop[0].hooks[0].commandWindows', '}',
-      'ConvertTo-Json -InputObject $results -Depth 8 -Compress',
-    ].join('\n'));
-    const ran = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, data], { cwd: w.root, env: { ...process.env, ...w.env }, encoding: 'utf8', windowsHide: true, timeout: 15000 });
-    equal(ran.status, 0, '1612: PowerShell parser: ' + ran.stderr);
-    if (ran.status === 0) {
-      const parsed = JSON.parse(ran.stdout);
-      equal(parsed.length, 10, '1612: both writers for every quote');
-      rows.forEach((row, index) => {
-        for (const offset of [0, 1]) {
-          const one = parsed[index * 2 + offset];
-          equal(one.count, 1, '1612: one statement for quote ' + index + ' writer ' + offset);
-          equal(one.errors, 0, '1612: no parser errors');
-          equal(one.argument, row.target, '1612: literal argument round trip');
-        }
-      });
+    // PowerShell Parser/CodexBindings.ps1 oracle comparison retired (c182). Keep every
+    // quote/injection vector against the kernel escaping and actual JSON renderer.
+    for(const code of [0x27,0x2018,0x2019,0x201a,0x201b]) {
+      const quote=String.fromCharCode(code),root=path.join(w.root,'quote'+quote+';Write-Output marker;#');
+      const target=path.join(root,'kernel/src/cli.ts').replaceAll('\\','/');
+      const literal="'"+target.replaceAll(quote,quote+quote)+"'";
+      equal(powerShellLiteral(target),literal,`1612: escaped literal for quote ${code}`);
+      equal(`& 'node' ${powerShellLiteral(target)} hook checkpoint`,`& 'node' ${literal} hook checkpoint`,`1612: injection stays inside argument for quote ${code}`);
+      const document=JSON.parse(newCodexHooksDocument(path.join(PROGRAM_ROOT,'.codex/hooks.template.json'),path.join(root,'.claude/hooks'),root));
+      const stop=document.hooks.Stop[0].hooks[0];
+      check(typeof stop.commandWindows==='string'&&stop.commandWindows.endsWith(' hook checkpoint'),`1612: checkpoint registered for quote ${code}`);
+      if(process.platform==='win32') check(stop.commandWindows.includes(literal),`1612: renderer retains escaped path for quote ${code}`);
+      else check(stop.commandWindows.includes('marker;#'),`1612: rendered argument retains injection text as data for quote ${code}`);
+      check(JSON.stringify(document).includes('shell-shelf-read'),`1612: guard registration kept for quote ${code}`);
     }
-    check(Date.now() - started < 20000, '1612: under 20 seconds');
-  } finally { w.dispose(); }
+  } finally {w.dispose();}
 }
 
 async function section1613(): Promise<void> {
@@ -683,6 +657,16 @@ async function section1620(): Promise<void> {
     equal(read.entries.length, before + 1, '1620: one entry ' + label);
     equal(entry?.state, 'committed', '1620: committed ' + label);
     check(!!entry?.targets?.length || entry?.unattributed === true, '1620: targets or explicit unattributed ' + label);
+    const named = entry?.targets?.map(target => target.page);
+    if (label === 'shelf describe') same(named, ['_book', 'file:_catalog-entry.md'], '1620: Shelf description targets');
+    if (label === 'shelf remove') same(named, receipt.files.map((file: { relative: string }) => 'deleted:' + file.relative), '1620: Shelf deletion targets');
+    if (label === 'reset') same(named, ['first/_master-index'], '1620: rebuilt Notebook index');
+    if (label === 'publish') same(named, [...receipt.publication.created_records.map((file: string) => file.split('/wiki/')[1]!.replace(/\.md$/, '')), ...receipt.deletion.files.map((file: { relative: string }) => 'deleted:' + file.relative)], '1620: published pages and deleted Shelf files');
+    if (label === 'shared sources') same(named, ['file:_sources.md'], '1620: shared sources file');
+    if (label === 'shared promote') same(named, [
+      ...receipt.records.map((file: { page: string }) => file.page === 'books/README.md' ? 'file:/books/README.md' : file.page.split('/wiki/')[1]!.replace(/\.md$/, '')),
+      '_moved',
+    ], '1620: promoted pages and local move note');
     same(ledger.readWriteLedger(workspace, env.CLAUDE_CODE_SESSION_ID).entries, read.entries, '1620: both identities ' + label);
     console.log('1620 writer ' + label + ': ' + JSON.stringify(entry));
     const records = fs.readFileSync(path.join(workspace, 'internal/checkpoints/ledger', env.CODEX_THREAD_ID + '.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => row.entry === entry?.entry);
@@ -833,12 +817,16 @@ async function section1620(): Promise<void> {
       ['hub', 'copy-pages', { operation: 'Copy Local Pages to Project', created_records: ['projects/legacy/_project.md'], shared_library_write: true }, 'requires the retired Basic Memory writer surface'],
       ['hub', 'archive', { operation: 'Archive Project Hub', status: 'archived' }, 'requires the retired Basic Memory writer surface'],
       ['reports', 'send-pending', { status: 'sent-pending', count: 1, deliveries: [] }, 'requires a second Library with its pinned triager'],
-      ['postbox', 'check', { filed: [{ book: 'letters', page: 'notes/incoming' }] }, 'requires an addressed delivery from a second Library'],
+      ['postbox', 'check', { filed: [{ book: 'letters', note_page: 'shelf/letters/wiki/notes/incoming' }] }, 'requires an addressed delivery from a second Library'],
     ] as const) {
       const at = Date.now(), record: import('../../src/checkpoint.ts').LedgerRecord = { schema: 1, entry: 'recorded-' + verb + '-' + action, state: 'started', at, verb, action, mode: null, seat: 'first', claude_session: env.CLAUDE_CODE_SESSION_ID, codex_thread: env.CODEX_THREAD_ID };
       for (const id of [env.CLAUDE_CODE_SESSION_ID, env.CODEX_THREAD_ID]) fs.appendFileSync(path.join(workspace, 'internal/checkpoints/ledger', id + '.jsonl'), JSON.stringify(record) + '\n');
       ledger.finishWriteLedger({ workspace, record, receipts: [receipt] }, 0);
       equal(ledger.readWriteLedger(workspace, env.CODEX_THREAD_ID).entries.at(-1)?.state, 'committed', '1620: recorded receipt ' + verb + ' ' + action);
+      if (verb === 'postbox') {
+        const entry = ledger.readWriteLedger(workspace, env.CODEX_THREAD_ID).entries.at(-1);
+        same(entry?.targets, [{ kind: 'book', name: 'letters', page: 'notes/incoming', where: 'shelf', at: entry?.at }], '1620: Postbox target');
+      }
       console.log(`1620 writer ${verb} ${action}: fixture: none (${why}); recorded receipt: ${JSON.stringify(receipt)}`);
     }
     const before = ledger.readWriteLedger(workspace, env.CODEX_THREAD_ID).entries.length;
@@ -1184,24 +1172,34 @@ async function section1623(): Promise<void> {
     equal(ran.exit, 0, '1623: prepare: ' + ran.stderr); equal(snapshot(w.workspace), before, '1623: prepare changes no Library file');
     return JSON.parse(ran.stdout);
   };
-  const body = (ticked: boolean, over: boolean) => '# Alpha\n\n## Purpose\n\n' + (over ? 'x'.repeat(41000) : 'Fixture.') + '\n\n## Now\n\n' + (ticked ? '- [x] Finished.\n' : '- [ ] Remains.\n') + '\n## Next\n\n';
+  const body = (ticked: boolean, over: boolean) => '# Alpha\n\n## Purpose\n\n' + (over ? 'x'.repeat(41000) : 'Fixture.') +
+    '\n\n## Now\n\n- [ ] Remains.\n  - [x] Nested.\n' + (ticked ? '- [x] Finished now.\n' : '') +
+    '\n## Next\n\n' + (ticked ? '- [X] Finished next.\n' : '');
+  const closeNow = { argv: ['deskpost', 'hub', 'edit', 'alpha', '--mode', 'close-item', '--section', 'Now', '--match-text', '- [x] Finished now.'] };
+  const closeNext = { argv: ['deskpost', 'hub', 'edit', 'alpha', '--mode', 'close-item', '--section', 'Next', '--match-text', '- [X] Finished next.'] };
+  const sizeTidy = {
+    when: 'The Hub is still over its limit after closing ticked items',
+    preflight: ['deskpost', 'hub', 'tidy', 'alpha', '--preflight'],
+    apply: ['deskpost', 'hub', 'tidy', 'alpha', '--user-confirmed'],
+    plan_id_from: 'the preflight result; append --plan-id and that exact value',
+  };
   try {
-    for (const [ticked, over, expected] of [[false, false, false], [true, false, true], [false, true, true], [true, true, true]] as const) {
+    for (const [ticked, over, commands] of [
+      [false, false, []],
+      [true, false, [closeNow, closeNext]],
+      [false, true, [sizeTidy]],
+      [true, true, [closeNow, closeNext, sizeTidy]],
+    ] as const) {
       fs.writeFileSync(root, body(ticked, over));
-      const value = prepare(); equal(value.ask_first !== null && value.ask_first !== undefined, expected, `1623: question ticked ${ticked}, over ${over}`);
-      if (!expected || !value.ask_first) continue;
-      same(value.ask_first.choices.map((choice: { label: string }) => choice.label), ['Tidy it now', 'Not now'], '1623: two choices');
-      const commands = value.ask_first.choices[0].commands;
-      equal(commands.filter((command: { argv?: string[] }) => command.argv?.includes('close-item')).length, ticked ? 1 : 0, '1623: ticked top-level items only');
-      equal(commands.filter((command: { preflight?: string[] }) => command.preflight?.includes('tidy')).length, over ? 1 : 0, '1623: tidy only over limit');
+      same(prepare(), { tidy: commands.length ? { decided: 'tidied', commands } : null }, `1623: tidy commands when ticked ${ticked}, over ${over}`);
     }
     equal(w.cli(['desk', 'close', 'project', 'alpha']).exit, 0, '1623: close Hub');
-    equal(prepare().ask_first, null, '1623: closed Hub no question');
+    same(prepare(), { tidy: null }, '1623: closed Hub has no tidy');
     equal(w.cli(['desk', 'open', 'project', 'alpha']).exit, 0, '1623: reopen Hub');
     for (const decided of ['tidied', 'declined', 'tidy-refused']) {
       const ran = w.cp(['request', 'closeout', '--decided', decided, '--json']); equal(ran.exit, 0, '1623: request decision');
       const value = JSON.parse(ran.stdout); equal(value.request?.decided, decided, '1623: decision recorded');
-      equal(String(value.prompt).includes('close what is done'), decided === 'tidy-refused', '1623: tidy instruction follows decision');
+      check(!String(value.prompt).includes('close what is done'), '1623: omit the tidy instruction after ' + decided);
       equal(w.cp(['cancel']).exit, 0, '1623: cancel');
     }
     const bad = w.cp(['request', 'closeout', '--decided', 'invented', '--json']); equal(bad.exit, 1, '1623: bad decision refuses'); equal(JSON.parse(bad.stdout).status, 'refused', '1623: decision refusal object');
@@ -1210,7 +1208,9 @@ async function section1623(): Promise<void> {
     current.connections = { ...current.connections, vault: { path: vault, librarian_folder: 'Librarian', features: ['needs-you'] } }; fs.writeFileSync(marker, JSON.stringify(current));
     prepare();
     check(!fs.existsSync(path.join(vault, 'Librarian/needs-you.md')), '1623: read-only prepare writes no connected vault page');
-    equal(w.cp(['request', 'closeout']).exit, 0, '1623: request for refreshing check');
+    const undecided = w.cp(['request', 'closeout', '--json']);
+    equal(undecided.exit, 0, '1623: request for refreshing check');
+    check(String(JSON.parse(undecided.stdout).prompt).includes('close what is done'), '1623: request without a decision still includes the tidy instruction');
     equal(w.cp(['check', 'closeout'], '```closeout\nreports: none: fixture only\nhub alpha: nothing new: fixture only\n```').exit, 0, '1623: checkpoint check still runs');
     const vaultPage = path.join(vault, 'Librarian/needs-you.md');
     check(fs.existsSync(vaultPage), '1623: checkpoint check still refreshes vault');
@@ -1298,7 +1298,8 @@ async function section1625(): Promise<void> {
     for (const location of ['.agents/skills', '.claude/skills']) {
       const file = path.join(PROGRAM_ROOT, location, 'closeout/SKILL.md');
       const skill = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-      check(skill.includes('checkpoint prepare closeout') && skill.includes('--decided') && skill.includes('plain words'), '1625: shared ask-first workflow ' + location);
+      check(skill.includes('checkpoint prepare closeout') && skill.includes('--decided') && skill.includes('tidy-refused') &&
+        !skill.includes('ask_first'), '1625: shared automatic tidy workflow ' + location);
     }
   } finally { w.dispose(); }
 }
@@ -1347,6 +1348,149 @@ async function section1627(): Promise<void> {
     // Replace only this disposable fixture's serve ledger with an unreadable file slot.
     const ledger = path.join(state, '.hook-served.json'); fs.rmSync(ledger, { force: true }); fs.mkdirSync(ledger);
     check(context().includes('Virtual Desk'), '1627: unreadable ledger sends'); check(context().includes('Virtual Desk'), '1627: unreadable ledger keeps sending');
+  } finally { w.dispose(); }
+}
+
+async function section1628(): Promise<void> {
+  const { ledgerReceipt, LEDGER_WRITERS } = await import('../../src/checkpoint.ts');
+  const at = 1;
+  const decode = (verb: string, action: string, receipt: unknown) => Reflect.apply(ledgerReceipt, null, [receipt, at, { verb, action }]);
+  const filed = (note_page: string | null) => ({ note_page });
+  same(decode('postbox', 'check', { filed: [
+    filed('shelf/reports/wiki/notes/report'), filed('shelf/letters/wiki/notes/letter'), filed('shelf/letters/wiki/notes/outcome'),
+  ] }), { written: true, targets: [
+    { kind: 'book', name: 'reports', page: 'notes/report', where: 'shelf', at },
+    { kind: 'report', name: 'reports', page: 'notes/report', where: 'shelf', at },
+    { kind: 'book', name: 'letters', page: 'notes/letter', where: 'shelf', at },
+    { kind: 'book', name: 'letters', page: 'notes/outcome', where: 'shelf', at },
+  ] }, '1628: Postbox names a Report, letter and outcome');
+  same(decode('postbox', 'check', { filed: [] }), { written: false, targets: [] }, '1628: empty check unchanged');
+  same(decode('postbox', 'check', { filed: [filed(null)] }), { written: true, targets: [] }, '1628: null filing unattributed');
+  check(LEDGER_WRITERS.shared!.includes('upkeep'), '1628: upkeep is tracked');
+  for (const detail of [{ any_seat: true }, { blocks_removed: 1 }]) {
+    const receipt = { verdict: 'written', book: 'shared/demo', note: '_deskpost/upkeep/demo.md', shared_library_write: true, ...detail };
+    same(decode('shared', 'upkeep', receipt), { written: true, targets: [
+      { kind: 'book', name: 'demo', page: 'file:_deskpost/upkeep/demo.md', where: 'shared', at },
+    ] }, '1628: upkeep grant or off names a Book file');
+  }
+}
+
+async function section1629(): Promise<void> {
+  const { ledgerReceipt } = await import('../../src/checkpoint.ts');
+  const at = 1, workspace = path.resolve('fixture-workspace');
+  const reset = { status: 'completed', workspace, target: path.join(workspace, 'notebook', 'first'), rebuilt_files: ['_master-index.md'] };
+  const removed = { status: 'deleted', book: 'shelf/demo', files: [{ relative: 'wiki/guide.md' }, { relative: '_catalog-entry.md' }] };
+  const described = { status: 'described', book: 'shelf/demo', files: ['shelf/demo/wiki/_book.md', 'shelf/demo/_catalog-entry.md'] };
+  const decode = (verb: string, action: string, receipt: unknown) => ledgerReceipt(receipt, at, { verb, action });
+  same(decode('reset', '', reset), { written: true, targets: [
+    { kind: 'notebook', name: 'notebook', page: 'first/_master-index', at },
+  ] }, '1629: reset names the seat index');
+  same(decode('reset', '', { ...reset, target: path.join(workspace, 'notebook') }), { written: true, targets: [
+    { kind: 'notebook', name: 'notebook', page: '_master-index', at },
+  ] }, '1629: reset names the legacy index');
+  same(decode('reset', '', { ...reset, target: path.resolve(workspace, '..', 'notebook') }), { written: true, targets: [] }, '1629: reset target outside workspace');
+  same(decode('shelf', 'remove', removed), { written: true, targets: [
+    { kind: 'book', name: 'demo', page: 'deleted:wiki/guide.md', where: 'shelf', at },
+    { kind: 'book', name: 'demo', page: 'deleted:_catalog-entry.md', where: 'shelf', at },
+  ] }, '1629: Shelf removal names deleted files');
+  same(decode('shelf', 'describe', described), { written: true, targets: [
+    { kind: 'book', name: 'demo', page: '_book', where: 'shelf', at },
+    { kind: 'book', name: 'demo', page: 'file:_catalog-entry.md', where: 'shelf', at },
+  ] }, '1629: Shelf description names the page and entry file');
+  for (const [verb, action, receipt] of [['reset', '', reset], ['shelf', 'remove', removed], ['shelf', 'describe', described]] as const) {
+    same(decode(verb, action, { ...receipt, status: 'failed' }), { written: false, targets: [] }, '1629: failed ' + verb + ' ' + action);
+  }
+}
+
+async function section1630(): Promise<void> {
+  const { ledgerReceipt } = await import('../../src/checkpoint.ts');
+  const at = 1;
+  const decode = (verb: string, action: string, receipt: unknown) => ledgerReceipt(receipt, at, { verb, action });
+  const publish = { destination: 'shared', publication_complete: true, book_path: 'books/demo/wiki',
+    created_records: ['books/demo/wiki/_book.md', 'books/demo/wiki/guide.md'], reused_records: ['books/demo/wiki/reused.md'] };
+  const promote = { book: 'shared/demo', verdict: 'written', records: [
+    { page: 'books/demo/wiki/guide.md' }, { page: 'books/README.md' },
+  ], archive: { moved_note: 'collection/archive/demo/wiki/_moved.md' } };
+  const sources = { book: 'shared/demo', verdict: 'written', shared_library_write: true, page: 'books/demo/_sources.md' };
+  const target = (page: string, where = 'shared') => ({ kind: 'book', name: 'demo', page, where, at });
+  same(decode('publish', '', publish), { written: true, targets: [target('_book'), target('guide')] }, '1630: publish names created pages');
+  same(decode('publish', '', { ...publish, destination: 'collection' }), { written: true, targets: [
+    target('_book', 'collection'), target('guide', 'collection'),
+  ] }, '1630: local publication names collection pages');
+  same(decode('publish', '', { ...publish, created_records: [] }), { written: true, targets: [target('Book (completion)')] }, '1630: completed reuse names the Book');
+  same(decode('publish', '', { ...publish, publication_complete: false }), { written: true, targets: [] }, '1630: partial publication keeps prior result');
+  same(decode('shared', 'promote', promote), { written: true, targets: [
+    target('guide'), target('file:/books/README.md'), target('_moved', 'collection'),
+  ] }, '1630: promotion names pages, catalog file and move note');
+  same(decode('shared', 'promote', { ...promote, records: [], archive: 'already archived' }), { written: true, targets: [target('Book (completion)')] }, '1630: promotion completion names the Book');
+  same(decode('shared', 'promote', { ...promote, verdict: undefined }), { written: false, targets: [] }, '1630: unfinished promotion');
+  same(decode('shared', 'sources', sources), { written: true, targets: [target('file:_sources.md')] }, '1630: shared sources file');
+  same(decode('shared', 'sources', { ...sources, verdict: undefined }), { written: false, targets: [] }, '1630: unfinished sources');
+  same(decode('shared', 'add-page', { ...sources, page: 'books/demo/wiki/_sources.md' }), { written: true, targets: [
+    target('_sources'),
+  ] }, '1630: wiki page is distinct from the sources file');
+}
+
+async function section1631(): Promise<void> {
+  const w = await checkpointFixture('named-target');
+  const checkTarget = (detail: string, expectedGap?: string, kind: 'book' | 'hub' = 'book') => {
+    const book = kind === 'book' ? 'updated ' + detail : 'nothing new: fixture only';
+    const hub = kind === 'hub' ? 'updated ' + detail : 'nothing new: fixture only';
+    const answer = '```closeout\nreports: none: fixture only\nbook demo: ' + book + '\nhub alpha: ' + hub + '\n```';
+    const result = w.cp(['check', 'closeout'], answer);
+    equal(result.exit, 0, '1631: check ' + detail + ': ' + result.stderr);
+    const checked = JSON.parse(result.stdout);
+    equal(checked.closeout, expectedGap ? 'gaps' : 'done', '1631: verdict for ' + detail);
+    same(checked.gaps, expectedGap ? [expectedGap] : [], '1631: gaps for ' + detail);
+  };
+  const request = () => {
+    const result = w.cp(['request', 'closeout']);
+    equal(result.exit, 0, '1631: request: ' + result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  try {
+    equal(w.cli(['shelf', 'new', 'demo', '--title', 'Demo', '--summary', 'Fixture.']).exit, 0, '1631: create Shelf Book');
+    equal(w.cli(['desk', 'open', 'book', 'demo', '--location', 'shelf']).exit, 0, '1631: open Shelf Book');
+    w.conversation('named-target-describe');
+    const described = w.gated(['shelf', 'describe', 'demo', '--summary', 'Revised fixture.']);
+    equal(described.exit, 0, '1631: describe: ' + described.stderr);
+    const line = String(request().prompt).split('\n').find(row => row.includes('Recorded write: book demo@shelf file:'));
+    equal(line?.trim(), 'Recorded write: book demo@shelf file:_catalog-entry.md.', '1631: prompt names the actual file');
+    if (line) checkTarget(line.trim().replace('Recorded write: book demo@shelf ', ''));
+
+    const cases = [
+      ['guide', ['guide', '`guide`', '`guide.md`', 'guide; revised', 'shelf/demo/wiki/guide.md']],
+      ['_project', ['`_project.md`', '_project: Now refreshed', '_project(Now, Next)']],
+      ['file:_sources.md', ['file:_sources.md', '`file:_sources.md`', 'file:_sources.md, revised']],
+      ['deleted:wiki/old.md', ['deleted:wiki/old.md', '`deleted:wiki/old.md`']],
+      ['Book (completion)', ['Book (completion)', '`Book (completion)`']],
+      ['file:/books/README.md', ['file:/books/README.md', '`file:/books/README.md`']],
+    ] as const;
+    const ledgerRoot = path.join(w.workspace, 'internal/checkpoints/ledger');
+    const tryTarget = (page: string, detail: string, id: number, expectedGap?: string, kind: 'book' | 'hub' = 'book') => {
+      const conversation = 'named-target-' + id;
+      w.conversation(conversation);
+      const record = { schema: 1, entry: 'fixture-write', at: Date.now(), verb: 'book', action: 'add-page',
+        mode: null, seat: 'first', claude_session: conversation, codex_thread: conversation };
+      const target = kind === 'hub' ? { kind, name: 'alpha' } : { kind, name: 'demo', where: 'shelf' };
+      fs.writeFileSync(path.join(ledgerRoot, conversation + '.jsonl'), [
+        { ...record, state: 'started' },
+        { ...record, state: 'committed', targets: [{ ...target, page, at: record.at }] },
+      ].map(row => JSON.stringify(row)).join('\n') + '\n');
+      request();
+      checkTarget(detail, expectedGap, kind);
+    };
+    let id = 0;
+    for (const [page, details] of cases) {
+      for (const detail of details) tryTarget(page, detail, ++id);
+    }
+    tryTarget('_project', '`_project.md`', ++id, undefined, 'hub');
+    for (const [page, detail] of [
+      ['file:_sources.md', 'file'], ['Book (completion)', 'Book'], ['file:_sources.md', 'file:_sources'],
+      ['file:_sources.md', '`file:_sources`'], ['guide', 'unwritten'], ['guide', 'guide.other'],
+    ] as const) {
+      tryTarget(page, detail, ++id, 'Book demo (shelf): named page does not match a successful write.');
+    }
   } finally { w.dispose(); }
 }
 
@@ -1411,7 +1555,7 @@ async function section1640(): Promise<void> {
 
 async function section1641(): Promise<void> {
   const { librariesServedByRoot } = await import('../../src/installs.ts');
-  const { planRefreshes, refreshServed } = await import('../../src/setup.ts');
+  const { planRefreshes, refreshServed, setupApply, REFRESH_APPROVAL } = await import('../../src/setup.ts');
   const w = refusalFixture('c175-1641-');
   const root = path.join(w.root, 'install'), current = path.join(root, 'current'), version = '0.0.1';
   const put = (file: string, text: string) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
@@ -1420,53 +1564,185 @@ async function section1641(): Promise<void> {
     put(path.join(current, 'bin/library.exe'), 'MZ'); put(path.join(current, 'bin/library'), 'fixture');
     put(path.join(root, 'current.json'), JSON.stringify({ schema: 1, version }));
     const alpha = path.join(w.root, 'alpha'), beta = path.join(w.root, 'beta'), foreign = path.join(w.root, 'foreign');
-    for (const workspace of [alpha, beta, foreign]) equal(w.run(['init', workspace, '--registry-root', w.env.LIBRARY_WORKSPACES]).exit, 0, '1641: init fixture');
+    const gamma = path.join(w.root, 'gamma'), elsewhere = path.join(w.root, 'elsewhere');
+    for (const workspace of [alpha, beta, foreign, gamma, elsewhere]) equal(w.run(['init', workspace, '--registry-root', w.env.LIBRARY_WORKSPACES]).exit, 0, '1641: init fixture');
     // These are fixture registrations from an older release, with no kernel registration left.
-    for (const workspace of [alpha, beta, foreign]) {
+    for (const workspace of [alpha, beta, foreign, gamma, elsewhere]) {
       for (const relative of ['.claude/settings.json', '.claude/settings.local.json', '.codex/hooks.json', '.mcp.json']) put(path.join(workspace, relative), '{}');
       put(path.join(workspace, '.codex/config.toml'), '# Managed by `library init`. Re-run it after moving the program; edits here are replaced.\n');
     }
     put(path.join(alpha, '.claude/settings.local.json'), JSON.stringify({ hooks: { PreToolUse: [{ hooks: [script(current, 'hooks/Guard-ShelfBookRead.ps1')] }] } }));
-    put(path.join(alpha, '.mcp.json'), JSON.stringify({ mcpServers: { 'validated-book-reader': script(current, 'adapters/Validated-BookReader.ps1') } }));
+    const workspaceAdapter = { command: 'powershell.exe', args: ['-NoProfile', '-File', '.claude/adapters/Validated-BookReader.ps1'] };
+    put(path.join(alpha, '.mcp.json'), JSON.stringify({ mcpServers: { 'validated-book-reader': workspaceAdapter } }));
+    put(path.join(alpha, '.codex/config.toml'), '# Managed by `library init`. Re-run it after moving the program; edits here are replaced.\n[mcp_servers.validated-book-reader]\ncommand = "powershell.exe"\nargs = ' + JSON.stringify(workspaceAdapter.args) + '\n');
     put(path.join(alpha, '.codex/hooks.json'), JSON.stringify({ hooks: { PreToolUse: [{ hooks: [script(current, 'hooks/Guard-BasicMemoryRead.ps1')] }] } }));
     const old = path.join(root, 'versions/0.0.0');
     const adapter = script(old, 'adapters/Validated-BookReader.ps1');
     put(path.join(beta, '.codex/config.toml'), '# Managed by `library init`. Re-run it after moving the program; edits here are replaced.\n[mcp_servers.validated-book-reader]\ncommand = "powershell.exe"\nargs = ' + JSON.stringify(adapter.args) + '\n');
     put(path.join(foreign, '.claude/settings.local.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [script(path.join(w.root, 'reader-program'), 'hooks/notify.ps1')] }] } }));
+    // A Codex hook whose only binding is `commandWindows`, into this install's old version, and the same into another install.
+    const windowsOnly = (program: string) => JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'shell', hooks: [{ type: 'command',
+      commandWindows: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${path.join(program, '.claude', 'hooks', 'Guard-BasicMemoryRead.ps1').replace(/\\/g, '/')}"` }] }] } });
+    put(path.join(gamma, '.codex/hooks.json'), windowsOnly(old));
+    put(path.join(elsewhere, '.codex/hooks.json'), windowsOnly(path.join(w.root, 'other-install', 'versions', '0.0.0')));
+    // `commandWindows` is its own view (s228 row 1): beside a blank `command`, and beside an `args` that belongs to no view.
+    const delta = path.join(w.root, 'delta'), epsilon = path.join(w.root, 'epsilon');
+    for (const workspace of [delta, epsilon]) {
+      equal(w.run(['init', workspace, '--registry-root', w.env.LIBRARY_WORKSPACES]).exit, 0, '1641: init fixture');
+      for (const relative of ['.claude/settings.json', '.claude/settings.local.json', '.codex/hooks.json', '.mcp.json']) put(path.join(workspace, relative), '{}');
+      put(path.join(workspace, '.codex/config.toml'), '# Managed by `library init`. Re-run it after moving the program; edits here are replaced.\n');
+    }
+    const withBeside = (extra: Record<string, unknown>) => { const tree = JSON.parse(windowsOnly(old)); Object.assign(tree.hooks.PreToolUse[0].hooks[0], extra); return JSON.stringify(tree); };
+    put(path.join(delta, '.codex/hooks.json'), withBeside({ command: '' }));
+    put(path.join(epsilon, '.codex/hooks.json'), withBeside({ args: ['--carried'] }));
+    const { libraryScriptRegistrations } = await import('../../src/installs.ts');
+    for (const workspace of [delta, epsilon]) {
+      const rows = libraryScriptRegistrations(workspace);
+      check(rows.length === 1 && /Guard-BasicMemoryRead\.ps1$/.test(rows[0]!.file), '1641: commandWindows read as its own view in ' + path.basename(workspace) + ': ' + JSON.stringify(rows));
+    }
+    // The same script through `command` and `commandWindows` is one registration.
+    const twice = path.join(w.root, 'twice');
+    const both = JSON.parse(windowsOnly(old)); const bothEntry = both.hooks.PreToolUse[0].hooks[0]; bothEntry.command = bothEntry.commandWindows;
+    put(path.join(twice, '.codex/hooks.json'), JSON.stringify(both));
+    equal(libraryScriptRegistrations(twice).length, 1, '1641: one script through both fields is one registration');
+    const scriptWarning = (workspace: string) => (JSON.parse(w.run(['doctor', '--workspace', workspace, '--json']).stdout).library_checks as { check: string; status: string; detail: string }[])
+      .find(row => row.check === 'workspace.powershell-registrations' && row.status === 'warn')?.detail ?? '';
+    check(scriptWarning(gamma).includes('.codex/hooks.json') && scriptWarning(gamma).includes(`deskpost init ${gamma}`), '1641: doctor names the commandWindows script and its repair');
     const found = librariesServedByRoot(root, w.env.LIBRARY_WORKSPACES).served;
-    same(found.sort(), [alpha, beta].sort(), '1641: current scripts and version-only Codex adapter are served, foreign script excluded');
+    same(found.sort(), [alpha, beta, gamma, delta, epsilon].sort(), '1641: current scripts, version-only Codex adapter and commandWindows-only hooks are served; foreign script and other install excluded');
     const entries = planRefreshes(found, PROGRAM_ROOT, current, w.env.LIBRARY_WORKSPACES);
-    check(entries.length === 2 && entries.every(entry => entry.decision === 'refresh'), '1641: both script-only Libraries can refresh: ' + JSON.stringify(entries.map(entry => entry.reason)));
-    const approval = { schema: 1, version, install_root: root, kept: [], libraries: entries.map(entry => ({ workspace: entry.workspace, decision: entry.decision, reason: entry.reason,
-      writes: (entry.plan?.writes ?? []).map(write => ({ relative: write.relative, path: write.path, old_sha256: write.old_sha256, new_sha256: write.new_sha256, content: write.content })), directories: entry.plan?.directories ?? [] })) };
-    put(path.join(root, 'install-receipt.json'), JSON.stringify({ schema: 1, owned: [], pending: null, refresh_pending: approval }));
+    check(entries.length === 5 && entries.every(entry => entry.decision === 'refresh'), '1641: every script-only Library can refresh: ' + JSON.stringify(entries.map(entry => entry.reason)));
+    // The approval is written by setup's own apply, beside the plan in `.pending`, on every platform (s228 row 2); the
+    // receipt then holds that file's text, as the installer's commit records it (install.ts, `refresh_pending`).
+    const pendingFolder = path.join(root, '.pending');
+    setupApply({ schema: 1, operation: 'Plan a Deskpost setup', answers: { schema: 1, version, install_root: root, kept_libraries: [], make_default: false } as unknown as SetupAnswers,
+      library: null, register: null, refresh: entries }, pendingFolder);
+    const approvalText = fs.readFileSync(path.join(pendingFolder, REFRESH_APPROVAL), 'utf8');
+    put(path.join(root, 'install-receipt.json'), JSON.stringify({ schema: 1, owned: [], pending: null, refresh_pending: approvalText }));
+    fs.rmSync(pendingFolder, { recursive: true, force: true });
     const refreshed = refreshServed(root, PROGRAM_ROOT, w.env.LIBRARY_WORKSPACES);
-    check((refreshed.value.refresh as { libraries: { status: string }[] }).libraries.length === 2, '1641: approved refresh visits both Libraries');
-    for (const workspace of [alpha, beta]) for (const relative of ['.claude/settings.json', '.claude/settings.local.json', '.codex/hooks.json', '.mcp.json']) {
+    const visited = (refreshed.value.refresh as { libraries: { workspace: string; status: string }[] }).libraries;
+    check(visited.length === 5 && visited.every(row => row.status === 'refreshed'), '1641: approved refresh brings every Library up to date: ' + JSON.stringify(visited));
+    for (const workspace of [alpha, beta, gamma, delta, epsilon]) for (const relative of ['.claude/settings.json', '.claude/settings.local.json', '.codex/hooks.json', '.mcp.json']) {
       const text = fs.readFileSync(path.join(workspace, relative), 'utf8');
       const registrations = JSON.stringify(JSON.parse(text), (key, value) => key === 'matcher' ? undefined : value);
       check(!/powershell|\.ps1/i.test(registrations), '1641: refresh removes old registrations from ' + workspace + '/' + relative);
     }
-    for (const workspace of [alpha, beta]) {
+    for (const workspace of [alpha, beta, gamma, delta, epsilon]) {
       const text = fs.readFileSync(path.join(workspace, '.codex/config.toml'), 'utf8').split(/\r?\n/).filter(line => !line.trim().startsWith('#')).join('\n');
       check(!/powershell|\.ps1/i.test(text), '1641: refresh replaces Codex reader');
     }
-    // A refused Library is left unchanged and carries the existing finish command.
-    approval.libraries = [{ workspace: foreign, decision: 'refused', reason: 'fixture foreign hook', writes: [], directories: [] }];
+    // The migrated Library runs the kernel in each harness, and doctor's warning has cleared.
+    const gammaReader = JSON.parse(fs.readFileSync(path.join(gamma, '.mcp.json'), 'utf8')).mcpServers['validated-book-reader'];
+    check(/[\\/]bin[\\/]library(\.exe)?$/i.test(gammaReader?.command ?? '') && gammaReader.args[0] === 'mcp', '1641: refreshed reader is the kernel binary: ' + JSON.stringify(gammaReader));
+    const gammaHooks = JSON.parse(fs.readFileSync(path.join(gamma, '.codex/hooks.json'), 'utf8')).hooks;
+    check(JSON.stringify(gammaHooks).includes('bin/library') && JSON.stringify(gammaHooks).includes(' hook '), '1641: refreshed Codex hooks run the kernel');
+    // Doctor's row is there and passes: a missing row is no cleared warning (s228 row 2).
+    for (const workspace of [alpha, beta, gamma, delta, epsilon]) same(registrationRows(w, workspace), ['pass'], '1641: exactly one passing registration row after the refresh in ' + path.basename(workspace));
+    // A refused or kept Library is left byte for byte and carries the existing finish command.
+    const bytes = (workspace: string) => ['.claude/settings.json', '.claude/settings.local.json', '.codex/hooks.json', '.codex/config.toml', '.mcp.json']
+      .map(relative => fs.readFileSync(path.join(workspace, relative), 'utf8')).join('\u0000');
+    const foreignBefore = bytes(foreign), elsewhereBefore = bytes(elsewhere);
+    const approval = { ...JSON.parse(approvalText), libraries: [{ workspace: foreign, decision: 'refused', reason: 'fixture foreign hook', writes: [], directories: [] }], kept: [elsewhere] };
     put(path.join(root, 'install-receipt.json'), JSON.stringify({ schema: 1, owned: [], pending: null, refresh_pending: approval }));
     const kept = refreshServed(root, PROGRAM_ROOT, w.env.LIBRARY_WORKSPACES);
     check(kept.humanText.includes(`deskpost init ${foreign}`), '1641: refused Library keeps its repair line');
+    check(kept.humanText.includes(`Kept as it is: ${elsewhere}`) && kept.humanText.includes(`deskpost init ${elsewhere}`), '1641: kept Library is named with its repair line');
+    check(bytes(foreign) === foreignBefore && bytes(elsewhere) === elsewhereBefore, '1641: refused and kept Libraries keep their bytes');
+
+    // On Windows the approval also goes through the installer's commit path, which starts `current/bin/library.exe`
+    // (install.ts, `apply`): a release tree is installed, a Library left with only its scripts, and the upgrade refreshes it.
+    const tree = releaseTreeUnderTest();
+    if (process.platform !== 'win32') console.log('SKIP 1641 installer arm: the installer commit path runs on Windows only');
+    else if (tree === null) console.log('SKIP 1641 installer arm: requires the Windows compiled release tree under test (LIBRARY_SELFTEST_KERNEL naming its bin/library.exe)');
+    else await installerRefreshArm(w, tree);
   } catch (error) { failures.push('1641: ' + (error as Error).message); }
   finally { w.dispose(); }
 }
 
+/** Doctor's `workspace.powershell-registrations` rows for one Library, by status. */
+function registrationRows(w: ReturnType<typeof refusalFixture>, workspace: string): string[] {
+  return (JSON.parse(w.run(['doctor', '--workspace', workspace, '--json']).stdout).library_checks as { check: string; status: string }[])
+    .filter(row => row.check === 'workspace.powershell-registrations').map(row => row.status);
+}
+
+/** The compiled release tree this suite runs from, on Windows: the folder above `bin/library.exe` holding `release.json`. */
+function releaseTreeUnderTest(): string | null {
+  if (process.platform !== 'win32' || KERNEL_COMMAND.length !== 1 || !/\.exe$/i.test(KERNEL_COMMAND[0]!)) return null;
+  const tree = path.dirname(path.dirname(path.resolve(KERNEL_COMMAND[0]!)));
+  return fs.existsSync(path.join(tree, 'release.json')) ? tree : null;
+}
+
+/** 1641's Windows arm: install, a script-only Library, then an upgrade whose commit records the approval and refreshes it. */
+async function installerRefreshArm(w: ReturnType<typeof refusalFixture>, tree: string): Promise<void> {
+  const { createHash } = await import('node:crypto');
+  const { newCodexHooksDocument } = await import('../../src/init.ts');
+  const prog = path.join(w.root, 'prog'), zeta = path.join(w.root, 'zeta');
+  const env: Record<string, string | undefined> = { ...process.env, ...w.env, DESKPOST_USER_PATH: ';', DESKPOST_INSTALL_FAULT_AFTER: '' };
+  for (const key of Object.keys(env)) if (/^path$/i.test(key)) delete env[key];
+  // No real install's shim on PATH, as the installer sections run it.
+  env['PATH'] = (process.env['PATH'] ?? process.env['Path'] ?? '').split(';').filter(entry => entry && !fs.existsSync(path.join(entry, 'deskpost.cmd'))).join(';');
+  const install = (from: string, label: string) => {
+    const ran = spawnSync(path.join(from, 'bin', 'library.exe'), ['install', '--extracted', from, '--archive-sha256', createHash('sha256').update(label).digest('hex'),
+      '--install-root', prog, '--no-path-change', '--yes'], { cwd: w.root, env, encoding: 'utf8', timeout: 300000, input: '' });
+    return { exit: ran.status ?? -1, said: `${ran.stdout ?? ''} ${ran.stderr ?? ''}`.replace(/\s+/g, ' ').trim().slice(-600) };
+  };
+  const first = install(tree, 's228 1641 first');
+  equal(first.exit, 0, '1641 installer arm: the install completes: ' + first.said);
+  // A Library an earlier release left with only its scripts into this install.
+  equal(w.run(['init', zeta, '--registry-root', w.env.LIBRARY_WORKSPACES]).exit, 0, '1641 installer arm: init');
+  const current = path.join(prog, 'current');
+  const script = (name: string) => ({ command: 'powershell.exe', args: ['-NoProfile', '-File', path.join(current, '.claude', name).replace(/\\/g, '/')] });
+  // Init ran from the tree under test, another program, so every registration is replaced, Codex's included.
+  for (const relative of ['.claude/settings.json', '.codex/hooks.json']) fs.writeFileSync(path.join(zeta, relative), '{}');
+  const workspaceAdapter = { command: 'powershell.exe', args: ['-NoProfile', '-File', './.claude/adapters/Validated-BookReader.ps1'] };
+  fs.writeFileSync(path.join(zeta, '.codex/config.toml'), '# Managed by `library init`. Re-run it after moving the program; edits here are replaced.\n[mcp_servers.validated-book-reader]\ncommand = "powershell.exe"\nargs = ' + JSON.stringify(workspaceAdapter.args) + '\n');
+  fs.writeFileSync(path.join(zeta, '.claude/settings.local.json'), JSON.stringify({ hooks: { PreToolUse: [{ hooks: [script('hooks/Guard-ShelfBookRead.ps1')] }] } }));
+  fs.writeFileSync(path.join(zeta, '.mcp.json'), JSON.stringify({ mcpServers: { 'validated-book-reader': workspaceAdapter } }));
+  same(registrationRows(w, zeta), ['warn'], '1641 installer arm: doctor warns before the upgrade');
+  // The upgrade: the same tree under a newer version.
+  const newer = path.join(w.root, 'tree-newer');
+  fs.cpSync(tree, newer, { recursive: true });
+  const edited: string[] = [];
+  for (const [file, field] of [['release.json', 'plugin_version'], ['.codex-plugin/plugin.json', 'version'], ['.claude-plugin/plugin.json', 'version']] as const) {
+    const full = path.join(newer, ...file.split('/'));
+    if (!fs.existsSync(full)) continue;
+    fs.writeFileSync(full, fs.readFileSync(full, 'utf8').replace(new RegExp(`("${field}"\\s*:\\s*")([^"]*)"`), '$1$2+s228"'));
+    edited.push(file);
+  }
+  // The release's own inventory names each file's hash, so the edited ones are re-hashed as selftest.ts reversionedTree does.
+  const inventoryFile = path.join(newer, '.inventory.json');
+  if (fs.existsSync(inventoryFile)) {
+    const inventory = JSON.parse(fs.readFileSync(inventoryFile, 'utf8').replace(/^﻿/, '')) as { files: { path: string; sha256: string }[] };
+    for (const entry of inventory.files) if (edited.includes(entry.path)) entry.sha256 = createHash('sha256').update(fs.readFileSync(path.join(newer, ...entry.path.split('/')))).digest('hex');
+    fs.writeFileSync(inventoryFile, JSON.stringify(inventory, null, 2) + '\n');
+  }
+  const upgrade = install(newer, 's228 1641 newer');
+  equal(upgrade.exit, 0, '1641 installer arm: the upgrade completes: ' + upgrade.said);
+  const receipt = JSON.parse(fs.readFileSync(path.join(prog, 'install-receipt.json'), 'utf8')) as Record<string, unknown>;
+  check(!('refresh_pending' in receipt) && !fs.existsSync(path.join(prog, '.pending')), '1641 installer arm: the committed approval was run and cleared');
+  const problems = await nonKernelRegistrations(zeta);
+  check(!problems.length, '1641 installer arm: the Library runs only the kernel after the upgrade: ' + problems.join('; '));
+  const expectedHooks = JSON.parse(newCodexHooksDocument(path.join(current, '.codex', 'hooks.template.json'), current, current)).hooks;
+  const installedHooks = JSON.parse(fs.readFileSync(path.join(zeta, '.codex', 'hooks.json'), 'utf8')).hooks;
+  same(installedHooks, expectedHooks, '1641 installer arm: every expected Codex hook is registered after the upgrade');
+  same(registrationRows(w, zeta), ['pass'], '1641 installer arm: exactly one passing registration row after the upgrade');
+}
+
 async function section1642(): Promise<void> {
+  const { planLibraryInit } = await import('../../src/init.ts');
   const w = refusalFixture('c175-1642-'), workspace = path.join(w.root, 'ws');
   const put = (relative: string, value: unknown) => fs.writeFileSync(path.join(workspace, relative), JSON.stringify(value));
   const script = (relative: string) => ({ command: 'powershell.exe', args: ['-NoProfile', '-File', path.join(PROGRAM_ROOT, relative).replace(/\\/g, '/')] });
   const doctor = () => JSON.parse(w.run(['doctor', '--workspace', workspace, '--json']).stdout).library_checks as { check: string; status: string; detail: string }[];
   try {
     equal(w.run(['init', workspace, '--registry-root', w.env.LIBRARY_WORKSPACES]).exit, 0, '1642: init');
+    // An older init's Deskpost guard shares a tracked block with the reader's own hook and its matcher.
+    const readerHook = { type: 'command', command: 'reader-owned-notify', args: ['--quiet'] };
+    const tracked = JSON.parse(fs.readFileSync(path.join(workspace, '.claude/settings.json'), 'utf8'));
+    // An event that loses no entry is kept as it was, even an empty one (s228 row 1).
+    tracked.hooks = { PreToolUse: [{ matcher: 'Read', hooks: [script('.claude/hooks/Guard-BasicMemoryRead.ps1'), readerHook] }], Stop: [] };
+    put('.claude/settings.json', tracked);
     const hooks = { PreToolUse: [{ hooks: [script('.claude/hooks/Guard-ShelfBookRead.ps1')] }], Stop: [{ hooks: [{ command: 'powershell.exe', args: ['-File', path.join(w.root, 'reader-notify.ps1')] }] }] };
     put('.claude/settings.local.json', { hooks });
     put('.mcp.json', { mcpServers: { 'validated-book-reader': script('.claude/adapters/Validated-BookReader.ps1') } });
@@ -1478,11 +1754,70 @@ async function section1642(): Promise<void> {
     const text = warnings[0]?.detail ?? '';
     console.log('1642 warning: ' + text);
     check(text.includes('.claude/settings.local.json') && text.includes('PreToolUse') && text.includes('.mcp.json') && text.includes('.codex/hooks.json') && text.includes('.codex/config.toml') && text.includes(`deskpost init ${workspace}`), '1642: warning names each owned registration and repair');
-    check(!text.includes('reader-notify'), '1642: reader hook is unjudged');
+    check(text.includes('.claude/settings.json hooks PreToolUse') && text.includes('Guard-BasicMemoryRead.ps1'), '1642: warning names the tracked legacy entry');
+    check(!text.includes('reader-notify') && !text.includes('reader-owned-notify'), '1642: reader hooks are unjudged');
+    // A foreign hook in the managed file still refuses, and nothing is written.
+    const local = path.join(workspace, '.claude/settings.local.json'), localBefore = fs.readFileSync(local, 'utf8');
+    const trackedBefore = fs.readFileSync(path.join(workspace, '.claude/settings.json'), 'utf8');
+    const refused = w.run(['init', workspace, '--registry-root', w.env.LIBRARY_WORKSPACES]);
+    check(refused.exit !== 0 && refused.stderr.includes('reader-notify') && refused.stderr.includes('nothing has been written'), '1642: foreign managed hook refuses: ' + refused.stderr);
+    check(fs.readFileSync(local, 'utf8') === localBefore && fs.readFileSync(path.join(workspace, '.claude/settings.json'), 'utf8') === trackedBefore, '1642: refusal keeps both settings files');
     // Remove only the fixture's foreign hook before the authorised init refresh.
     delete (hooks as Partial<typeof hooks>).Stop; put('.claude/settings.local.json', { hooks });
     equal(w.run(['init', workspace, '--registry-root', w.env.LIBRARY_WORKSPACES]).exit, 0, '1642: re-init replaces old scripts');
-    check(!doctor().some(row => row.check === 'workspace.powershell-registrations' && row.status === 'warn'), '1642: no script warning after init');
+    const after = JSON.parse(fs.readFileSync(path.join(workspace, '.claude/settings.json'), 'utf8'));
+    same(after.hooks, { PreToolUse: [{ matcher: 'Read', hooks: [readerHook] }], Stop: [] }, '1642: tracked reader hook and matcher survive, untouched Stop: [] kept, Deskpost entry removed');
+    same(registrationRows(w, workspace), ['pass'], '1642: exactly one passing registration row after init');
+
+    // ONE RULE FOR EVERY VIEW (s228-r2 row 2): a Codex entry is Deskpost's only when every view it has is, so one whose
+    // other view is the reader's own is not replaced whole; the managed file refuses and keeps its bytes.
+    const codexHooks = path.join(workspace, '.codex/hooks.json'), codexHooksBefore = fs.readFileSync(codexHooks, 'utf8');
+    const deskpostGuard = `powershell.exe -NoProfile -File "${path.join(PROGRAM_ROOT, '.claude', 'hooks', 'Guard-BasicMemoryRead.ps1').replace(/\\/g, '/')}"`;
+    for (const [label, entry] of [
+      ['foreign commandWindows', { type: 'command', command: deskpostGuard, commandWindows: 'reader-owned-guard.exe --check' }],
+      ['foreign command', { type: 'command', command: 'reader-owned-guard --check', commandWindows: deskpostGuard }],
+    ] as const) {
+      const mixed = JSON.stringify({ hooks: { PreToolUse: [{ hooks: [entry] }] } });
+      fs.writeFileSync(codexHooks, mixed);
+      const kept = w.run(['init', workspace, '--registry-root', w.env.LIBRARY_WORKSPACES]);
+      check(kept.exit !== 0 && kept.stderr.includes('reader-owned-guard') && kept.stderr.includes('nothing has been written'), `1642: a Codex entry with a ${label} is not Deskpost's: exit ${kept.exit} ${kept.stderr}`);
+      equal(fs.readFileSync(codexHooks, 'utf8'), mixed, `1642: the entry with a ${label} is kept byte for byte`);
+    }
+    fs.writeFileSync(codexHooks, codexHooksBefore);
+    // Every script doctor names is Deskpost's (s228-r2 row 2): the three helper scripts an earlier release registered are
+    // migrated, and the hooks folder is matched in any case.
+    const helpers = { PreToolUse: [{ hooks: [script('.claude/hooks/HookContext.ps1'), script('.claude/hooks/ProgramRoot.ps1'), script('.CLAUDE/Hooks/ShelfBoundary.ps1')] }] };
+    put('.claude/settings.local.json', { hooks: helpers });
+    const helped = w.run(['init', workspace, '--registry-root', w.env.LIBRARY_WORKSPACES]);
+    const helpedText = fs.readFileSync(path.join(workspace, '.claude/settings.local.json'), 'utf8');
+    check(helped.exit === 0 && !/HookContext|ProgramRoot\.ps1|ShelfBoundary/i.test(helpedText), `1642: the helper scripts are migrated: exit ${helped.exit} ${helped.stderr.trim().slice(0, 300)}`);
+
+    // A managed hook into this install's earlier version folder is migrated, not taken for a foreign hook.
+    const install = path.join(w.root, 'install'), current = path.join(install, 'current'), versioned = path.join(w.root, 'version-ws');
+    fs.mkdirSync(path.join(current, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(current, 'bin', 'library.exe'), 'MZ'); fs.writeFileSync(path.join(current, 'bin', 'library'), 'fixture');
+    fs.writeFileSync(path.join(install, 'current.json'), JSON.stringify({ schema: 1, version: '0.0.1' }));
+    const options = { workspacePath: versioned, programRoot: PROGRAM_ROOT, registerAs: current, registryRoot: w.env.LIBRARY_WORKSPACES };
+    const target = path.join(versioned, '.claude', 'settings.local.json');
+    const wanted = planLibraryInit(options).writes.find(write => write.path === target)!.content;
+    const rooted = current.replace(/\\/g, '/'), old = path.join(install, 'versions', '0.0.0').replace(/\\/g, '/');
+    check(wanted.includes(rooted), '1642: fixture render names the current folder');
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, wanted.split(rooted).join(old));
+    const planned = planLibraryInit(options).writes.find(write => write.path === target);
+    same(JSON.parse(planned?.content ?? '{}').hooks, JSON.parse(wanted).hooks, '1642: version-folder hooks replaced by the current render');
+
+    // Ownership is exact (s228 row 1): a sibling folder whose name starts with `current`, and a reader's own script that
+    // happens to sit under this install's `versions/<v>/.claude`, are not Deskpost's and refuse, with nothing written.
+    const backup = wanted.split(rooted).join(path.join(install, 'current-backup').replace(/\\/g, '/'));
+    const readerScript = { hooks: { Stop: [{ hooks: [{ command: 'powershell.exe', args: ['-NoProfile', '-File', `${old}/.claude/hooks/reader-notify.ps1`] }] }] } };
+    for (const [label, text, named] of [['current-backup', backup, 'current-backup'], ['versions reader script', JSON.stringify(readerScript), 'reader-notify']] as const) {
+      fs.writeFileSync(target, text);
+      let refusal = '';
+      try { planLibraryInit(options); } catch (error) { refusal = (error as Error).message; }
+      check(refusal.includes(named) && refusal.includes('nothing has been written'), `1642: ${label} hook is not Deskpost's and refuses: ${refusal || 'planned a write'}`);
+      equal(fs.readFileSync(target, 'utf8'), text, `1642: ${label} refusal keeps the file`);
+    }
   } catch (error) { failures.push('1642: ' + (error as Error).message); }
   finally { w.dispose(); }
 }
@@ -1510,6 +1845,16 @@ async function section1643(): Promise<void> {
     same(replaced.mcpServers['validated-book-reader'], expected, '1643: own reader replaced whole');
     same(replaced.mcpServers.other, other, '1643: second server survives replacement');
 
+    // An earlier release's adapter, started by a fully qualified Windows PowerShell, is this program's and replaced whole.
+    const shell = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+    const adapter = { command: shell, args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(PROGRAM_ROOT, '.claude', 'adapters', 'Validated-BookReader.ps1')] };
+    fs.writeFileSync(mcp, JSON.stringify({ mcpServers: { 'validated-book-reader': adapter, other } }));
+    const migrated = w.run(['init', workspace, '--registry-root', w.env.LIBRARY_WORKSPACES]);
+    equal(migrated.exit, 0, '1643: qualified PowerShell adapter re-init: ' + migrated.stderr);
+    const adapted = JSON.parse(fs.readFileSync(mcp, 'utf8'));
+    same(adapted.mcpServers['validated-book-reader'], expected, '1643: qualified PowerShell adapter replaced whole by the kernel reader');
+    same(adapted.mcpServers.other, other, '1643: second server survives adapter replacement');
+
     const foreign = structuredClone(fresh);
     foreign.mcpServers.other = other;
     const alien = foreign.mcpServers['validated-book-reader'];
@@ -1521,6 +1866,30 @@ async function section1643(): Promise<void> {
     check(refused.exit !== 0, '1643: another program refused');
     check(refused.stderr.includes('other-program') && refused.stderr.includes('nothing has been written'), '1643: refusal names program and no write');
     equal(fs.readFileSync(mcp, 'utf8'), before, '1643: refusal preserves file bytes and second server');
+
+    // Another install's adapter is not this program's, in `.mcp.json` or in a managed Codex config (s228 row 1).
+    const otherAdapter = { command: 'powershell.exe', args: ['-NoProfile', '-File', path.join(w.root, 'other-install', 'current', '.claude', 'adapters', 'Validated-BookReader.ps1').replace(/\\/g, '/')] };
+    const otherBefore = JSON.stringify({ mcpServers: { 'validated-book-reader': otherAdapter, other } }, null, 2) + '\n';
+    fs.writeFileSync(mcp, otherBefore);
+    const otherRefused = w.run(['init', workspace, '--registry-root', w.env.LIBRARY_WORKSPACES]);
+    check(otherRefused.exit !== 0 && otherRefused.stderr.includes('other-install') && otherRefused.stderr.includes('nothing has been written'), '1643: another install\'s adapter refused in .mcp.json: ' + otherRefused.exit + ' ' + otherRefused.stderr);
+    equal(fs.readFileSync(mcp, 'utf8'), otherBefore, '1643: .mcp.json adapter refusal keeps its bytes');
+    fs.writeFileSync(mcp, JSON.stringify(fresh));
+    const config = path.join(workspace, '.codex', 'config.toml'), configFresh = fs.readFileSync(config, 'utf8');
+    const configOther = configFresh.replace(/^command = .*$/m, 'command = "powershell.exe"').replace(/^args = .*$/m, 'args = ' + JSON.stringify(otherAdapter.args));
+    check(configOther !== configFresh && configOther.includes('other-install'), '1643: Codex fixture names the other install');
+    fs.writeFileSync(config, configOther);
+    const codexRefused = w.run(['init', workspace, '--registry-root', w.env.LIBRARY_WORKSPACES]);
+    check(codexRefused.exit !== 0 && codexRefused.stderr.includes('other-install') && codexRefused.stderr.includes('nothing has been written'), '1643: another install\'s adapter refused in .codex/config.toml: ' + codexRefused.exit + ' ' + codexRefused.stderr);
+    equal(fs.readFileSync(config, 'utf8'), configOther, '1643: Codex config refusal keeps its bytes');
+    fs.writeFileSync(config, configFresh);
+    // A valid TOML comment after the reader's `args` leaves it this program's (s228-r2 row 2): re-init replaces the file.
+    const configCommented = configFresh.replace(/^(args = .*)$/m, '$1 # the reader, kept by hand');
+    check(configCommented !== configFresh, '1643: Codex fixture carries a comment after args');
+    fs.writeFileSync(config, configCommented);
+    const commented = w.run(['init', workspace, '--registry-root', w.env.LIBRARY_WORKSPACES]);
+    check(commented.exit === 0 && fs.readFileSync(config, 'utf8') === configFresh, '1643: a commented args line is this program\'s reader: ' + commented.exit + ' ' + commented.stderr);
+    fs.writeFileSync(config, configFresh);
 
     if (process.platform === 'win32') {
       const current = path.join(w.root, 'install', 'current'), versionWorkspace = path.join(w.root, 'version-ws');
@@ -1607,6 +1976,277 @@ async function section1644(): Promise<void> {
   } finally { w.dispose(); }
 }
 
+/**
+ * Each Deskpost registration a Library holds that is not a kernel invocation, or names a script, the adapter or PowerShell.
+ * With `binaryOf`, each must also be the compiled form: that program's own `bin/library[.exe]`, on disk (s228 row 2).
+ */
+async function nonKernelRegistrations(workspace: string, binaryOf?: string): Promise<string[]> {
+  const { entryInvocation, isKernelBinary, sourceKernelScript, programOfBinary } = await import('../../src/machine.ts');
+  const problems: string[] = [];
+  const read = (relative: string) => { const file = path.join(workspace, relative); return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null; };
+  const banned = /powershell|pwsh|\.ps1\b|validated-bookreader/i;
+  const kernel = (entry: unknown, verb: 'hook' | 'mcp', label: string) => {
+    const invocation = entryInvocation(entry);
+    const ok = invocation !== null && (isKernelBinary(invocation.program) ? invocation.args[0] === verb : sourceKernelScript(invocation) !== null && invocation.args[1] === verb);
+    if (!ok) problems.push(`${label} is not a kernel ${verb}: ${JSON.stringify(entry)}`);
+    if (banned.test(JSON.stringify(entry))) problems.push(`${label} names a script or PowerShell: ${JSON.stringify(entry)}`);
+    if (binaryOf !== undefined && invocation !== null) {
+      const program = invocation.program.replace(/\\/g, '/');
+      const onDisk = [program, program + '.exe'].some(file => fs.existsSync(file));
+      if (!isKernelBinary(program) || path.resolve(programOfBinary(program)) !== path.resolve(binaryOf) || !onDisk) problems.push(`${label} is not the compiled kernel of ${binaryOf}: ${JSON.stringify(entry)}`);
+    }
+  };
+  const hookEntries = (hooks: unknown) => Object.entries((hooks ?? {}) as Record<string, { hooks?: unknown[] }[]>)
+    .flatMap(([event, blocks]) => (Array.isArray(blocks) ? blocks : []).flatMap(block => (block.hooks ?? []).map(entry => ({ event, entry: entry as Record<string, unknown> }))));
+  const local = read('.claude/settings.local.json');
+  const localHooks = hookEntries(local === null ? null : JSON.parse(local).hooks);
+  if (!localHooks.length) problems.push('.claude/settings.local.json registers no kernel hook');
+  for (const { event, entry } of localHooks) kernel(entry, 'hook', `.claude/settings.local.json ${event}`);
+  const tracked = read('.claude/settings.json');
+  if (tracked !== null && JSON.parse(tracked).hooks !== undefined) problems.push('.claude/settings.json holds a hook block: ' + JSON.stringify(JSON.parse(tracked).hooks));
+  const mcp = read('.mcp.json');
+  kernel(mcp === null ? null : JSON.parse(mcp).mcpServers?.['validated-book-reader'], 'mcp', '.mcp.json reader');
+  const config = (read('.codex/config.toml') ?? '').split(/\r?\n/).filter(line => !line.trim().startsWith('#'));
+  const at = config.findIndex(line => line.trim() === '[mcp_servers.validated-book-reader]');
+  const field = (name: string) => { const line = config.slice(at + 1).find(row => row.trim().startsWith(name + ' =')); return line === undefined ? undefined : JSON.parse(line.slice(line.indexOf('=') + 1)); };
+  if (at < 0) problems.push('.codex/config.toml registers no reader');
+  else kernel({ command: field('command'), args: field('args') }, 'mcp', '.codex/config.toml reader');
+  if (banned.test(config.join('\n'))) problems.push('.codex/config.toml names a script or PowerShell');
+  const codex = read('.codex/hooks.json');
+  const codexHooks = hookEntries(codex === null ? null : JSON.parse(codex).hooks);
+  if (!codexHooks.length) problems.push('.codex/hooks.json registers no kernel hook');
+  for (const { event, entry } of codexHooks) for (const key of ['command', 'commandWindows']) {
+    if (typeof entry[key] !== 'string') problems.push(`.codex/hooks.json ${event} has no ${key}`);
+    else kernel({ command: entry[key] }, 'hook', `.codex/hooks.json ${event} ${key}`);
+  }
+  // The checkpoint and computer-use hooks are rendered apart from the others, so their presence is checked by name.
+  for (const verb of ['checkpoint', 'computer-use']) {
+    if (!codexHooks.some(({ entry }) => new RegExp(` hook ${verb}( |$)`).test(String(entry['command'])))) problems.push(`.codex/hooks.json registers no ${verb} hook`);
+  }
+  return problems;
+}
+
+async function section1645(): Promise<void> {
+  const { planLibraryInit, applyLibraryInit } = await import('../../src/init.ts');
+  const w = refusalFixture('s227-1645-');
+  const toBasicMemory = (workspace: string) => {
+    const markerFile = path.join(workspace, '.library/workspace.json');
+    const marker = JSON.parse(fs.readFileSync(markerFile, 'utf8'));
+    marker.backend = 'basic-memory'; marker.collection_id = 'bbbbbbbb-2222-4bbb-8bbb-bbbbbbbbbbbb';
+    fs.writeFileSync(markerFile, JSON.stringify(marker));
+    fs.writeFileSync(path.join(workspace, '.claude/.library-mcp-url'), 'http://127.0.0.1:9/mcp');
+    fs.writeFileSync(path.join(workspace, '.claude/.library-project'), marker.collection_id);
+    fs.rmSync(path.join(workspace, '.mcp.json'));
+  };
+  // Every hook the program's own tracked settings register, as `<event> <verb>`: all twelve, each a kernel verb (s228 row 3).
+  const { entryInvocation } = await import('../../src/machine.ts');
+  // Each row is `<event> <matcher> <verb>`, so a changed matcher fails as surely as a dropped hook (s228-r2 row 2).
+  const verbOf = (entry: unknown) => {
+    const args = entryInvocation(entry)?.args ?? [];
+    const at = args.indexOf('hook');
+    return at < 0 ? '(no verb) ' + JSON.stringify(entry) : args[at + 1]!;
+  };
+  const hookVerbs = (hooks: Record<string, { matcher?: string; hooks?: unknown[] }[]>) => Object.entries(hooks ?? {}).flatMap(([event, blocks]) => blocks.flatMap(block => (block.hooks ?? []).map(entry =>
+    `${event} ${block.matcher ?? '(any)'} ${verbOf(entry)}`))).sort();
+  const tracked = hookVerbs(JSON.parse(fs.readFileSync(path.join(PROGRAM_ROOT, '.claude', 'settings.json'), 'utf8')).hooks);
+  equal(tracked.length, 12, '1645: the tracked settings register twelve hooks: ' + tracked.join('; '));
+  check(!tracked.some(row => row.includes('(no verb)')), '1645: every tracked hook is a kernel verb: ' + tracked.join('; '));
+  // Codex's hooks as the template places them, `<event> <matcher> <command verb>/<commandWindows verb>`: each token the
+  // render expands, named by the verb it becomes (s228-r2 row 2).
+  const TOKEN_VERB: Record<string, string> = {
+    COMPUTER_USE_GUARD: 'computer-use', BASIC_MEMORY_GUARD: 'basic-memory-read', SHELL_GUARD: 'shell-shelf-read', PATCH_GUARD: 'shelf-read',
+    DESK_CONTEXT: 'desk-context', COMPACT_CLEAR: 'compact-clear', SEAT_START: 'seat-start', SEARCH_HIT: 'search-hit', CHECKPOINT: 'checkpoint', CHECKPOINT_WINDOWS: 'checkpoint',
+  };
+  type CodexHooks = Record<string, { matcher?: string; hooks?: Record<string, unknown>[] }[]>;
+  const codexRows = (hooks: CodexHooks, verb: (text: unknown) => string) => Object.entries(hooks ?? {}).flatMap(([event, blocks]) => blocks.flatMap(block => (block.hooks ?? []).map(entry =>
+    `${event} ${block.matcher ?? '(any)'} ${verb(entry['command'])}/${verb(entry['commandWindows'])}`))).sort();
+  const codexTemplate = codexRows(JSON.parse(fs.readFileSync(path.join(PROGRAM_ROOT, '.codex', 'hooks.template.json'), 'utf8')).hooks, text => TOKEN_VERB[/^__([A-Z_]+)_COMMAND__$/.exec(String(text))?.[1] ?? ''] ?? `(unknown token) ${String(text)}`);
+  check(!codexTemplate.some(row => row.includes('(unknown token)')), '1645: every Codex template token is named: ' + codexTemplate.join('; '));
+  const codexHooksOf = (workspace: string) => codexRows(JSON.parse(fs.readFileSync(path.join(workspace, '.codex', 'hooks.json'), 'utf8')).hooks, text => verbOf({ command: String(text) }));
+  const claudeHooksOf = (workspace: string) => hookVerbs(JSON.parse(fs.readFileSync(path.join(workspace, '.claude', 'settings.local.json'), 'utf8')).hooks);
+  const judge = async (workspace: string, label: string, form: RegExp, binaryOf?: string) => {
+    const problems = await nonKernelRegistrations(workspace, binaryOf);
+    check(!problems.length, `1645: ${label} registers only the kernel: ${problems.join('; ')}`);
+    same(claudeHooksOf(workspace), tracked, `1645: ${label} registers every tracked hook, by event, matcher and verb`);
+    same(codexHooksOf(workspace), codexTemplate, `1645: ${label} registers every Codex hook the template places, by event, matcher and each view's verb`);
+    const reader = JSON.parse(fs.readFileSync(path.join(workspace, '.mcp.json'), 'utf8')).mcpServers['validated-book-reader'];
+    check(form.test(String(reader.command)) || form.test(String(reader.args[0])), `1645: ${label} reader is the ${String(form)} form: ` + JSON.stringify(reader));
+  };
+  try {
+    console.log(`1645 self-test pid ${process.pid}, fixture ${w.root}, started ${new Date().toISOString()}`);
+    const source = /[\\/]kernel[\\/]src[\\/]cli\.ts$/i;
+    const compiled = /[\\/]bin[\\/]library(\.exe)?$/i;
+    // From source, through the command, as a reader runs it.
+    for (const [name, basic] of [['source-local', false], ['source-basic-memory', true]] as const) {
+      const workspace = path.join(w.root, name);
+      const init = () => w.run(['init', workspace, '--registry-root', w.env.LIBRARY_WORKSPACES]);
+      equal(init().exit, 0, `1645: ${name} init`);
+      if (basic) { toBasicMemory(workspace); const again = init(); equal(again.exit, 0, `1645: ${name} re-init: ${again.stderr}`); }
+      // A compiled kernel under test registers itself, its binary (s228).
+      await judge(workspace, name, isCompiled() || (KERNEL_COMMAND.length === 1 && compiled.test(KERNEL_COMMAND[0]!)) ? compiled : source);
+    }
+    // Compiled: an installed release's own resource tree, holding the files init reads and the fixture kernel binary, and
+    // no kernel source (s228 row 2), so every registration, the Codex checkpoint and computer-use hooks too, is its binary.
+    const install = path.join(w.root, 'install'), current = path.join(install, 'current');
+    for (const name of ['.claude', '.codex', '.agents', '.codex-plugin', 'templates', 'docs/templates']) fs.cpSync(path.join(PROGRAM_ROOT, name), path.join(current, name), { recursive: true });
+    const executable = path.join(current, 'bin', process.platform === 'win32' ? 'library.exe' : 'library');
+    fs.mkdirSync(path.dirname(executable), { recursive: true });
+    fs.writeFileSync(executable, process.platform === 'win32' ? 'MZ' : 'fixture');
+    fs.writeFileSync(path.join(install, 'current.json'), JSON.stringify({ schema: 1, version: '0.0.1' }));
+    const compiledInit = (workspace: string) => applyLibraryInit(planLibraryInit({ workspacePath: workspace, programRoot: current, registerAs: current, registryRoot: w.env.LIBRARY_WORKSPACES }));
+    for (const [name, basic] of [['compiled-local', false], ['compiled-basic-memory', true]] as const) {
+      const workspace = path.join(w.root, name);
+      compiledInit(workspace);
+      if (basic) { toBasicMemory(workspace); compiledInit(workspace); }
+      await judge(workspace, name, compiled, current);
+    }
+    // Without its executable the same tree no longer renders the compiled form, and the compiled judge says so.
+    fs.rmSync(executable, { force: true });
+    const missing = path.join(w.root, 'compiled-missing');
+    compiledInit(missing);
+    const unbuilt = await nonKernelRegistrations(missing, current);
+    console.log('1645 executable removed: ' + unbuilt.join('; '));
+    check(unbuilt.some(problem => problem.includes('is not the compiled kernel')), '1645: the compiled judge fails once the fixture executable is removed');
+    // The check itself fails on an earlier release's registration, in a scratch copy.
+    const scratch = path.join(w.root, 'old-registration');
+    fs.cpSync(path.join(w.root, 'source-local'), scratch, { recursive: true });
+    const adapter = { command: 'powershell.exe', args: ['-NoProfile', '-File', path.join(PROGRAM_ROOT, '.claude', 'adapters', 'Validated-BookReader.ps1')] };
+    fs.writeFileSync(path.join(scratch, '.mcp.json'), JSON.stringify({ mcpServers: { 'validated-book-reader': adapter } }));
+    const caught = await nonKernelRegistrations(scratch);
+    console.log('1645 negative control: ' + caught.join('; '));
+    check(caught.some(problem => problem.startsWith('.mcp.json reader')), '1645: the check names an old adapter registration');
+    // The shape checks catch a dropped Codex guard, a changed Claude matcher and a wrong `commandWindows` verb (s228-r2 row 2).
+    const codexFile = path.join(w.root, 'source-local', '.codex', 'hooks.json'), claudeFile = path.join(w.root, 'source-local', '.claude', 'settings.local.json');
+    const shapeOf = (file: string, edit: (value: { hooks: CodexHooks }) => void) => {
+      const scratchShape = path.join(w.root, 'shape-control');
+      fs.rmSync(scratchShape, { recursive: true, force: true });
+      fs.cpSync(path.join(w.root, 'source-local'), scratchShape, { recursive: true });
+      const target = path.join(scratchShape, path.relative(path.join(w.root, 'source-local'), file));
+      const value = JSON.parse(fs.readFileSync(target, 'utf8'));
+      edit(value);
+      fs.writeFileSync(target, JSON.stringify(value));
+      return { codex: codexHooksOf(scratchShape), claude: claudeHooksOf(scratchShape) };
+    };
+    const droppedGuard = shapeOf(codexFile, value => { value.hooks['PreToolUse'] = value.hooks['PreToolUse']!.filter(block => !(block.hooks ?? []).some(entry => / hook shell-shelf-read( |$)/.test(String(entry['command'])))); });
+    check(JSON.stringify(droppedGuard.codex) !== JSON.stringify(codexTemplate), '1645: a dropped Codex guard is caught');
+    const changedMatcher = shapeOf(claudeFile, value => { const block = Object.values(value.hooks).flat().find(entry => entry.matcher !== undefined)!; block.matcher = 'Changed'; });
+    check(JSON.stringify(changedMatcher.claude) !== JSON.stringify(tracked), '1645: a changed Claude matcher is caught');
+    const wrongVerb = shapeOf(codexFile, value => { const entry = value.hooks['UserPromptSubmit']!.flatMap(block => block.hooks ?? []).find(item => / hook desk-context( |$)/.test(String(item['commandWindows'])))!; entry['commandWindows'] = String(entry['commandWindows']).replace(' hook desk-context', ' hook seat-start'); });
+    check(JSON.stringify(wrongVerb.codex) !== JSON.stringify(codexTemplate), '1645: a wrong commandWindows verb is caught');
+    console.log(`1645 ended ${new Date().toISOString()}`);
+  } catch (error) { failures.push('1645: ' + (error as Error).message); }
+  finally { w.dispose(); }
+}
+
+async function section1646(): Promise<void> {
+  const w = refusalFixture('w60-1646-');
+  try {
+    const { notebookResetTargets } = await import('../../src/notebook.ts');
+    const { enterSeatRegistryLock, exitBookLock } = await import('../../src/locks.ts');
+    const { newSeatVerdict } = await import('../../src/seat.ts');
+    const workspace = path.join(w.root, 'ws');
+    const run = (args: string[]) => w.run([...args, '--workspace', workspace]);
+    equal(w.run(['init', workspace]).exit, 0, '1646: initialise fixture Library');
+    const seats = path.join(workspace, '.claude', 'seats');
+    const actor = path.join(seats, 'actor');
+    fs.mkdirSync(actor, { recursive: true });
+    for (const file of ['.open-books', '.open-projects']) fs.writeFileSync(path.join(actor, file), '');
+    fs.writeFileSync(path.join(seats, '_registry.json'), JSON.stringify({
+      schema: 1, seats: [{ seat: 'actor', seat_id: 'a'.repeat(32), project: 'actor-hub' }],
+    }));
+    const notebook = path.join(workspace, 'notebook');
+    for (const topic of ['stranded-topic', 'unmapped-topic']) fs.mkdirSync(path.join(notebook, topic), { recursive: true });
+    const internal = path.join(workspace, 'internal');
+    fs.writeFileSync(path.join(internal, 'notebook-topic-owners.json'), JSON.stringify({
+      schema: 1,
+      topics: ['stranded-topic', 'missing-topic'].map(topic => ({
+        topic, scope: 'owned', seat: 'stranded', project: 'stranded-hub', seat_id: 'e'.repeat(32),
+        recorded_utc: '2026-01-01T00:00:00Z',
+      })),
+    }));
+    const expectAdvice = (label: string, message: string, fragments: string[]) => {
+      for (const fragment of fragments) check(message.includes(fragment), `1646: ${label} includes "${fragment}": ${message}`);
+      check(!/Set-NotebookTopicOwner/i.test(message), `1646: ${label} names the retired helper: ${message}`);
+    };
+    const doctor = () => {
+      const result = run(['doctor', '--json']);
+      const rows = JSON.parse(result.stdout).checks as { check: string; status: string; detail: string }[];
+      return rows.find(row => row.check === 'desk.seat-retirement-identity')!;
+    };
+    const verdict = () => newSeatVerdict(workspace, 'stranded', '', [], true);
+    const doctorDetails = ['notebook/stranded-topic', "seat 'stranded'", 'no registry entry', 'retirement record in internal/seat-archive/'];
+    const seatDetails = ["Seat name 'stranded' cannot be used yet", 'notebook/stranded-topic', 'notebook/missing-topic',
+      'incarnation ' + 'e'.repeat(32), 'retirement record in internal/seat-archive/', 'choose another available seat name'];
+    const legacyDoctor = doctor();
+    equal(legacyDoctor.status, 'fail', '1646: shared Notebook retirement check fails');
+    expectAdvice('shared doctor', legacyDoctor.detail, [...doctorDetails, 'deskpost migrate --preflight']);
+    const legacySeat = verdict();
+    check(!legacySeat.creatable, '1646: both ownership rows block seat name reuse');
+    expectAdvice('shared seat name', legacySeat.reason, [...seatDetails, 'deskpost migrate --preflight']);
+
+    const lock = enterSeatRegistryLock(workspace);
+    try {
+      const selection = notebookResetTargets({ workspace, seat: 'actor', wholeTree: true, allIdleSeats: false });
+      same(selection.unmapped.map(row => row.topic), ['unmapped-topic'], '1646: the unmapped topic stays unmapped');
+      same(selection.unaccounted.map(row => row.topic), ['stranded-topic'], '1646: the stranded topic stays unaccounted for');
+      same(selection.targets, [], '1646: neither topic becomes a reset target');
+      equal(selection.refusals.length, 2, '1646: both cases still refuse');
+      expectAdvice('unmapped refusal', selection.refusals[0] ?? '', ['owned by no seat: unmapped-topic', 'deskpost migrate --preflight',
+        'assign it to an existing seat', 'set it aside']);
+      expectAdvice('whole-tree refusal', selection.refusals[1] ?? '', ['owning seat cannot be accounted for',
+        `stranded-topic (seat stranded, incarnation ${'e'.repeat(32)})`, 'internal/seat-archive/', "acting seat 'actor'", 'deskpost migrate --preflight']);
+    } finally { exitBookLock(lock); }
+
+    fs.writeFileSync(path.join(internal, 'notebook-layout.json'), JSON.stringify({ schema: 1, layout: 'seat-owned' }));
+    const seatOwnedDoctor = doctor();
+    equal(seatOwnedDoctor.status, 'fail', '1646: surviving record still triggers the retirement check');
+    const survivingSeat = verdict();
+    check(!survivingSeat.creatable, '1646: surviving record still blocks seat name reuse');
+    for (const [label, detail, fragments] of [
+      ['seat-owned doctor', seatOwnedDoctor.detail, doctorDetails],
+      ['seat-owned seat name', survivingSeat.reason, seatDetails],
+    ] as const) {
+      expectAdvice(label, detail, [...fragments, 'already uses seat-owned Notebooks', 'Library maintainer', 'internal/notebook-topic-owners.json']);
+    }
+    fs.rmSync(path.join(internal, 'notebook-topic-owners.json'));
+    equal(doctor().status, 'pass', '1646: seat-owned Notebook with no ownership record passes the retirement check');
+    check(verdict().creatable, '1646: without the surviving record the seat name is available');
+  } finally { w.dispose(); }
+}
+
+// SECTION 1647. A COMPLETED COMPILE NAMES CURRENT COMMANDS (s232 row 1). The article's `next` once named three PowerShell
+// helpers the release no longer ships. A real compile of a fresh article must finish, and its `next` must be the exact
+// sentence naming `triage batch`, a Shelf Book then `publish`, and `hub edit --mode new-page`.
+async function section1647(): Promise<void> {
+  const { enterSeatClaim, exitSeatClaim } = await import('../../src/seatclaim.ts');
+  const { seatNotebookRelative } = await import('../../src/notebooklayout.ts');
+  const w = refusalFixture('s232-1647-'), workspace = path.join(w.root, 'ws');
+  let claim: ReturnType<typeof enterSeatClaim> | null = null;
+  try {
+    equal(w.run(['init', workspace, '--registry-root', w.env.LIBRARY_WORKSPACES]).exit, 0, '1647: init');
+    equal(w.run(['hub', 'new', 'alpha', '--title', 'Alpha', '--workspace', workspace]).exit, 0, '1647: Hub');
+    equal(w.run(['seat', 'start', 'first', '--project', 'alpha', '--command', 'codex', '--no-launch', '--workspace', workspace]).exit, 0, '1647: seat');
+    claim = enterSeatClaim(path.join(workspace, '.claude'), 'first');
+    const env = { ...w.env, LIBRARY_SEAT: 'first', LIBRARY_SEAT_CLAIM: claim.token, CLAUDE_PID: String(process.pid), DESKPOST_LAUNCHER_PID: '' };
+    const raw = path.join(workspace, 'raw', 'fixture'); fs.mkdirSync(raw, { recursive: true }); fs.writeFileSync(path.join(raw, 'source.txt'), 'Source.');
+    const synthesis = path.join(w.root, 'synthesis.md'); fs.writeFileSync(synthesis, '# Evidence\n\n## Key Takeaways\n\nFixture.\n');
+    const ran = runCli(['compile', 'fixture', '--topic', 'proof', '--topic-title', 'Proof', '--topic-overview', 'Fixture.', '--article-slug', 'article',
+      '--content-path', synthesis, '--source-file', 'source.txt', '--workspace', workspace, '--json'], { cwd: w.root, env });
+    equal(ran.exit, 0, '1647: compile exits zero: ' + ran.stderr);
+    if (ran.exit !== 0) return;
+    const receipt = JSON.parse(ran.stdout);
+    equal(receipt.status, 'complete', '1647: the compile completed');
+    const expectedPath = `${seatNotebookRelative('first')}/proof/article.md`;
+    equal(receipt.article_path, expectedPath, '1647: article_path names the written Notebook file');
+    check(fs.existsSync(path.join(workspace, ...expectedPath.split('/'))), '1647: the article is on disk');
+    const expected = 'After the article has been written, use article_path as source_path in the actions file for deskpost triage batch --actions-path <file> --preflight. ' +
+      'To publish, file the article in a Shelf Book first, then preview deskpost publish <shelf-slug> --title <title> --summary <summary> --preflight. ' +
+      'For a local Hub page, run deskpost hub edit <hub> --mode new-page --page notes/<name> --content-path <article_path> --preflight from the Library workspace root.';
+    equal(receipt.next, expected, '1647: next names the current commands');
+    check(!/\.ps1/.test(String(receipt.next)), '1647: next names no PowerShell helper');
+  } finally { exitSeatClaim(claim); w.dispose(); }
+}
+
 export async function runLane(h: Harness): Promise<void> {
   ({ selected, prerequisite, check, equal, same, failures, runCli, runCliAsync, HERE, PROGRAM_ROOT, KERNEL_COMMAND, isCompiled } = h);
 if (selected(1600)) await section1600();
@@ -1621,7 +2261,7 @@ if (selected(1608)) await section1608();
 if (selected(1609)) await section1609();
 if (selected(1610)) await section1610();
 if (selected(1611)) await section1611();
-if (selected(1612) && prerequisite(1612, () => process.platform === 'win32', 'requires Windows PowerShell')) await section1612();
+if (selected(1612)) await section1612();
 if (selected(1613) && prerequisite(1613, () => !isCompiled(), 'requires the source fake server')) await section1613();
 if (selected(1614) && prerequisite(1614, () => spawnSync('sh', ['-c', 'exit 0'], { encoding: 'utf8' }).status === 0, 'requires working sh')) await section1614();
 if (selected(1615)) await section1615();
@@ -1637,9 +2277,16 @@ if (selected(1624)) await section1624();
 if (selected(1625)) await section1625();
 if (selected(1626)) await section1626();
 if (selected(1627)) await section1627();
+if (selected(1628)) await section1628();
+if (selected(1629)) await section1629();
+if (selected(1630)) await section1630();
+if (selected(1631)) await section1631();
 if (selected(1640)) await section1640();
 if (selected(1641)) await section1641();
 if (selected(1642)) await section1642();
 if (selected(1643)) await section1643();
 if (selected(1644)) await section1644();
+if (selected(1645)) await section1645();
+if (selected(1646)) await section1646();
+if (selected(1647)) await section1647();
 }

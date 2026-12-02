@@ -707,6 +707,17 @@ export function readOutbox(workspace: string): OutboxEntry[] {
   return entries.sort((left, right) => left.created_utc.localeCompare(right.created_utc) || left.delivery_id.localeCompare(right.delivery_id));
 }
 
+function summarizeOutbox(workspace: string) {
+  const unsent = readOutbox(workspace).filter(entry => entry.state === 'unsent');
+  const held = unsent.filter(entry => entry.held);
+  return {
+    outbox_unsent: unsent.length,
+    outbox_held: held.length,
+    outbox_unsent_delivery_ids: unsent.map(entry => entry.delivery_id),
+    outbox_held_delivery_ids: held.map(entry => entry.delivery_id),
+  };
+}
+
 function saveOutboxEntry(workspace: string, entry: OutboxEntry): void {
   writeAtomicText(outboxFile(workspace, entry.delivery_id), JSON.stringify(entry, null, 2) + '\n');
 }
@@ -1551,7 +1562,7 @@ async function check(argv: string[], workspace: string): Promise<Record<string, 
   if (typeof session === 'string') {
     const since = recordUnreachable(workspace, session);
     recordCheck(workspace, {}, 0, 0, session.substring(0, 300));
-    return { ...value, reachable: false, unreachable_since: since, detail: session.substring(0, 300) };
+    return { ...value, ...summarizeOutbox(workspace), reachable: false, unreachable_since: since, detail: session.substring(0, 300) };
   }
   const folder = inboxFolder(state.library_id);
   const filed: Record<string, PsJsonValue>[] = [];
@@ -1716,14 +1727,15 @@ async function check(argv: string[], workspace: string): Promise<Record<string, 
     ...(refreshed ? { seats, entry_reports_triaged_by: triager, ...(cardChanged ? { library_card: markerCard } : {}) } : {}),
     ...(droppedLine !== null ? { reports_triager: null } : {}),
   }, filed.length, alreadyFiled, null, lateDeliveries);
+  const outbox = summarizeOutbox(workspace);
   return {
-    ...value, last_check: lastCheck, late_deliveries: lateDeliveries, controls_refused:refused, controls_refused_count:refused.length, controls:controls as unknown as PsJsonValue, deferred:deferred as unknown as PsJsonValue, deferred_count:deferred.length, control_conflict:controlConflict as unknown as PsJsonValue, control_conflict_count:controlConflict.length, not_handled:notHandled as unknown as PsJsonValue, not_handled_count:notHandled.length, filed: filed as unknown as PsJsonValue, already_filed: alreadyFiled, moved, left, skipped: skipped as unknown as PsJsonValue,
+    ...value, ...outbox, last_check: lastCheck, late_deliveries: lateDeliveries, controls_refused:refused, controls_refused_count:refused.length, controls:controls as unknown as PsJsonValue, deferred:deferred as unknown as PsJsonValue, deferred_count:deferred.length, control_conflict:controlConflict as unknown as PsJsonValue, control_conflict_count:controlConflict.length, not_handled:notHandled as unknown as PsJsonValue, not_handled_count:notHandled.length, filed: filed as unknown as PsJsonValue, already_filed: alreadyFiled, moved, left, skipped: skipped as unknown as PsJsonValue,
     filed_conflicts:conflicts as unknown as PsJsonValue,filed_conflicts_count:conflictRows(readState(workspace)).filter(row=>row.disposition===null).length,
     ...(conflicts.length?{filed_conflict_notice:conflicts.map(row=>`Delivery ${row.delivery_id} stays in the inbox because ${row.kind==='changed'?'its body differs from the filed body':row.kind==='moved-book'?'its Book or delivery kind differs from the filed delivery':'the filed delivery has no receipt'}; filed at ${row.filed_book}/${row.filed_page}.`)}:{}),
     entry_refreshed: refreshed, ...(entryDetail === null ? {} : { entry_detail: entryDetail }), ...(droppedLine === null ? {} : { reports_triager_dropped: droppedLine }),
     ...(refreshed && cardChanged ? { card_changed: `card changed: ${state.library_card} to ${markerCard}; the Postbox entry now says ${markerCard}` } : {}),
     reports_triager: (readState(workspace)?.['reports_triager'] ?? null) as PsJsonValue, reports_triager_conflict: (readState(workspace)?.['reports_triager_conflict'] ?? null) as PsJsonValue,
-    held: readOutbox(workspace).filter((entry) => entry.state === 'unsent' && entry.held).length, ...(discoveryDetail === null ? {} : { discovery_detail: discoveryDetail }),
+    held: outbox.outbox_held, ...(discoveryDetail === null ? {} : { discovery_detail: discoveryDetail }),
   };
 }
 
@@ -1761,7 +1773,7 @@ function status(workspace: string): Record<string, PsJsonValue> {
   if (state === null) {
     return { schema: 1, operation: 'Postbox status', workspace, set_up: false, note: 'This Library has no Postbox yet: deskpost postbox setup --url <mcp-url> --preflight.' };
   }
-  const outbox = readOutbox(workspace);
+  const { outbox_unsent, outbox_held } = summarizeOutbox(workspace);
   const pin = state['reports_triager'] as Record<string, PsJsonValue> | null;
   const card = (state['entries_seen'] as { library_id: string; library_card: string }[] | undefined)
     ?.find(entry => entry.library_id === pin?.['library_id'])?.library_card
@@ -1771,8 +1783,7 @@ function status(workspace: string): Record<string, PsJsonValue> {
     reports_triager: pin ? { ...pin, library_card: card } : null,
     reports_triager_card: card,
     late_deliveries: retainedLateDeliveries(state) as PsJsonValue,
-    outbox_unsent: outbox.filter(entry => entry.state === 'unsent').length,
-    outbox_held: outbox.filter(entry => entry.state === 'unsent' && entry.held).length,
+    outbox_unsent, outbox_held,
     setup_utc: (state['setup_utc'] ?? null) as PsJsonValue, check_history: (Array.isArray(state['check_history']) ? state['check_history'] : []) as PsJsonValue,
     source: 'the cache from the last setup or check; status calls no server',
   };

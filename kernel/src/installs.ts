@@ -103,10 +103,18 @@ export function libraryKernelBinaries(library: string): string[] {
 /** Script registrations in the Library's own files, with their hook event or server named. */
 export function libraryScriptRegistrations(library: string): { label: string; entry: unknown; file: string }[] {
   const found: { label: string; entry: unknown; file: string }[] = [];
-  const add = (entry: unknown, label: string) => {
-    const invocation = entryInvocation(entry);
-    const file = invocation === null ? null : powerShellScript(invocation);
-    if (file !== null) found.push({ label, entry, file });
+  const seen = new Set<string>();
+  const add = (node: unknown, label: string) => {
+    // A Codex hook's `commandWindows` is its own `{ command }` view (U4 item 2a; s228 row 1), never merged with the
+    // entry's `command` or `args`, so served discovery and doctor, which reparse the entry, read what it runs.
+    const record = node as Record<string, unknown>;
+    const windows = typeof record['commandWindows'] === 'string' ? { command: record['commandWindows'] } : null;
+    for (const entry of [node, windows]) {
+      const invocation = entryInvocation(entry);
+      const file = invocation === null ? null : powerShellScript(invocation);
+      const key = `${label}\u0000${file?.replace(/\\/g, '/')}`;
+      if (file !== null && !seen.has(key)) { seen.add(key); found.push({ label, entry, file }); }
+    }
   };
   const walk = (node: unknown, label: string): void => {
     if (Array.isArray(node)) { node.forEach(item => walk(item, label)); return; }

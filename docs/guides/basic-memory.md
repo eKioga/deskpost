@@ -34,9 +34,7 @@ machine runs set-up again to name its own.
 `library basic-memory disconnect` removes the connection. Neither your Library's Books nor the server's
 are touched.
 
-On Windows, a Library connected to Basic Memory still uses PowerShell for the reader that opens its
-shared Books, so PowerShell must stay installed there. Everything else the program does runs without
-it from 1.3.2.
+From 1.7.3, Deskpost opens shared Books through its own reader on Windows and Linux. The reader runs without PowerShell.
 
 ## Seeing how the two differ
 

@@ -153,14 +153,12 @@ export function resolveMcpUrl(workspace: string): string {
   if (!resolved && isLocalBackend(workspace)) {
     refuse(
       'This Library has no Basic Memory connection, so there is nothing to talk to. Connect one with ' +
-        '`library basic-memory setup`; the Library itself needs none.',
+        '`deskpost basic-memory setup --url <url> --collection <name>`. The Library itself needs no connection.',
     );
   }
   if (!resolved) {
     refuse(
-      'No Basic Memory endpoint is configured, so there is nothing to talk to. Pass -McpUrl <url>, ' +
-        'set AI_LIBRARY_MCP_URL, or run tools/Initialize-CodexLibrary.ps1 -McpUrl <url> -CollectionId <id> ' +
-        'once to write .claude/.library-mcp-url for this workspace.',
+      'No Basic Memory endpoint is configured, so there is nothing to talk to. Set AI_LIBRARY_MCP_URL to the endpoint URL.',
     );
   }
   // Case-sensitive, as the oracle's -cnotmatch: 'HTTP://' is not admitted into a request line.
@@ -180,9 +178,7 @@ export function resolveCollectionId(workspace: string): string {
   const resolved = configuredCollectionId(workspace);
   if (!resolved) {
     refuse(
-      'No collection id is configured, so no shared Book or Project Hub can be addressed. Pass ' +
-        '-ProjectId <id>, set AI_LIBRARY_PROJECT_ID, or run tools/Initialize-CodexLibrary.ps1 ' +
-        '-McpUrl <url> -CollectionId <id> once to write .claude/.library-project for this workspace.',
+      'No collection id is configured, so no shared Book or Project Hub can be addressed. Set AI_LIBRARY_PROJECT_ID to the collection id.',
     );
   }
   return resolved;

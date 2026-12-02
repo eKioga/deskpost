@@ -17,6 +17,9 @@ Basic Memory change without the user's clear approval.
 
 ## Delegating implementation work
 
+These delegation rules apply to repository-only helper calls, while chartered builders commit their own rows and
+use the whole-diff review required by the signed loop.
+
 Delegation is a call the Librarian makes, not a transfer of authority. Read
 [Model Division of Labor](model-division-of-labor.md) first — it defines which work is worth
 delegating, and how the return value is kept small enough to be worth reading.
@@ -59,10 +62,12 @@ and this workspace's hook source is tracked in git and rendered from a tracked t
 `tools/Initialize-CodexLibrary.ps1`. Full record:
 [Hook-Enforced Boundaries](hook-enforced-boundaries.md).
 
-Verify by climbing the ladder, no further than it needs to go: `tools/Invoke-LibraryChecks.ps1`
-first, then `git diff --stat` for scope, then a targeted read of anything under `tools/`,
-`.claude/`, or `internal/`, and a full diff read only when the gate fails in a way the stat cannot
-explain. The delegate's report is advisory at every step; the check suite is the evidence.
+For a repository-only helper, verify by climbing the ladder, no further than it needs to go:
+`node tools/gate.ts --tier commit` first (`--tier cut` for a phase gate), then `git diff --stat` for
+scope, then a targeted read of anything under `tools/`, `.claude/`, or `internal/`, and a read of the
+full diff when the gate fails in a way the stat cannot explain. A chartered builder's diff gets the
+whole-diff review the signed loop requires instead. The delegate's report is advisory at every step; the check suite
+is the evidence.
 
 This restriction is for repository-only delegates, not for the trusted interactive Codex
 Librarian. The interactive session loads `.codex/config.toml` and `.codex/hooks.json` -- once that
@@ -70,8 +75,9 @@ folder is trusted in `$CODEX_HOME/config.toml`, and not at all, silently, until 
 open Books and Projects through the validated reader, and may maintain an open active Project Hub
 through the guarded direct write surface.
 
-Never delegate a shared-collection write, a playbook-gated operation, or a commit. A delegate with
-the shared servers disabled cannot accidentally acquire that authority.
+Never delegate a shared-collection write or a playbook-gated operation, and never hand a
+repository-only helper a commit. A delegate with the shared servers disabled cannot accidentally
+acquire that authority.
 
 ## Library inventory and triage
 

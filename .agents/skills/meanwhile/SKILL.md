@@ -5,6 +5,8 @@ description: Use when the reader asks what they can do meanwhile or wants side w
 
 # Find work to do meanwhile
 
+The Deskpost Standard governs its contracts, and Eric's signed `orchestrator-handbook/the-loop` governs the manifest loop wherever these repository instructions still describe an earlier procedure.
+
 Run commands from the Library folder.
 
 1. Run `deskpost meanwhile prepare --json` to read the builder runs and the
@@ -27,5 +29,7 @@ Run commands from the Library folder.
 - Follow the chosen item's normal workflow and approval gates.
 - Keep a running builder's working tree, `master`, and branch tips untouched.
   Follow this seat's Hub rules for any work on a desk branch.
-- When you write a record, use `{{now}}` for a new time and `{{today}}` for a new
-  date in the body so the writer fills them in.
+- When you write a record through a writer that fills placeholders (`hub edit`,
+  `capture`), write `{now}` for a new time and `{today}` for a new date in the
+  body. For an observed time, or a destination that fills no placeholder, run
+  `date` and copy what it prints.

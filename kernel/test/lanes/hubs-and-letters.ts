@@ -139,6 +139,15 @@ async function section1401(): Promise<void> {
         equal(w.json(close)['status'], 'already closed', '1401: repeat own close succeeds unchanged');
         equal(hash(page), before, '1401: repeat close changes no bytes');
         equal(w.cli(1, ['capture', 'letters', '--for', 'first', '--routes', page, '--title', 'Another route', '--body', 'No'], 'codex').exit, 0, '1401: own-close proof still permits route');
+      } else if (how === 'answer') {
+        // The answer recorded the closer's proof (s236 row 21): a repeat close is a no-op, and routing says already closed.
+        equal(close.exit, 0, `1401: answer repeat close exits zero: ${close.stderr}`);
+        equal(w.json(close)['status'], 'already closed', '1401: answer repeat close says already closed');
+        equal(hash(page), before, '1401: answer repeat close changes no bytes');
+        equal(w.cli(1, ['letters', 'close', page, '--json'], 'codex').stdout, close.stdout, '1401: a second repeat close prints the same output');
+        const route = w.cli(1, ['capture', 'letters', '--for', 'first', '--routes', page, '--title', 'Another route', '--body', 'No'], 'codex');
+        check(route.exit !== 0 && route.stderr.includes('already closed') && !route.stderr.includes('reopened'), `1401: answer route refused as already closed: ${route.stderr}`);
+        equal(hash(page), before, '1401: answer route refusal changes no bytes');
       } else {
         check(close.exit !== 0 && close.stderr.includes('already closed'), `1401: ${how} repeat close still refused`);
         const route = w.cli(1, ['capture', 'letters', '--for', 'first', '--routes', page, '--title', 'Another route', '--body', 'No'], 'codex');
@@ -505,15 +514,41 @@ async function section1414(): Promise<void> {
     const page = String(letter['page']);
     const listed = w.cli(1, ['letters', 'list'], 'codex');
     check(listed.stdout.includes(`Read with read_open_book_page: Book letters, page ${page}.`), '1414: text names the exact validated reader route');
+    const bare = w.cli(1, ['letters'], 'codex');
+    equal(bare.exit, 0, '1414: bare letters succeeds');
+    equal(bare.stdout, listed.stdout, '1414: bare letters lists the same letters');
     const row = w.json(w.cli(1, ['letters', 'list', '--json'], 'codex'))['letters'].find((item: Record<string, unknown>) => item['page'] === page);
     same(row?.['read_route'], { tool: 'read_open_book_page', book: 'letters', page }, '1414: JSON names tool, Book and page');
+    equal(w.cli(1, ['desk', 'open', 'book', 'reports', '--location', 'shelf']).exit, 0, '1414: open reports');
+    w.json(w.cli(1, ['capture', 'reports', '--title', 'A pending report', '--body', 'Please look.', '--json']));
+    const bareReports = w.cli(1, ['reports']);
+    check(bareReports.exit === 0 && bareReports.stdout.includes('A pending report'), '1414: bare reports lists the pending report');
+    const reports = w.json(w.cli(1, ['reports', '--json']));
+    same(reports, w.json(w.cli(1, ['reports', 'list', '--json'])), '1414: bare reports uses the same list action');
+    const unknown = w.cli(1, ['reports', 'bogus']);
+    check(unknown.exit !== 0 && unknown.stderr.includes("has no action 'bogus'"), '1414: an unknown reports action still refuses');
+    const processHelp = runCli(['process']);
+    check(processHelp.exit !== 0 && /(?:deskpost|library) process list/.test(processHelp.stderr) && !processHelp.stderr.includes("''"),
+      '1414: process requires an action and names its list route');
   } finally { await w.dispose(); }
 }
 
 async function section1415(): Promise<void> {
   const help = runCli(['hub', 'edit', '--help']);
   equal(help.exit, 0, '1415: hub edit help succeeds');
-  check(help.stdout.includes('Every column-zero entry in ## Now starts with - [ ] or - [x].'), '1415: Now entry marker rule is in help');
+  check(help.stdout.includes('Every column-zero list entry in ## Now starts with - [ ] or - [x].'), '1415: Now list entry marker rule is in help');
+  const w = await letterWorkspace('now-paragraph');
+  try {
+    const edit = (content: string) => w.cli(0, ['hub', 'edit', 'first', '--mode', 'append-section', '--section', 'Now', '--content', content, '--json']);
+    const paragraph = 'This is a new orientation paragraph.';
+    const result = edit(paragraph);
+    equal(w.json(result).written, true, '1415: the paragraph is written');
+    check(result.stderr.includes('WARNING:') && result.stderr.includes(paragraph), '1415: the warning names the paragraph');
+    const list = edit('- [ ] Bread for tomorrow');
+    equal(w.json(list).written, true, '1415: the checked list format still writes');
+    check(!list.stderr.includes(paragraph), '1415: an existing paragraph is not warned about again');
+    check(edit('- Missing a checkbox').exit !== 0, '1415: a list entry still requires a checkbox');
+  } finally { await w.dispose(); }
 }
 
 async function section1416(): Promise<void> {
@@ -870,7 +905,7 @@ async function section1435(): Promise<void> {
     const folder = path.join(config, 'projects', projectFolderName(workspace));
     fs.mkdirSync(folder, { recursive: true });
     const file = path.join(folder, 'sample.jsonl');
-    fs.writeFileSync(file, JSON.stringify({ type: 'session-owner', accountUuid: 'fixture' }) + '\n');
+    fs.writeFileSync(file, JSON.stringify({ type: 'session-owner', accountUuid: 'fixture', timestamp: '2026-01-15T12:00:00' }) + '\n');
     const options = { since: '2026-01-14', until: '2026-01-16', configDirectory: config };
     const safe = countAsks(workspace, options);
     same(safe['skipped_records'], { 'session-owner': 1 }, '1435: known safe type still skipped');
@@ -1221,7 +1256,15 @@ async function section1451(): Promise<void> {
     check(String(plan.section_after).includes(old.replace('[ ]', '[x]')) && String(plan.section_after).includes(next),
       '1451: one plan previews both changes');
     equal(w.json(edit([...args, '--plan-id', String(plan.plan_id)])).written, true, '1451: apply');
-    check(edit([...args, '--preflight']).exit !== 0, '1451: ticked Run refuses');
+    const ticked = edit([...args, '--preflight']);
+    const message = ticked.stdout + ticked.stderr;
+    check(ticked.exit !== 0 && message.includes('Run w1:') && message.includes('already ticked') &&
+      message.includes('deskpost hub edit first --mode append-section --section Next --content-path <file>'),
+      '1451: ticked Run refuses and names the plain append route');
+    w.json(edit(['--content', '- [X] Run w2: [[projects/first/kickoffs/w2]]']));
+    const ambiguous = edit(['--supersedes', 'Run w2:', '--content', '- [ ] Run w3: [[projects/first/kickoffs/w3]]', '--preflight']);
+    check(ambiguous.exit !== 0 && (ambiguous.stdout + ambiguous.stderr).includes('must name exactly one unticked Run pointer'),
+      '1451: a ticked and an unticked match are ambiguous');
   } finally { await w.dispose(); }
 }
 
@@ -1350,6 +1393,31 @@ async function section1457(): Promise<void> {
     const last = train(['close', 'second', '--done', '--note', 'Passed.']);
     check(last.exit === 0 && last.stdout.includes('Every fixture is green') && last.stdout.includes('evidence'),
       '1457: closing the last item asks for finish-line evidence');
+    // A PLANNED CAR (kickoffs/s236 row 2): its finish line and plan set before it opens, carried when it opens.
+    const planned = 'car:planned';
+    const before = w.json(train(['car', planned, '--finish-line', 'The planned car is done', '--plan', 'plans/planned.md', '--json']));
+    same(before.planned_cars, [{ place: planned, finish_line: 'The planned car is done', plan: 'plans/planned.md' }], '1457: a planned car keeps its finish line before opening');
+    w.json(train(['car', car, '--arrived', '--json']));
+    const opened = w.json(train(['car', planned, '--opened', '--json']));
+    const openedCar = opened.cars?.find((entry: { place: string }) => entry.place === planned);
+    equal(openedCar?.finish_line, 'The planned car is done', '1457: opening carries the finish line');
+    equal(openedCar?.plan, 'plans/planned.md', '1457: opening carries the owning plan');
+    check(!('planned_cars' in opened), '1457: the planned entry is gone once the car opens');
+    w.json(train(['add', 'only', '--title', 'Only fixture', '--place', planned, '--json']));
+    const closed = train(['close', 'only', '--done', '--note', 'Passed.']);
+    check(closed.exit === 0 && closed.stdout.includes('Finish line for car:planned: The planned car is done. Give the evidence that it was met.'),
+      '1457: the planned car asks for the same finish-line evidence: ' + closed.stdout);
+    // THE LANE FIELD (kickoffs/s236 row 12): a lane place needs no lane hint, and long titles print whole.
+    const lanePlaced = train(['add', 'laned', '--title', 'Laned', '--place', 'lane:hubs']);
+    check(lanePlaced.exit === 0 && !lanePlaced.stdout.includes('lane field') && !lanePlaced.stdout.includes('no lane'), '1457: a lane place has no lane hint: ' + lanePlaced.stdout);
+    const plain = train(['add', 'plain', '--title', 'Plain', '--place', 'bucket:1']);
+    check(plain.exit === 0 && plain.stdout.includes('the lane field is unset'), '1457: another place names the lane field: ' + plain.stdout);
+    const long = 'A'.repeat(100);
+    const longAdd = train(['add', 'long', '--title', long + ' first', '--place', 'bucket:1']);
+    check(longAdd.exit === 0 && longAdd.stdout.includes(long + ' first'), '1457: add prints the whole title');
+    const retitled = train(['retitle', 'long', '--title', long + ' second']);
+    check(retitled.exit === 0 && retitled.stdout.includes('first differ at character 102') && retitled.stdout.includes('first"') && retitled.stdout.includes('second"'),
+      '1457: retitle shows a change after character 100: ' + retitled.stdout);
   } finally { await w.dispose(); }
 }
 
@@ -1466,6 +1534,265 @@ async function section1464(): Promise<void> {
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 
+/** A shared open checks the shared Catalog or refuses, and only an exact `_book` link lists a slug (kickoffs/s239 row 1). */
+async function section1465(): Promise<void> {
+  const w = await letterWorkspace('s239-shared-catalog');
+  try {
+    const share = path.join(w.root, 'share');
+    const markerFile = path.join(w.ws, '.library', 'workspace.json');
+    const connect = (storage: string) => {
+      const marker = JSON.parse(fs.readFileSync(markerFile, 'utf8').replace(/^﻿/, '')) as Record<string, unknown>;
+      marker['connections'] = { basic_memory: { url: 'http://127.0.0.1:9/mcp', collection_id: '22222222-2222-4222-8222-222222222222', collection_name: 'fixture', storage } };
+      fs.writeFileSync(markerFile, JSON.stringify(marker, null, 2));
+    };
+    const { deskFilePath } = await import('../../src/seatdesk.ts');
+    const deskBooks = deskFilePath(path.join(w.ws, '.claude'), 'first', 'books');
+    const deskBytes = () => fs.existsSync(deskBooks) ? fs.readFileSync(deskBooks, 'utf8') : '';
+    const before = deskBytes();
+    const open = (slug: string) => w.cli(0, ['desk', 'open', 'book', slug, '--location', 'shared', '--seat', 'first']);
+
+    // An empty storage folder and a missing one: the Catalog cannot be read, so the open is refused, never admitted.
+    fs.mkdirSync(share);
+    connect(share);
+    const empty = open('known');
+    check(empty.exit !== 0 && (empty.stdout + empty.stderr).includes('Book Catalog cannot be read') && (empty.stdout + empty.stderr).includes('--storage'),
+      '1465: an empty storage folder refuses the shared open: ' + empty.stdout + empty.stderr);
+    connect(path.join(w.root, 'no-such-share'));
+    const missing = open('known');
+    check(missing.exit !== 0 && (missing.stdout + missing.stderr).includes('Book Catalog cannot be read'),
+      '1465: a missing storage folder refuses the shared open: ' + missing.stdout + missing.stderr);
+    equal(deskBytes(), before, '1465: the refused opens leave the Desk byte-identical');
+
+    // Only an exact link lists a slug: `_book-notes` is another page, not the Book's Catalog entry.
+    // A whole storage layout (both catalogs), so the base's own Catalog check runs and the near misses isolate the prefix match.
+    for (const catalog of ['books', 'projects']) fs.mkdirSync(path.join(share, catalog));
+    fs.writeFileSync(path.join(share, 'projects', 'README.md'), '# Projects\n');
+    fs.writeFileSync(path.join(share, 'books', 'README.md'), '# Books\n\n## Open a Book\n\n- [[books/known/wiki/_book-notes|Notes]] - not the Book.\n- [[books/ghost/wiki/_book|unfinished\n' +
+      '- [[books/swallow/wiki/_book|unfinished [[books/real/wiki/_book|Real]] - one link\'s close is not another\'s.\n');
+    connect(share);
+    const near = open('known');
+    check(near.exit !== 0 && (near.stdout + near.stderr).includes("lists no Book 'known'"),
+      '1465: a _book-notes link does not list the Book: ' + near.stdout + near.stderr);
+    const unfinished = open('ghost');
+    check(unfinished.exit !== 0 && (unfinished.stdout + unfinished.stderr).includes("lists no Book 'ghost'"),
+      '1465: an unfinished link does not list the Book: ' + unfinished.stdout + unfinished.stderr);
+    const swallowed = open('swallow');
+    check(swallowed.exit !== 0 && (swallowed.stdout + swallowed.stderr).includes("lists no Book 'swallow'"),
+      '1465: an unfinished link does not borrow the next link\'s close: ' + swallowed.stdout + swallowed.stderr);
+    equal(deskBytes(), before, '1465: the near-miss refusals leave the Desk byte-identical');
+    fs.appendFileSync(path.join(share, 'books', 'README.md'), '- [[books/sp<!-- cut -->lit/wiki/_book]]\n');
+    const split = open('split');
+    check(split.exit !== 0 && (split.stdout + split.stderr).includes("lists no Book 'split'"),
+      '1465: a link broken by a comment lists nothing: ' + split.stdout + split.stderr);
+    fs.appendFileSync(path.join(share, 'books', 'README.md'), '- [[books/known/wiki/_book|Known]] - the Book.\n- [[books/bare/wiki/_book]]\n- [[books/bracket/wiki/_book|Array [ index]]\n- [[books/cost/wiki/_book|Cost [USD] per item]]\n');
+    equal(open('known').exit, 0, '1465: an exact titled link lists the Book');
+    equal(open('bare').exit, 0, '1465: an exact untitled link lists the Book');
+    equal(open('bracket').exit, 0, '1465: a title holding a single [ still lists the Book');
+    equal(open('cost').exit, 0, '1465: a title holding a bracketed word still lists the Book');
+    check(deskBytes().includes('shared/known') && deskBytes().includes('shared/bare'), '1465: both listed Books are on the Desk: ' + deskBytes());
+
+    // shared promote's swap (`replacing`) follows its own publish, so an unreadable storage folder does not refuse it.
+    const promoted = path.join(w.ws, 'collection', 'books', 'promoted', 'wiki');
+    fs.mkdirSync(promoted, { recursive: true });
+    fs.writeFileSync(path.join(promoted, '_book.md'), '# Promoted\n');
+    equal(w.cli(0, ['desk', 'open', 'book', 'promoted', '--location', 'collection', '--seat', 'first']).exit, 0, '1465: the collection Book opens');
+    connect(path.join(w.root, 'no-such-share'));
+    const { deskWrite, seatOpenBooks } = await import('../../src/desk.ts');
+    // The swap is called in-process, as shared promote calls it, under the seat's own agent so the claim matches.
+    const agentPid = (w.json(w.cli(0, ['seat', 'status', '--seat', 'first', '--json']))['seats'] as Record<string, unknown>[])
+      .find(row => row['seat'] === 'first')?.['agent_pid'];
+    const priorPid = process.env['CLAUDE_PID'];
+    let swapError = '';
+    try {
+      process.env['CLAUDE_PID'] = String(agentPid);
+      deskWrite({ workspace: w.ws, action: 'open', kind: 'book', location: 'shared', shelf: 'active', slug: 'promoted', seat: 'first', replacing: 'books/promoted' });
+    } catch (error) { swapError = (error as Error).message; }
+    finally { if (priorPid === undefined) delete process.env['CLAUDE_PID']; else process.env['CLAUDE_PID'] = priorPid; }
+    check(swapError === '' && seatOpenBooks(w.ws, 'first').includes('shared/promoted') && !seatOpenBooks(w.ws, 'first').includes('books/promoted'),
+      '1465: the promote swap is not refused for an unreadable storage folder: ' + swapError);
+  } finally { await w.dispose(); }
+}
+
+/** With no storage folder, a shared open checks the Catalog through the connection or refuses (kickoffs/s241 row 1). */
+async function section1484(): Promise<void> {
+  const w = await letterWorkspace('s241-shared-catalog-connection');
+  // Everything after the fixture is inside the try, so a failed setup or a server that never starts still disposes
+  // of the fixture (review read 4).
+  let server: Awaited<ReturnType<typeof startPostboxServer>> | undefined;
+  try {
+    const share = path.join(w.root, 'share');
+    fs.mkdirSync(path.join(share, 'books', 'known', 'wiki'), { recursive: true });
+    const catalogFile = path.join(share, 'books', 'README.md');
+    fs.writeFileSync(catalogFile, '# Books\n\n## Open a Book\n\n- [[books/known/wiki/_book|Known]] - the Book.\n');
+    fs.writeFileSync(path.join(share, 'books', 'known', 'wiki', '_book.md'), '# Known\n');
+    fs.mkdirSync(path.join(share, 'books', 'unlisted', 'wiki'), { recursive: true });
+    fs.writeFileSync(path.join(share, 'books', 'unlisted', 'wiki', '_book.md'), '# Unlisted\n');
+    server = await startPostboxServer(share);
+    const markerFile = path.join(w.ws, '.library', 'workspace.json');
+    // No storage folder, as on Eric's own Library; the stand-in server's own collection id.
+    const connect = (url: string) => {
+      const marker = JSON.parse(fs.readFileSync(markerFile, 'utf8').replace(/^﻿/, '')) as Record<string, unknown>;
+      marker['connections'] = { basic_memory: { url, collection_id: 'aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa', collection_name: 'fixture', storage: '' } };
+      fs.writeFileSync(markerFile, JSON.stringify(marker, null, 2));
+    };
+    const { deskFilePath } = await import('../../src/seatdesk.ts');
+    const deskBooks = deskFilePath(path.join(w.ws, '.claude'), 'first', 'books');
+    const deskBytes = () => fs.existsSync(deskBooks) ? fs.readFileSync(deskBooks, 'utf8') : '';
+    const open = (slug: string) => w.cli(0, ['desk', 'open', 'book', slug, '--location', 'shared', '--seat', 'first']);
+    const said = (ran: { stdout: string; stderr: string }) => ran.stdout + ran.stderr;
+    connect(server.url);
+    const before = deskBytes();
+
+    // A slug the Catalog does not list is refused, even where the server holds its pages, and a Shelf Book of it is named.
+    const unlisted = open('unlisted');
+    check(unlisted.exit !== 0 && said(unlisted).includes("lists no Book 'unlisted'") && !said(unlisted).includes('--location shelf'),
+      '1484: an unlisted slug is refused through the connection: ' + said(unlisted));
+    fs.mkdirSync(path.join(w.ws, 'shelf', 'absent', 'wiki'), { recursive: true });
+    const absent = open('absent');
+    check(absent.exit !== 0 && said(absent).includes("lists no Book 'absent'") && said(absent).includes('deskpost desk open book absent --location shelf'),
+      '1484: an absent slug is refused and the Shelf Book of that slug is named: ' + said(absent));
+    equal(deskBytes(), before, '1484: the refused opens leave the Desk byte-identical');
+
+    // A listed slug opens.
+    equal(open('known').exit, 0, '1484: a slug the Catalog lists opens');
+    check(deskBytes().includes('shared/known'), '1484: the listed Book is on the Desk: ' + deskBytes());
+    const opened = deskBytes();
+
+    // No Catalog on the server, and a server that does not answer: the slug cannot be checked, so the open is refused.
+    fs.renameSync(catalogFile, catalogFile + '.away');
+    const noCatalog = open('unlisted');
+    check(noCatalog.exit !== 0 && said(noCatalog).includes('no Book Catalog at books/README.md'),
+      '1484: a server with no Catalog refuses the open: ' + said(noCatalog));
+    fs.renameSync(catalogFile + '.away', catalogFile);
+    connect('http://127.0.0.1:9/mcp');
+    const down = open('unlisted');
+    check(down.exit !== 0 && said(down).includes('could not be read through the Basic Memory connection') && said(down).includes('--storage'),
+      '1484: a server that does not answer refuses the open: ' + said(down));
+    equal(deskBytes(), opened, '1484: the unchecked opens leave the Desk byte-identical');
+
+    // A mistyped shelf still opens the active Book, so it is checked as one.
+    connect(server.url);
+    const misspelt = w.cli(0, ['desk', 'open', 'book', 'unlisted', '--location', 'shared', '--shelf', 'actve', '--seat', 'first']);
+    check(misspelt.exit !== 0 && said(misspelt).includes("lists no Book 'unlisted'"), '1484: a mistyped --shelf is still checked: ' + said(misspelt));
+    equal(deskBytes(), opened, '1484: the mistyped-shelf refusal leaves the Desk byte-identical');
+
+    // basic-memory open keeps working: it reads the Book's own page through the connection.
+    w.cli(0, ['desk', 'close', 'book', 'known', '--location', 'shared', '--seat', 'first']);
+    const bmOpen = w.cli(0, ['basic-memory', 'open', 'known', '--seat', 'first']);
+    check(bmOpen.exit === 0 && deskBytes().includes('shared/known'), '1484: basic-memory open still opens a shared Book: ' + said(bmOpen));
+
+    // A seat's shared defaults open as seat start opens them (validate, then the Desk write with no Catalog), server or not.
+    connect('http://127.0.0.1:9/mcp');
+    const { deskWrite, seatOpenBooks, validateDeskBookRoot } = await import('../../src/desk.ts');
+    const agentPid = (w.json(w.cli(0, ['seat', 'status', '--seat', 'first', '--json']))['seats'] as Record<string, unknown>[])
+      .find(row => row['seat'] === 'first')?.['agent_pid'];
+    const priorPid = process.env['CLAUDE_PID'];
+    let defaultError = '';
+    try {
+      process.env['CLAUDE_PID'] = String(agentPid);
+      validateDeskBookRoot(w.ws, 'shared/standing');
+      deskWrite({ workspace: w.ws, action: 'open', kind: 'book', location: 'shared', shelf: 'active', slug: 'standing', seat: 'first' });
+    } catch (error) { defaultError = (error as Error).message; }
+    finally { if (priorPid === undefined) delete process.env['CLAUDE_PID']; else process.env['CLAUDE_PID'] = priorPid; }
+    check(defaultError === '' && seatOpenBooks(w.ws, 'first').includes('shared/standing'),
+      '1484: a seat default shared Book still opens with no storage folder: ' + defaultError);
+
+    // A Catalog read through another connection than the one recorded now is refused, never judged (review read 1).
+    const listing = { text: '- [[books/elsewhere/wiki/_book|Elsewhere]]\n', url: 'http://127.0.0.1:9/mcp', collectionId: 'aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa', storage: '' };
+    const viaCatalog = (catalog: { text?: string; url: string; collectionId: string; storage: string }) => {
+      try {
+        process.env['CLAUDE_PID'] = String(agentPid);
+        deskWrite({ workspace: w.ws, action: 'open', kind: 'book', location: 'shared', shelf: 'active', slug: 'elsewhere', seat: 'first', sharedCatalog: catalog });
+        return '';
+      } catch (error) { return (error as Error).message; }
+      finally { if (priorPid === undefined) delete process.env['CLAUDE_PID']; else process.env['CLAUDE_PID'] = priorPid; }
+    };
+    const beforeSwitch = deskBytes();
+    // A storage folder cleared since `desk open` saw it (read 2), and one recorded since the Catalog was read: neither is
+    // left unchecked.
+    const cleared = { url: listing.url, collectionId: listing.collectionId, storage: share };
+    for (const [label, catalog] of [['url', { ...listing, url: server.url }], ['collection', { ...listing, collectionId: 'bbbbbbbb-1111-4bbb-8bbb-bbbbbbbbbbbb' }],
+      ['storage folder, since cleared,', cleared]] as const) {
+      const message = viaCatalog(catalog);
+      check(message.includes('connection changed'), `1484: a Catalog read through another ${label} is refused: ` + message);
+    }
+    const marker = JSON.parse(fs.readFileSync(markerFile, 'utf8').replace(/^﻿/, '')) as Record<string, any>;
+    marker['connections']['basic_memory']['storage'] = share;
+    fs.writeFileSync(markerFile, JSON.stringify(marker, null, 2));
+    const recorded = viaCatalog(listing);
+    check(recorded.includes('connection changed'), '1484: a storage folder recorded since the Catalog was read refuses: ' + recorded);
+    equal(viaCatalog(cleared), "The shared collection's Book Catalog lists no Book 'elsewhere', so the Desk was not changed.",
+      '1484: with the storage folder it saw, the Desk write reads that folder\'s Catalog');
+    connect('http://127.0.0.1:9/mcp');
+    equal(deskBytes(), beforeSwitch, '1484: the changed-connection refusals leave the Desk byte-identical');
+    equal(viaCatalog(listing), '', '1484: a Catalog read through the recorded connection is judged');
+    check(seatOpenBooks(w.ws, 'first').includes('shared/elsewhere'), '1484: the Book that Catalog lists opens');
+
+    // A connection added since `desk open` saw none, and one removed since the Catalog was read (read 3): both refuse, and
+    // neither opens the shared Book unchecked nor a same-slug Book of the Library's own collection instead.
+    const twin = path.join(w.ws, 'collection', 'books', 'elsewhere', 'wiki');
+    fs.mkdirSync(twin, { recursive: true });
+    fs.writeFileSync(path.join(twin, '_book.md'), '# Elsewhere here\n');
+    const beforeTransitions = deskBytes();
+    const added = viaCatalog(null as unknown as typeof listing);
+    check(added.includes('connection changed'), '1484: a connection added since desk open saw none refuses: ' + added);
+    const unmarked = JSON.parse(fs.readFileSync(markerFile, 'utf8').replace(/^﻿/, '')) as Record<string, unknown>;
+    delete unmarked['connections'];
+    fs.writeFileSync(markerFile, JSON.stringify(unmarked, null, 2));
+    const removed = viaCatalog(listing);
+    check(removed.includes('connection changed'), '1484: a connection removed since the Catalog was read refuses: ' + removed);
+    equal(deskBytes(), beforeTransitions, '1484: the added and removed connections leave the Desk byte-identical');
+    equal(viaCatalog(null as unknown as typeof listing), '', '1484: with no connection seen or recorded, the open goes to the Library\'s own collection');
+    check(seatOpenBooks(w.ws, 'first').includes('books/elsewhere'), '1484: the collection Book opens: ' + deskBytes());
+    connect('http://127.0.0.1:9/mcp');
+  } finally { server?.stop(); await w.dispose(); }
+}
+
+/** meanwhile prepare: a missing Reports notes folder is not read, and a fence closes only on its own marker (kickoffs/s239 row 2). */
+async function section1466(): Promise<void> {
+  const w = await letterWorkspace('s239-meanwhile-edges');
+  try {
+    const hub = (seat: string) => path.join(w.ws, 'collection', 'projects', seat);
+    const put = (file: string, body: string) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, body);
+    };
+    equal(w.cli(0, ['desk', 'open', 'project', 'second', '--seat', 'first']).exit, 0, '1466: open the second builder Hub');
+    equal(w.cli(0, ['desk', 'open', 'book', 'reports', '--location', 'shelf', '--seat', 'first']).exit, 0, '1466: open Reports');
+    makeDevHub(w.ws, 'first');
+    makeDevHub(w.ws, 'second');
+    // A backtick fence holding a `~~~` line: the `~~~` does not close it, so its PARTS is hidden and the one after is shown.
+    put(path.join(hub('first'), 'kickoffs/w46.md'), '# Run it\n\nTRAIN: one\n\n```text\n~~~\nPARTS: hidden\n~~~\n```\n\n~~~\nROWS: hidden too\n~~~\n\nPARTS:\n\nROWS:\n\n~~~\n```\n~~~\n\nCLOSE:\n\n```\ncode\n```\n\n```text\nexample\n``` end example\n\nSTANDING ANSWERS:\n\n```\nPARTS: hidden again\n````\n\nCHARTER:\n');
+    put(path.join(hub('first'), 'notes/2026-11-29-w46-a1.md'), '# Attempt\n\n## Run\n\n- State: started.\n');
+    put(path.join(hub('second'), 'kickoffs/c170.md'), '# Triage\n\nROWS:\n');
+    put(path.join(hub('second'), 'notes/2026-11-29-c170-a1.md'), '# Attempt\n\n## Handback\n\nOutcome: pushed\nRan: fixture\n');
+    put(w.file('notes/handback'), '---\ncaptured: 2026-11-29T04:00:00Z\nreview: pending\nfrom_seat: second\n---\n\n# c170 handback: pushed\n');
+    const reportsNotes = path.join(w.ws, 'shelf/reports/wiki/notes');
+    put(path.join(reportsNotes, 'late.md'), '---\ncaptured: 2026-11-29T05:00:00Z\nreview: pending\nfrom_seat: second\n---\n\n# late\n');
+    const prepare = () => w.json(w.cli(0, ['meanwhile', 'prepare', '--seat', 'first', '--json']));
+
+    const read = prepare();
+    same(read.runs?.find((run: { seat: string }) => run.seat === 'first')?.headings, ['TRAIN', 'PARTS', 'ROWS', 'CLOSE', 'STANDING ANSWERS', 'CHARTER'],
+      '1466: the PARTS after a backtick fence holding ~~~ is listed, neither fenced heading is, a backtick line inside a ~~~ fence does not hide the CLOSE after it, and closing lines with trailing text or a longer run close');
+    equal(read.counts?.reports, 1, '1466: a present Reports folder is counted');
+    same(read.runs?.find((run: { seat: string }) => run.seat === 'second')?.late_reports?.map((entry: { title: string }) => entry.title), ['late'],
+      '1466: a present Reports folder gives its late Reports');
+
+    fs.rmSync(reportsNotes, { recursive: true });
+    const missing = prepare();
+    equal(missing.counts?.reports, null, '1466: a missing notes folder of a catalogued Reports Book has no count, never zero');
+    check(String(missing.request).includes('pending Reports (not read)'), '1466: the request says Reports were not read');
+    equal(missing.runs?.find((run: { seat: string }) => run.seat === 'second')?.late_reports, null, '1466: late Reports are not read, never none');
+    check(missing.problems?.some((entry: { source: string; problem: string }) => entry.source === 'Reports notes' && entry.problem.includes('missing')),
+      '1466: the missing folder is named: ' + JSON.stringify(missing.problems));
+    // The whole wiki folder gone, the Shelf Catalog still listing the Book: the Desk drops it, and it is still not read.
+    fs.rmSync(path.join(w.ws, 'shelf/reports/wiki'), { recursive: true });
+    const noWiki = prepare();
+    equal(noWiki.counts?.reports, null, '1466: a catalogued Reports Book with no wiki folder has no count');
+    equal(noWiki.runs?.find((run: { seat: string }) => run.seat === 'second')?.late_reports, null, '1466: its late Reports are not read, never none');
+  } finally { await w.dispose(); }
+}
+
 async function section1467(): Promise<void> {
   const w = await letterWorkspace('w28-fill-title');
   try {
@@ -1574,6 +1901,33 @@ async function section1473(): Promise<void> {
       holding_notes_listed: 'pending' };
     same(result, expected, '1473: pending keeps counters, topics and pending records');
     equal(full.holding_note_count, 200, '1473: benchmark covers 200 notes');
+    // The command route prints one progress line on standard error and keeps standard output to the JSON (s236 row 6).
+    const ran = w.cli(0, ['triage', 'inventory', '--pending', '--json']);
+    equal(ran.exit, 0, '1473: pending inventory command succeeds: ' + ran.stderr);
+    check(/Reading the capture Books for the notes that wait for triage/.test(ran.stderr), '1473: progress line on standard error');
+    equal(JSON.parse(ran.stdout).holding_pending_count, full.holding_pending_count, '1473: standard output is the JSON alone');
+    // NO SECOND READ OF A HIDDEN NOTE (kickoffs/s236 self-review): the full inventory reads each reviewed note once more
+    // than the pending one does, to hash it; pending leaves that read out.
+    const { syncBuiltinESMExports } = await import('node:module');
+    const readsOf = (pendingOnly: boolean): Map<string, number> => {
+      const reads = new Map<string, number>();
+      const original = fs.readFileSync;
+      (fs as unknown as Record<string, unknown>)['readFileSync'] = function (this: unknown, file: unknown, ...rest: unknown[]) {
+        const key = String(file);
+        if (/reviewed-\d+\.md$/.test(key)) reads.set(key, (reads.get(key) ?? 0) + 1);
+        return (original as (...args: unknown[]) => unknown).call(this, file, ...rest);
+      };
+      syncBuiltinESMExports();
+      try { triageInventory(w.ws, 'notebook', { pendingOnly }); }
+      finally { (fs as unknown as Record<string, unknown>)['readFileSync'] = original; syncBuiltinESMExports(); }
+      return reads;
+    };
+    const fullReads = readsOf(false), pendingReads = readsOf(true);
+    check(fullReads.size === 199 && [...fullReads].every(([file, count]) => count === (pendingReads.get(file) ?? 0) + 1),
+      '1473: pending inventory skips the hashing read of every hidden note: ' + JSON.stringify([fullReads.size, [...fullReads].slice(0, 2), [...pendingReads].slice(0, 2)]));
+    // Hidden reviewed notes without a proved copy are not hashed; the pending note still is.
+    check((full.holding_notes as Array<{ review: string; sha256: string }>).every(note => note.sha256 !== ''), '1473: the full inventory hashes every note');
+    check((result.holding_notes as Array<{ sha256: string }>).every(note => note.sha256 !== ''), '1473: the listed pending notes keep their hash');
     process.stdout.write('1473 pending inventory milliseconds: ' + measured.map(value => value.ms.toFixed(2)).join(', ') + '\n');
   } finally { await w.dispose(); }
 }
@@ -1588,6 +1942,12 @@ async function section1474(): Promise<void> {
     const sent = w.json(w.cli(0, ['letters', 'list', '--sent', '--json']));
     same(sent.letters?.map((entry: { page: string }) => entry.page), [pending.page], '1474: only own pending sent letters');
     equal(sent.letters?.[0]?.for_seat, 'second', '1474: recipient seat');
+    const desk = w.json(w.cli(0, ['desk', '--json']));
+    equal(desk.letters_from_this_seat_route, 'deskpost letters list --sent', '1474: Desk links to the sent list');
+    // In this Library the note is the recipient's own copy: the sender may not close it (kickoffs/s236 self-review).
+    const senderClose = w.cli(0, ['letters', 'close', String(pending.page), '--json']);
+    check(senderClose.exit !== 0, '1474: the sender cannot close a letter to a seat of this Library: ' + senderClose.stdout);
+    equal(w.json(w.cli(0, ['letters', 'list', '--sent', '--json'])).count, 1, '1474: the letter stays pending for its recipient');
   } finally { await w.dispose(); }
 }
 
@@ -1627,6 +1987,72 @@ async function section1476(): Promise<void> {
   } finally { await w.dispose(); }
 }
 
+/** A games seat sees no Deskpost front car even when the car records no opener; a Deskpost seat does (kickoffs/s239 row 3). */
+async function section1477(): Promise<void> {
+  const w = await letterWorkspace('s239-train-no-opener');
+  try {
+    equal(w.cli(0, ['hub', 'new', 'third', '--title', 'third', '--json']).exit, 0, '1477: third Hub');
+    equal(w.cli(0, ['seat', 'start', 'third', '--project', 'third', '--no-launch']).exit, 0, '1477: a free third seat');
+    const registryFile = path.join(w.ws, '.claude', 'seats', '_registry.json');
+    const registry = JSON.parse(fs.readFileSync(registryFile, 'utf8').replace(/^﻿/, '')) as { seats: Record<string, unknown>[] };
+    for (const row of registry.seats) {
+      if (row['seat'] === 'first') Object.assign(row, { department: 'deskpost', role: 'orchestrator' });
+      if (row['seat'] === 'second') Object.assign(row, { department: 'deskpost', role: 'performer' });
+      if (row['seat'] === 'third') Object.assign(row, { department: 'games', role: 'performer' });
+    }
+    fs.writeFileSync(registryFile, JSON.stringify(registry, null, 2));
+    equal(w.cli(0, ['train', 'car', 'car:front', '--opened']).exit, 0, '1477: the first seat opens a car');
+    // The car as one opened before `opened_by` existed: no opener recorded.
+    const registerFile = path.join(w.ws, 'internal', 'train', 'register.json');
+    const register = JSON.parse(fs.readFileSync(registerFile, 'utf8')) as { changed_by: string; cars: Record<string, unknown>[] };
+    for (const car of register.cars) delete car['opened_by'];
+    fs.writeFileSync(registerFile, JSON.stringify(register, null, 2));
+    equal(register.changed_by, 'first', '1477: the register names the seat that last changed it');
+    const desk = (seat: string) => w.json(w.cli(0, ['desk', '--seat', seat, '--json']));
+    check(desk('third')['train'] == null, '1477: a games seat sees no Deskpost train when the car has no opener: ' + JSON.stringify(desk('third')['train']));
+    equal(desk('second')['train']?.['front_car']?.['place'], 'car:front', '1477: another Deskpost seat still sees the front car');
+    equal(desk('first')['train']?.['front_car']?.['place'], 'car:front', '1477: the keeper still sees the front car');
+    // With no open car the train is shown to every seat as before, whoever last changed the register.
+    register.changed_by = 'third';
+    for (const car of register.cars) car['arrived'] = car['opened'];
+    fs.writeFileSync(registerFile, JSON.stringify(register, null, 2));
+    check(desk('second')['train'] != null && desk('third')['train'] != null, '1477: with no open car every seat sees the train');
+  } finally { await w.dispose(); }
+}
+
+/** hub status: a two-line Run pointer in tidy history names the page its second line links (kickoffs/s239 row 4). */
+async function section1479(): Promise<void> {
+  const w = await letterWorkspace('s239-wrapped-pointer');
+  try {
+    const fixture = closeFixture(w, [], []);
+    const kickoffs = path.join(fixture.hubDir, 'kickoffs'), notes = path.join(fixture.hubDir, 'notes');
+    fs.mkdirSync(kickoffs, { recursive: true });
+    fs.mkdirSync(notes, { recursive: true });
+    fs.writeFileSync(path.join(notes, '2026-11-29-hub-history-tidy-9.md'), '# History\n\n' +
+      '- [x] Run s127 (only after s126 lands): (r2, the revision)\n  [[projects/first/kickoffs/s127-r2]]\n' +
+      '- [x] Run p5:\n  [[projects/first/kickoffs/p5]] (r1)\n' +
+      '- [x] Run p6: [[projects/first/kickoffs/p6]] (r1)\n' +
+      '- [x] Run s130 (after review (urgent)):\n  [[projects/first/kickoffs/s130-r2]]\n' +
+      '- [x] Run s131 (search for `(` first): [[projects/first/kickoffs/s131-r2]]\n' +
+      '- [x] Run p8:\n  1) See [[projects/first/kickoffs/p7]]\n' +
+      '- [x] Run p9:\n  > See [[projects/first/kickoffs/p7]]\n' +
+      '- [x] Run p10:\n  Example: `[[projects/first/kickoffs/p7]]`\n' +
+      '- [x] Run p11:\n  [[projects/first/notes/guide]] shows `[[projects/first/kickoffs/p7]]` as an example.\n' +
+      '- [x] Run p12:\n  [[projects/first/kickoffs/archive/guide]] shows `[[projects/first/kickoffs/p7]]` as an example.\n' +
+      '\n1. [x] Run s128:\n   [[projects/first/kickoffs/s128-r2]]\n2.  [x] Run s129:\n    [[projects/first/kickoffs/s129-r2]]\n');
+    const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    for (const id of ['s127-r2', 'p5', 'p6', 'p7', 'p8', 'p9', 'p10', 'p11', 'p12', 's128-r2', 's129-r2', 's130-r2', 's131-r2']) {
+      const file = path.join(kickoffs, `${id}.md`);
+      fs.writeFileSync(file, `# ${id}\n`);
+      fs.utimesSync(file, old, old);
+    }
+    const status = await hubStatusOf(w, 0, 'first');
+    equal(status.exit, 0, '1479: hub status runs: ' + status.text.slice(0, 300));
+    same(status.lines.filter(line => line.group === 'orphans').map(line => line.text), ['kickoffs/p7: no Run pointer names it'],
+      '1479: a wrapped pointer names its linked page, matching ids keep working, and only the unpointed page is listed');
+  } finally { await w.dispose(); }
+}
+
 async function section1478(): Promise<void> {
   const help = runCli(['capture', '--help']);
   equal(help.exit, 0, '1478: capture help');
@@ -1647,6 +2073,104 @@ function makeDevHub(ws: string, slug: string): void {
 
 /** A canonical Run pointer for a fixture Hub. */
 const runPointer = (slug: string, id: string, extra = '') => `- [ ] Run ${id}: [[projects/${slug}/kickoffs/${id}]]${extra}`;
+
+async function section1499(): Promise<void> {
+  const { spawnSync } = await import('node:child_process');
+  const { childEnv } = await import('../gate-env.ts');
+  const lib = await letterWorkspace('kickoff-subjects');
+  try {
+    const file = path.join(lib.root, 'kickoff.md');
+    fs.writeFileSync(file, [
+      '# Kickoff', 'Branch `int/x9`.', 'TRAIN: fixture', 'WHY NOW: retire the subject lint',
+      '- **Second read:** library-auditor reviews the checker.',
+      'OWNS PATHS:', '- `kernel/src/kickoffcheck.ts`', 'STAY OUT OF: everything else',
+      'ROWS:', '1. Change the checker.', '   Done when: the checks pass.',
+      'COMMANDS:', '- `git commit -m "A free-form subject"`', 'CHARTER: fixture', 'CLOSE:', '**Stop.**',
+    ].join('\n'));
+    for (const script of ['kernel/src/cli.ts', 'tools/kickoff-check.mts']) {
+      const args = script.startsWith('kernel') ? ['kickoff', 'check', file, '--workspace', lib.ws] : [file];
+      const ran = spawnSync(process.execPath, [path.join(PROGRAM_ROOT, script), ...args], {
+        cwd: lib.root, encoding: 'utf8', timeout: 60000, env: { ...childEnv(),
+          HOME: lib.root, USERPROFILE: lib.root, APPDATA: lib.root, LOCALAPPDATA: lib.root, DESKPOST_GATE_DIR: lib.root },
+      });
+      equal(ran.status, 0, `1499: ${script} accepts a free-form example subject: ${ran.stdout}${ran.stderr}`);
+    }
+  } finally { await lib.dispose(); }
+}
+
+async function section1481(): Promise<void> {
+  // THE DESK'S OTHER-SEAT FIELDS, ITS USAGE AND A SHARED OPEN OF AN UNKNOWN SLUG (kickoffs/s236 rows 11, 13 and 16).
+  const w = await letterWorkspace('s236-desk-fields');
+  try {
+    // Row 13: the overview is JSON, said once, with no optional format switch; --json still works.
+    const help = w.cli(0, ['desk', '--help']);
+    equal(help.exit, 0, '1481: desk help runs');
+    check(help.stdout.includes('always as JSON') && !/library desk [^\n]*\[--json\]/.test(help.stdout), '1481: desk help names JSON and no --json switch: ' + help.stdout);
+    const asJson = w.cli(0, ['desk', '--seat', 'first', '--json']);
+    equal(asJson.exit, 0, '1481: desk --json still runs: ' + asJson.stderr);
+    check(typeof JSON.parse(asJson.stdout) === 'object', '1481: desk --json prints JSON');
+
+    // Row 16: a games seat sees no Deskpost front car, and every seat's pending count matches seat cards.
+    equal(w.cli(0, ['hub', 'new', 'third', '--title', 'third', '--json']).exit, 0, '1481: third Hub');
+    const third = w.cli(0, ['seat', 'start', 'third', '--project', 'third', '--no-launch']);
+    equal(third.exit, 0, '1481: a free third seat: ' + third.stderr);
+    const registryFile = path.join(w.ws, '.claude', 'seats', '_registry.json');
+    const registry = JSON.parse(fs.readFileSync(registryFile, 'utf8').replace(/^﻿/, '')) as { seats: Record<string, unknown>[] };
+    for (const row of registry.seats) {
+      if (row['seat'] === 'first') Object.assign(row, { department: 'deskpost', role: 'orchestrator' });
+      if (row['seat'] === 'third') Object.assign(row, { department: 'games', role: 'performer' });
+    }
+    fs.writeFileSync(registryFile, JSON.stringify(registry, null, 2));
+    const train = w.cli(0, ['train', 'car', 'car:front', '--opened']);
+    equal(train.exit, 0, '1481: the first seat opens a car: ' + train.stderr);
+    w.capture(1, ['--for', 'first', '--title', 'For first']);
+    w.capture(0, ['--for', 'third', '--title', 'For third']);
+    const desk = (seat: string) => w.json(w.cli(0, ['desk', '--seat', seat, '--json']));
+    const cards = w.json(w.cli(0, ['seat', 'cards', '--all', '--json']));
+    const pendingOf = (seat: string): unknown => {
+      let found: unknown;
+      const walk = (value: unknown): void => {
+        if (found !== undefined || value === null || typeof value !== 'object') return;
+        if (!Array.isArray(value) && (value as Record<string, unknown>)['seat'] === seat && 'pending_letters' in value) { found = (value as Record<string, unknown>)['pending_letters']; return; }
+        for (const child of Object.values(value)) walk(child);
+      };
+      walk(cards);
+      return found;
+    };
+    const firstDesk = desk('first');
+    const thirdDesk = desk('third');
+    equal(firstDesk['train']?.['front_car']?.['place'], 'car:front', '1481: the train keeper\'s department sees its front car');
+    check(thirdDesk['train'] == null, '1481: a games seat sees no Deskpost train: ' + JSON.stringify(thirdDesk['train']));
+    equal(pendingOf('first'), 1, '1481: seat cards counts the held seat\'s letter');
+    equal(pendingOf('third'), 1, '1481: seat cards counts the free seat\'s letter');
+    equal(firstDesk['this_seat']?.['pending_letters'], pendingOf('first'), '1481: a held seat\'s Desk gives the seat cards count');
+    equal(thirdDesk['this_seat']?.['pending_letters'], pendingOf('third'), '1481: a free seat\'s Desk gives the seat cards count');
+    check(!JSON.stringify(thirdDesk).includes('For third'), '1481: no letter title on the free seat\'s Desk');
+
+    // Row 11: with a readable shared storage, a slug its Book Catalog does not list is refused and the Desk is unchanged.
+    const share = path.join(w.root, 'share');
+    for (const catalog of ['books', 'projects']) fs.mkdirSync(path.join(share, catalog), { recursive: true });
+    fs.writeFileSync(path.join(share, 'books', 'README.md'), '# Books\n\n## Open a Book\n\n- [[books/known/wiki/_book|Known]] - a listed Book.\n');
+    fs.writeFileSync(path.join(share, 'projects', 'README.md'), '# Projects\n');
+    const markerFile = path.join(w.ws, '.library', 'workspace.json');
+    const marker = JSON.parse(fs.readFileSync(markerFile, 'utf8').replace(/^﻿/, '')) as Record<string, unknown>;
+    marker['connections'] = { basic_memory: { url: 'http://127.0.0.1:9/mcp', collection_id: '22222222-2222-4222-8222-222222222222', collection_name: 'fixture', storage: share } };
+    fs.writeFileSync(markerFile, JSON.stringify(marker, null, 2));
+    const { deskFilePath } = await import('../../src/seatdesk.ts');
+    const deskBooks = deskFilePath(path.join(w.ws, '.claude'), 'first', 'books');
+    const deskBytes = () => fs.existsSync(deskBooks) ? fs.readFileSync(deskBooks, 'utf8') : '';
+    const before = deskBytes();
+    const shelfNamed = w.cli(0, ['desk', 'open', 'book', 'letters', '--location', 'shared', '--seat', 'first']);
+    check(shelfNamed.exit !== 0 && (shelfNamed.stdout + shelfNamed.stderr).includes('deskpost desk open book letters --location shelf'),
+      '1481: an unlisted shared slug names the Shelf Book of that slug: ' + shelfNamed.stdout + shelfNamed.stderr);
+    const nowhere = w.cli(0, ['desk', 'open', 'book', 'nowhere', '--location', 'shared', '--seat', 'first']);
+    check(nowhere.exit !== 0 && (nowhere.stdout + nowhere.stderr).includes("lists no Book 'nowhere'") && !(nowhere.stdout + nowhere.stderr).includes('--location shelf'),
+      '1481: an unlisted slug with no Shelf Book is refused without a Shelf route: ' + nowhere.stderr);
+    equal(deskBytes(), before, '1481: the refused opens leave the Desk byte-identical');
+    const known = w.cli(0, ['desk', 'open', 'book', 'known', '--location', 'shared', '--seat', 'first']);
+    equal(known.exit, 0, '1481: a listed shared slug still opens: ' + known.stderr);
+  } finally { await w.dispose(); }
+}
 
 async function section1500(): Promise<void> {
   const w = await letterWorkspace('s213-queue-cap');
@@ -1796,87 +2320,22 @@ async function section1505(): Promise<void> {
   } finally { await w.dispose(); }
 }
 
-/**
- * A builder Hub at the end of a unit, for `kickoff next` (kickoffs/s213 rows 8 and 11): the finished Kickoff's ticked
- * pointer, its attempt page with a Handback, this session's closeout record, and the next pointer with its page hash.
- * Each part can be rewritten by the case that tests it; `reset` puts every part back to a chained, done state.
- */
-async function chainFixture(w: Awaited<ReturnType<typeof letterWorkspace>>) {
-  const { readSeatRegistry } = await import('../../src/desk.ts');
-  const { pageComparisonSha256 } = await import('../../src/sha.ts');
-  const hubDir = path.join(w.ws, 'collection', 'projects', 'first');
-  const hubFile = path.join(hubDir, '_project.md');
-  const original = fs.readFileSync(hubFile, 'utf8');
-  const session = '14000000-0000-4000-8000-000000000001';
-  w.activity('first', {});
-  const seatId = readSeatRegistry(path.join(w.ws, '.claude')).find(row => row.seat === 'first')!.seatId;
-  const closeoutFile = path.join(w.ws, 'internal', 'checkpoints', seatId, `${session}.json`);
-  const kickoff = (id: string, chain: boolean) => {
-    fs.mkdirSync(path.join(hubDir, 'kickoffs'), { recursive: true });
-    fs.writeFileSync(path.join(hubDir, 'kickoffs', `${id}.md`), kickoffText(id, `Revision: **r1**.\n${chain ? 'CHAIN: yes\n' : ''}\n`));
-  };
-  const pageSha = (id: string) => pageComparisonSha256(fs.readFileSync(path.join(hubDir, 'kickoffs', `${id}.md`), 'utf8'));
-  const setNext = (lines: string[]) => {
-    fs.writeFileSync(hubFile, original.replace(/^## Next[ \t]*\r?\n/m, `## Next\n\n${lines.join('\n')}\n`));
-    makeDevHub(w.ws, 'first');
-  };
-  const pointer = (id: string, sha = pageSha(id)) => `- [ ] Run ${id}: [[projects/first/kickoffs/${id}]] (r1, sha256 \`${sha}\`, posted)`;
-  const handback = (outcome: string) => {
-    fs.mkdirSync(path.join(hubDir, 'notes'), { recursive: true });
-    fs.writeFileSync(path.join(hubDir, 'notes', '2026-11-17-f1-a1.md'), `# f1 attempt 1\n\n## Run\n\n- State: done.\n\n## Handback\n\nOutcome: ${outcome}\nRan: kickoffs/f1 r1\n`);
-  };
-  // The session's record holds the attempt page it wrote (kickoffs/s213-r3 row 3): that is how kickoff next knows the finished unit.
-  const attemptWrite = (page = 'notes/2026-11-17-f1-a1') => ({ kind: 'hub', name: 'first', page, at: Date.now() });
-  const closeout = (state: string, writes: Record<string, unknown>[] = [attemptWrite()]) => {
-    fs.mkdirSync(path.dirname(closeoutFile), { recursive: true });
-    const at = Date.now();
-    fs.writeFileSync(closeoutFile, JSON.stringify({ schema: 1, seatId, conversation: session, tracking: false, writes, seen: [], trouble: [],
-      request: null, savedAt: at, savedWrites: 0, closedOutAt: state === 'done' ? at : null, saveState: 'saved', closeout: state,
-      gaps: [], waits: state === 'waits' ? ['a Hub write'] : [], saveGaps: [], saveWaits: [], turnsSince: 0 }));
-  };
-  const reset = () => {
-    kickoff('f1', true); kickoff('n1', true);
-    setNext(['- [x] Run f1: [[projects/first/kickoffs/f1]] (r1, done)', pointer('n1')]);
-    handback('done'); closeout('done');
-  };
-  const next = (context: string, compacted = false): Record<string, string | number> => {
-    const ran = w.cli(0, ['kickoff', 'next', '--context', context, ...(compacted ? ['--compacted'] : []), '--json']);
-    try { return { exit: ran.exit, ...JSON.parse(ran.stdout) as Record<string, string> }; } catch { return { exit: ran.exit, decision: 'unreadable', reason: ran.stdout + ran.stderr }; }
-  };
-  return { kickoff, pointer, setNext, handback, closeout, attemptWrite, reset, next, closeoutFile, hubDir };
-}
-
 async function section1506(): Promise<void> {
-  const w = await letterWorkspace('s213-kickoff-next');
+  const w = await letterWorkspace('w73-kickoff-next');
   try {
-    const c = await chainFixture(w);
-    const cases: [string, () => void, RegExp, string?, boolean?][] = [
-      ['parked', () => c.handback('parked'), /Outcome: parked/],
-      ['stopped', () => c.handback('stopped'), /Outcome: stopped/],
-      ['closeout incomplete', () => c.closeout('waits'), /closeout/],
-      ['CHAIN missing on the finished', () => c.kickoff('f1', false), /kickoffs\/f1 does not say CHAIN: yes/],
-      ['CHAIN missing on the next', () => { c.kickoff('n1', false); c.setNext(['- [x] Run f1: [[projects/first/kickoffs/f1]] (r1, done)', c.pointer('n1')]); }, /kickoffs\/n1 does not say CHAIN: yes/],
-      ['hash mismatch', () => c.setNext(['- [x] Run f1: [[projects/first/kickoffs/f1]] (r1, done)', c.pointer('n1', '0'.repeat(64))]), /sha256/],
-      ['no next pointer', () => c.setNext(['- [x] Run f1: [[projects/first/kickoffs/f1]] (r1, done)']), /no next pending Run pointer/],
-      ['exactly 60%', () => {}, /60%/, '60'],
-      ['unknown with --compacted', () => {}, /compact/, 'unknown', true],
-      ['--compacted', () => {}, /compact/, '59', true],
-    ];
-    for (const [label, breakIt, reason, context = '59', compacted = false] of cases) {
-      c.reset();
-      const start = c.next('59');
-      check(start.exit === 0 && start['decision'] === 'start' && start['id'] === 'n1', `1506 (${label}): a done, chained pair at 59% starts n1: ${JSON.stringify(start)}`);
-      breakIt();
-      const stop = c.next(context, compacted);
-      check(stop.exit === 0 && stop['decision'] === 'stop' && reason.test(String(stop['reason'])), `1506 (${label}): stops naming the reason: ${JSON.stringify(stop)}`);
+    const help = w.cli(0, ['kickoff', 'next', '--help']);
+    equal(help.exit, 0, '1506: help succeeds');
+    check(help.stdout.includes('always answers stop') && !/--context|--compacted/.test(help.stdout), '1506: help describes the stop command');
+    for (const args of [[], ['--context', 'unknown', '--compacted', '--json']]) {
+      const ran = w.cli(0, ['kickoff', 'next', ...args]);
+      equal(ran.exit, 0, '1506: next succeeds with default or legacy arguments');
+      same(w.json(ran), { decision: 'stop', reason: 'Each Kickoff ends at its handback; Eric starts the next with Run <id>.' }, '1506: each next invocation stops');
     }
-    c.reset();
-    const unknown = c.next('unknown');
-    check(unknown.exit === 0 && unknown['decision'] === 'start' && unknown['id'] === 'n1', `1506: an unknown reading starts n1: ${JSON.stringify(unknown)}`);
-    const percent = c.next('59%');
-    equal(percent['decision'], 'start', '1506: a reading written with % is read the same');
-    const bad = w.cli(0, ['kickoff', 'next', '--context', 'lots', '--json']);
-    check(bad.exit !== 0, '1506: a context that is neither a percent nor unknown is refused');
+    const refused = w.cli(0, ['kickoff', 'next', '--no-such-flag', '--json']);
+    equal(refused.exit, 1, '1506: next refuses an undeclared flag');
+    same(JSON.parse(refused.stdout), {
+      status: 'refused', refusal: refused.stderr.trimEnd(), verb: 'kickoff', action: 'next',
+    }, '1506: next prints the refusal object');
   } finally { await w.dispose(); }
 }
 
@@ -1886,32 +2345,21 @@ async function section1507(): Promise<void> {
     : name === 'OWNS PATHS' ? 'OWNS PATHS:\n- `kernel/a.ts`' : name + ': filled').join('\n');
   const page = (chain: string | null) => `# x1 kickoff: a fixture\n\nx1, AT seat. author_seat: lead.\nRevision: **r1**.\n${chain === null ? '' : chain + '\n'}\n${body}\n`;
   const problems = (chain: string | null) => kc.kickoffVerdict(page(chain), { adrFiles: [] }).problems;
-  same(problems('CHAIN: yes'), [], '1507: CHAIN: yes in the header is accepted');
-  same(problems(null), [], '1507: no CHAIN line is accepted, and means no');
-  for (const bad of ['CHAIN: maybe', 'CHAIN: Yes', 'CHAIN: no', 'CHAIN:yes']) {
-    const found = problems(bad);
-    check(found.length === 1 && found[0]!.includes('CHAIN: yes') && found[0]!.includes(bad), `1507: ${bad} is refused naming the form: ${JSON.stringify(found)}`);
-  }
-  same(kc.chainHeader(page('CHAIN: yes')), 'yes', '1507: chainHeader reads yes');
-  same(kc.chainHeader(page(null)), 'absent', '1507: chainHeader reads absent');
-  same(kc.chainHeader(page(null).replace('CLOSE: **Stop.**', 'CHAIN: yes\nCLOSE: **Stop.**')), 'absent', '1507: a CHAIN line below the header is not the header line');
-  const template = fs.readFileSync(path.join(PROGRAM_ROOT, 'docs', 'kickoff-template.md'), 'utf8');
-  check(/`CHAIN: yes`/.test(template) && /absent means no/i.test(template), '1507: the template names the optional CHAIN: yes line and that absent means no');
+  same(problems('CHAIN: yes'), problems(null), '1507: a legacy header has no effect on the checker');
+  same(problems('CHAIN: no'), [], '1507: an old CHAIN line is harmless');
 }
 
-/** What the loop docs must say about the queue and chaining (kickoffs/s213 rows 10 and 24), as problem lines. */
+/** How a Kickoff starts, as the builder's guide states it once (kickoffs/s240 row 1). */
+const LOOP_DOC_START = "Eric starts each Kickoff with `Run <id>`; the builder runs `deskpost kickoff check --open <id>` for queue order, then compares the page's hash with the Run pointer's sha256 (step 2) before it records Eric's standing yes.";
+
+/** What the loop docs must say about the queue and how a Kickoff starts (kickoffs/s213 rows 10 and 24, s240 row 4), as problem lines. */
 function loopDocProblems(docs: { session: string; orchestrator: string; hubDesign?: string }): string[] {
   const problems: string[] = [];
   const need = (doc: string, text: string, what: string) => { if (!doc.replace(/\s+/g, ' ').includes(text)) problems.push(`${what} does not say: ${text}`); };
   const s = docs.session;
-  need(s, '**A Kickoff starts in a fresh session, with one exception:**', 'dev-session-loop.md');
-  need(s, '**The one exception is a chained start**', 'dev-session-loop.md');
+  need(s, LOOP_DOC_START, 'dev-session-loop.md');
   need(s, 'deskpost kickoff check --open <id>', 'dev-session-loop.md');
-  need(s, 'deskpost kickoff next --context <percent|unknown> [--compacted] --json', 'dev-session-loop.md');
-  need(s, 'its own row 0 from its own pinned base', 'dev-session-loop.md');
-  if (s.includes('**A Kickoff starts in a fresh session:**')) problems.push('dev-session-loop.md still holds the unconditional fresh-session sentence');
   need(docs.orchestrator, 'A builder Hub queues up to three Kickoffs', 'dev-loop-orchestrator.md');
-  need(docs.orchestrator, 'write `CHAIN: yes` in a Kickoff\'s header only for a Kickoff on another branch', 'dev-loop-orchestrator.md');
   need(docs.orchestrator, 'replaces the old pointer where it stands', 'dev-loop-orchestrator.md');
   if (docs.hubDesign !== undefined) {
     for (const text of ['`hub edit --mode close-item`', '`deskpost hub status <slug>`', 'queue of up to three', 'refuses an added or replaced top-level item']) {
@@ -1924,13 +2372,17 @@ function loopDocProblems(docs: { session: string; orchestrator: string; hubDesig
 async function section1508(): Promise<void> {
   const read = (name: string) => fs.readFileSync(path.join(PROGRAM_ROOT, 'docs', name), 'utf8');
   const docs = { session: read('dev-session-loop.md'), orchestrator: read('dev-loop-orchestrator.md'), hubDesign: read('project-hub-design.md') };
-  same(loopDocProblems(docs), [], '1508: the loop docs state the queue, the fresh-session exception and the chain rule');
+  same(loopDocProblems(docs), [], '1508: the loop docs state the queue and how a Kickoff starts');
   const noCheck = { ...docs, hubDesign: docs.hubDesign.replace(/`deskpost hub status <slug>`/g, 'hub status') };
   check(loopDocProblems(noCheck).some(line => line.startsWith('project-hub-design.md')), '1508: a design page without the hub status sentence fails the check');
-  const old = { ...docs, session: docs.session.replace('**A Kickoff starts in a fresh session, with one exception:**', '**A Kickoff starts in a fresh session:**') };
-  check(loopDocProblems(old).some(line => line.includes('unconditional fresh-session sentence')), '1508: the old unconditional sentence fails the check');
-  const noChain = { ...docs, orchestrator: docs.orchestrator.replace(/CHAIN: yes/g, 'CHAIN') };
-  check(loopDocProblems(noChain).length > 0, '1508: an orchestrator page without the chain rule fails the check');
+  const flat = (doc: string) => doc.replace(/\s+/g, ' ');
+  const noStart = { ...docs, session: flat(docs.session).replace(LOOP_DOC_START, '') };
+  check(flat(docs.session).includes(LOOP_DOC_START) && noStart.session !== flat(docs.session), '1508: the start-sentence mutation removed nothing');
+  check(loopDocProblems(noStart).includes(`dev-session-loop.md does not say: ${LOOP_DOC_START}`), '1508: a builder guide without the start sentence fails the check by name');
+  const queue = 'A builder Hub queues up to three Kickoffs';
+  const noQueue = { ...docs, orchestrator: docs.orchestrator.replace(queue, 'A builder Hub holds Kickoffs') };
+  check(noQueue.orchestrator !== docs.orchestrator, '1508: the queue-sentence mutation removed nothing');
+  check(loopDocProblems(noQueue).includes(`dev-loop-orchestrator.md does not say: ${queue}`), '1508: an orchestrator page without the queue sentence fails the check by name');
 }
 
 /** A fixture Hub for close-item (kickoffs/s213 rows 12 to 16): the root's Now and Next set by hand, and its readers. */
@@ -2114,8 +2566,16 @@ async function section1515(): Promise<void> {
     writeTrain(w.ws, [['open-thing', 'open', 'car:one'], ['done-thing', 'done', 'car:one']], 'car:one');
     const letter = String(w.capture(1, ['--for', 'first', '--title', 'A question'])['page']);
     closeFixture(w, ['- [ ] Waits on `open-thing`', '- [ ] Waits on `done-thing`', '- [ ] Review kickoffs/s0', `- [ ] Answer ${letter}`],
-      ['- [x] Run s0: [[projects/first/kickoffs/s0]] (r1)', '- [ ] Run s1: [[projects/first/kickoffs/s1]] (r1)']);
+      ['- [x] Run s0: [[projects/first/kickoffs/s0]] (r1)', runPointer('first', 's1'),
+        '<!-- - [ ] Run hidden: [[projects/first/kickoffs/hidden]] -->', '```', runPointer('first', 'example'), '```',
+        '- [ ] Run a1:', '  [[projects/first/kickoffs/a1-r2|Revised Kickoff]]', '- [ ] Run unlinked: no page given']);
     makeDevHub(w.ws, 'first');
+    const json = w.json(w.cli(0, ['hub', 'status', 'first', '--json']));
+    same(json['pending_runs'], [
+      { id: 's1', page: 'projects/first/kickoffs/s1' },
+      { id: 'a1', page: 'projects/first/kickoffs/a1-r2' },
+      { id: 'unlinked', page: null },
+    ], '1515: pending Run pointers carry their actual link targets in page order');
     const status = await hubStatusOf(w, 0, 'first');
     equal(status.exit, 0, '1515: hub status runs: ' + status.text.slice(0, 300));
     const said = (text: string, source: string) => check(status.lines.some(line => line.text === text && line.source === source), `1515: says "${text}" from ${source}: ${JSON.stringify(status.lines)}`);
@@ -2138,7 +2598,26 @@ async function section1516(): Promise<void> {
   try {
     writeTrain(w.ws, [['open-thing', 'open', 'car:one']], null);
     const letter = String(w.capture(1, ['--for', 'first', '--title', 'A question'])['page']);
+    const plant = (title: string, date: string, change: (content: string) => string) => {
+      const page = String(w.capture(1, ['--for', 'first', '--title', title])['page']);
+      const file = w.file(page);
+      fs.writeFileSync(file, change(fs.readFileSync(file, 'utf8').replace(/^captured:.*$/m, `captured: ${date}`)));
+      return page;
+    };
+    const oldest = '2026-01-02T00:00:00Z';
+    const earlier = plant('Earlier question', oldest, content => content);
+    plant('Malformed letter', '2025-01-01T00:00:00Z', content => content.replace('review: pending', 'review: pending\nreview: pending'));
+    plant('Reopened letter', '2025-01-02T00:00:00Z', content => content.replace('review: pending', 'review: pending\nanswered_by: notes/prior'));
+    plant('Former seat letter', '2025-01-03T00:00:00Z', content => content.replace(/^for_seat_id:.*$/m, `for_seat_id: ${'f'.repeat(32)}`)); // gitleaks:allow (a value this test plants)
+    const listed = w.json(w.cli(0, ['letters', 'list', '--json']));
+    equal(listed['count'], 2, '1516: letters list counts only the two eligible letters');
+    same(listed['letters'].filter((row: { reopened?: boolean }) => !row.reopened).map((row: { page: string }) => row.page),
+      [earlier, letter], '1516: only the eligible letters appear as open, oldest first');
+    equal(listed['letters'][0]?.captured, oldest, '1516: letters list has the expected oldest eligible date');
     closeFixture(w, [`- [ ] Answer ${letter}`], []);
+    const summary = `${listed['count']} open for first, the oldest from ${listed['letters'][0]?.captured}`;
+    same((await hubStatusOf(w, 0, 'first')).lines.filter(line => line.group === 'letters').map(line => line.text), [summary],
+      '1516: Hub status agrees with letters list');
     // A Hub not open on this Desk: one line, and the view still answers.
     const closedHub = await hubStatusOf(w, 0, 'second');
     equal(closedHub.exit, 0, '1516: a closed Hub does not refuse the view');
@@ -2150,7 +2629,8 @@ async function section1516(): Promise<void> {
     const closedLetters = await hubStatusOf(w, 0, 'first');
     equal(closedLetters.exit, 0, '1516: a closed letters Book does not refuse the view');
     check(!closedLetters.lines.some(line => line.text.startsWith('letter ')), '1516: no letter is listed one by one');
-    check(closedLetters.lines.some(line => /^letters: closed on this Desk; 1 open for first, the oldest from /.test(line.text)), '1516: letters are a count and the oldest date: ' + JSON.stringify(closedLetters.lines));
+    same(closedLetters.lines.filter(line => line.group === 'letters').map(line => line.text), [`letters: closed on this Desk; ${summary}`],
+      '1516: a closed Book keeps the same eligible count and oldest date');
   } finally { await w.dispose(); }
 }
 
@@ -2183,11 +2663,18 @@ async function section1518(): Promise<void> {
   const w = await letterWorkspace('s213-hub-status-width');
   try {
     writeTrain(w.ws, [['a-very-long-train-item-identifier-that-runs-on-and-on-past-the-edge', 'open', 'car:a-very-long-car-name-too']], 'car:a-very-long-car-name-too');
-    closeFixture(w, ['- [ ] Waits on `a-very-long-train-item-identifier-that-runs-on-and-on-past-the-edge`'], ['- [ ] Run s1: [[projects/first/kickoffs/s1]]']);
+    const id = 's123-with-a-long-but-readable-kickoff-name';
+    closeFixture(w, ['- [ ] Waits on `a-very-long-train-item-identifier-that-runs-on-and-on-past-the-edge`'], [runPointer('first', id)]);
     const status = await hubStatusOf(w, 0, 'first');
     equal(status.exit, 0, '1518: hub status runs');
     const wide = status.text.split(/\r?\n/).filter(line => line.length > 69);
     same(wide, [], '1518: every terminal line is at most 69 columns');
+    const action = `first: ${id}, waiting for you to start the seat and say yes.`;
+    check(status.lines.some(line => line.group === 'needs-you' && line.text === action), '1518: JSON holds the full action');
+    const rendered = status.text.split(/\r?\nNeeds you\r?\n/)[1]?.split(/\r?\n\r?\n/)[0]?.split(/\r?\n/) ?? [];
+    check(rendered.length > 1 && rendered[0]!.startsWith('  ') && rendered.slice(1).every(line => line.startsWith('    ')),
+      '1518: the action wraps onto indented continuation lines');
+    same(rendered.flatMap(line => line.trim().split(/\s+/)), action.split(' '), '1518: the full action is printed without splitting words');
     check(status.lines.length > 5 && status.lines.every(line => typeof line.source === 'string' && line.source.length > 0), '1518: every --json line names its source');
     const { fitLine } = await import('../../src/hubstatus.ts');
     equal(fitLine('x'.repeat(80)).length, 69, '1518: a long line is cut to 69 columns');
@@ -2294,29 +2781,6 @@ async function section1525(): Promise<void> {
   } finally { await w.dispose(); }
 }
 
-async function section1526(): Promise<void> {
-  const w = await letterWorkspace('s213r2-kickoff-next-closeout');
-  try {
-    const c = await chainFixture(w);
-    const record = () => JSON.parse(fs.readFileSync(c.closeoutFile, 'utf8')) as Record<string, unknown>;
-    const rewrite = (change: Record<string, unknown>) => fs.writeFileSync(c.closeoutFile, JSON.stringify({ ...record(), ...change }));
-    c.reset();
-    const start = c.next('42');
-    check(start['decision'] === 'start' && start['id'] === 'n1', '1526: a finished closeout still starts n1: ' + JSON.stringify(start));
-    for (const [label, change, shown] of [
-      ['done with no closedOutAt', { closeout: 'done', closedOutAt: null }, /closeout: done, with no closedOutAt/],
-      ['done with closedOutAt missing', { closeout: 'done', closedOutAt: undefined }, /closeout: done, with no closedOutAt/],
-      ['done with a closedOutAt that is no number', { closeout: 'done', closedOutAt: 'yesterday' }, /closeout: done, with no closedOutAt/],
-      ['stale', { closeout: 'stale' }, /closeout: stale/],
-    ] as [string, Record<string, unknown>, RegExp][]) {
-      c.reset();
-      rewrite(change);
-      const stop = c.next('42');
-      check(stop['decision'] === 'stop' && shown.test(String(stop['reason'])), `1526 (${label}): stops naming what the record shows: ${JSON.stringify(stop)}`);
-    }
-  } finally { await w.dispose(); }
-}
-
 async function section1527(): Promise<void> {
   const w = await letterWorkspace('s213r2-queue-case');
   try {
@@ -2336,30 +2800,10 @@ async function section1527(): Promise<void> {
   } finally { await w.dispose(); }
 }
 
-async function section1528(): Promise<void> {
-  const kc = await import('../../src/kickoffcheck.ts');
-  const body = kc.KNOWN_SECTIONS.map(name => name === 'ROWS' ? 'ROWS:\n1. Change.\n   Done when: checked.' : name === 'CLOSE' ? 'CLOSE: **Stop.**'
-    : name === 'OWNS PATHS' ? 'OWNS PATHS:\n- `kernel/a.ts`' : name + ': filled').join('\n');
-  const page = (header: string[]) => `# x1 kickoff: a fixture\n\nx1, AT seat. author_seat: lead.\nRevision: **r1**.\n${header.map(line => line + '\n').join('')}\n${body}\n`;
-  const problems = (header: string[]) => kc.kickoffVerdict(page(header), { adrFiles: [] }).problems;
-  same(problems(['CHAIN: yes']), [], '1528: one CHAIN: yes line is accepted');
-  for (const [label, header, line] of [
-    ['a second CHAIN: yes', ['CHAIN: yes', 'A header line between.', 'CHAIN: yes'], 'CHAIN: yes'],
-    ['CHAIN: no after CHAIN: yes', ['CHAIN: yes', 'CHAIN: no'], 'CHAIN: no'],
-    ['a malformed line after CHAIN: yes', ['CHAIN: yes', 'CHAIN:yes'], 'CHAIN:yes'],
-  ] as [string, string[], string][]) {
-    const found = problems(header);
-    const at = 5 + header.lastIndexOf(line);
-    check(found.length === 1 && found[0]!.startsWith(`line ${at}: "${line}"`), `1528: ${label} is refused naming line ${at}: ${JSON.stringify(found)}`);
-    check(typeof kc.chainHeader(page(header)) === 'object', `1528: chainHeader does not read ${label} as yes`);
-  }
-}
-
 async function section1529(): Promise<void> {
   const w = await letterWorkspace('s213r2-kickoff-next-reads');
   try {
     makeDevHub(w.ws, 'first');
-    const c = await chainFixture(w);
     const vault = path.join(w.root, 'vault');
     for (const folder of ['.obsidian', 'Librarian']) fs.mkdirSync(path.join(vault, folder), { recursive: true });
     const preview = w.json(w.cli(0, ['vault', 'connect', vault, '--preflight', '--json']));
@@ -2367,10 +2811,15 @@ async function section1529(): Promise<void> {
     const page = path.join(vault, 'Librarian', 'needs-you.md');
     equal(w.cli(0, ['needs-you', '--write', '--json']).exit, 0, '1529: the needs-you page is written');
     // The queue changes by hand, so a refresh would now rewrite the page.
-    c.reset();
+    const hub = path.join(w.ws, 'collection', 'projects', 'first', '_project.md');
+    const original = fs.readFileSync(hub, 'utf8');
+    fs.writeFileSync(hub, original.replace(/^## Next[ \t]*$/m, '## Next\n\n' + runPointer('first', 'n1')));
     const bytes = fs.readFileSync(page);
-    const next = c.next('42');
-    check(next['decision'] === 'start', '1529: kickoff next answers: ' + JSON.stringify(next));
+    equal(w.cli(0, ['kickoff', 'check', '--open', 'n1']).exit, 0, '1529: the open check sees the new pointer');
+    check(fs.readFileSync(page).equals(bytes), '1529: kickoff check left Librarian/needs-you.md unchanged');
+    const next = w.cli(0, ['kickoff', 'next']);
+    equal(next.exit, 0, '1529: the compatibility command succeeds');
+    equal(w.json(next).decision, 'stop', '1529: the compatibility command stops');
     check(fs.readFileSync(page).equals(bytes), '1529: kickoff next left Librarian/needs-you.md unchanged');
     // The control: the page was stale, so a refreshing write does change it.
     equal(w.cli(0, ['needs-you', '--write', '--json']).exit, 0, '1529: the control write runs');
@@ -2395,108 +2844,6 @@ async function section1530(): Promise<void> {
     const decision = add('Decisions', '- 2026-11-17: no link here');
     check(decision.exit !== 0 && /wording[^.]* in a dated record/.test(decision.stdout + decision.stderr) && !(decision.stdout + decision.stderr).includes('--mode close-item'), '1530: the Decisions refusal names the dated record and no close-item: ' + (decision.stdout + decision.stderr).slice(0, 400));
     check(!remedy("On a dev Hub, a ## Decisions entry is a one-line pointer. Put the decision's wording in a dated record page and link it here. Nothing was written."), '1530: the control: the old Decisions refusal fails the check');
-  } finally { await w.dispose(); }
-}
-
-async function section1531(): Promise<void> {
-  const w = await letterWorkspace('s213r3-kickoff-next-exact-closeout');
-  try {
-    const c = await chainFixture(w);
-    const record = () => JSON.parse(fs.readFileSync(c.closeoutFile, 'utf8')) as Record<string, unknown>;
-    const rewrite = (change: Record<string, unknown>) => fs.writeFileSync(c.closeoutFile, JSON.stringify({ ...record(), ...change }));
-    c.reset();
-    const start = c.next('42');
-    check(start['decision'] === 'start' && start['id'] === 'n1', '1531: a finished closeout still starts n1: ' + JSON.stringify(start));
-    for (const [label, change, shown] of [
-      ['"done yesterday" with no closedOutAt', { closeout: 'done yesterday', closedOutAt: undefined }, /closeout: done yesterday/],
-      ['"done yesterday" with a finite closedOutAt', { closeout: 'done yesterday' }, /closeout: done yesterday/],
-      ['done with closedOutAt "soon"', { closeout: 'done', closedOutAt: 'soon' }, /closeout: done, with no closedOutAt/],
-      ['done with closedOutAt null', { closeout: 'done', closedOutAt: null }, /closeout: done, with no closedOutAt/],
-    ] as [string, Record<string, unknown>, RegExp][]) {
-      c.reset();
-      rewrite(change);
-      const stop = c.next('42');
-      check(stop['decision'] === 'stop' && shown.test(String(stop['reason'])), `1531 (${label}): stops naming the closeout: ${JSON.stringify(stop)}`);
-    }
-  } finally { await w.dispose(); }
-}
-
-async function section1532(): Promise<void> {
-  // The words come from the loop doc's own Handback line, so a word the doc adds fails this section until kickoff next knows it.
-  const doc = fs.readFileSync(path.join(PROGRAM_ROOT, 'docs', 'dev-session-loop.md'), 'utf8').replace(/\s+/g, ' ');
-  const line = /`Outcome: <([^>`]+)>`/.exec(doc)?.[1];
-  check(line !== undefined, '1532: docs/dev-session-loop.md holds the Handback line `Outcome: <...>`');
-  const words = (line ?? '').split('|').map(word => word.trim()).filter(Boolean);
-  check(words.length >= 2, '1532: the Outcome line names its words: ' + JSON.stringify(words));
-  const finishing = new Set(['pushed', 'published']);
-  const known = await import('../../src/kickoff.ts').then(m => [...(m.FINISHED_OUTCOMES ?? []), ...(m.STOPPING_OUTCOMES ?? [])] as string[], () => [] as string[]);
-  const w = await letterWorkspace('s213r3-kickoff-next-outcome-words');
-  try {
-    const c = await chainFixture(w);
-    for (const word of words) {
-      check(known.includes(word), `1532: kickoff next knows the loop doc's Outcome word "${word}": ${JSON.stringify(known)}`);
-      c.reset();
-      c.handback(word);
-      const answer = c.next('42');
-      if (finishing.has(word)) check(answer['decision'] === 'start' && answer['id'] === 'n1', `1532: Outcome: ${word} starts n1: ${JSON.stringify(answer)}`);
-      else check(answer['decision'] === 'stop' && String(answer['reason']).includes(`Outcome: ${word}`), `1532: Outcome: ${word} stops naming it: ${JSON.stringify(answer)}`);
-    }
-    for (const word of finishing) check(words.includes(word), `1532: the loop doc still gives the finishing word "${word}"`);
-    c.reset();
-    c.handback('landed');
-    const unknown = c.next('42');
-    check(unknown['decision'] === 'stop' && String(unknown['reason']).includes('Outcome: landed'), '1532: a word the doc does not give stops naming it: ' + JSON.stringify(unknown));
-  } finally { await w.dispose(); }
-}
-
-async function section1533(): Promise<void> {
-  const w = await letterWorkspace('s213r3-kickoff-next-finished-from-record');
-  try {
-    const c = await chainFixture(w);
-    const attemptPage = (id: string, outcome: string) => fs.writeFileSync(path.join(c.hubDir, 'notes', `2026-11-16-${id}-a1.md`), `# ${id} attempt 1\n\n## Handback\n\nOutcome: ${outcome}\nRan: kickoffs/${id} r1\n`);
-    // The finished unit's pointer closed away by close-item: only the next pointer is left.
-    c.reset();
-    c.setNext([c.pointer('n1')]);
-    const closed = c.next('42');
-    check(closed['decision'] === 'start' && closed['id'] === 'n1' && closed['finished'] === 'f1', '1533: with f1 closed away, the record names f1 and n1 starts: ' + JSON.stringify(closed));
-    // An older ticked unit above the queue is not taken as the finished one, even when it would chain.
-    c.reset();
-    c.kickoff('f0', true);
-    attemptPage('f0', 'pushed');
-    c.setNext(['- [x] Run f0: [[projects/first/kickoffs/f0]] (r1, done)', c.pointer('n1')]);
-    const older = c.next('42');
-    check(older['decision'] === 'start' && older['finished'] === 'f1' && older['attempt'] === 'notes/2026-11-17-f1-a1', '1533: the older ticked f0 is not taken as finished: ' + JSON.stringify(older));
-    // ...and when the record names f0's attempt page instead, f0 is the finished unit.
-    c.closeout('done', [c.attemptWrite('notes/2026-11-16-f0-a1')]);
-    const named = c.next('42');
-    check(named['decision'] === 'start' && named['finished'] === 'f0', '1533: the record decides which unit finished: ' + JSON.stringify(named));
-    // A record with no attempt-page write stops, naming why.
-    c.reset();
-    c.closeout('done', [{ kind: 'hub', name: 'first', page: '_project', at: Date.now() }]);
-    const none = c.next('42');
-    check(none['decision'] === 'stop' && /no attempt page/.test(String(none['reason'])), '1533: a record with no attempt-page write stops: ' + JSON.stringify(none));
-    // An attempt page on another Hub is not this seat's.
-    c.closeout('done', [{ kind: 'hub', name: 'second', page: 'notes/2026-11-17-f1-a1', at: Date.now() }]);
-    const elsewhere = c.next('42');
-    check(elsewhere['decision'] === 'stop' && /no attempt page/.test(String(elsewhere['reason'])), '1533: an attempt page on another Hub does not count: ' + JSON.stringify(elsewhere));
-    // Attempt pages of two units: the newest write names the finished unit, and the earlier one, finished, does not stop
-    // it (kickoffs/s213-r5 row 4; this expectation was a stop naming both until then).
-    attemptPage('f0', 'pushed');
-    c.closeout('done', [c.attemptWrite(), c.attemptWrite('notes/2026-11-16-f0-a1')]);
-    const two = c.next('42');
-    check(two['decision'] === 'start' && two['finished'] === 'f0' && two['attempt'] === 'notes/2026-11-16-f0-a1', '1533: attempt pages of two units read the newest write: ' + JSON.stringify(two));
-    // Two attempts of one unit in one session read the later one.
-    c.reset();
-    fs.writeFileSync(path.join(c.hubDir, 'notes', '2026-11-17-f1-a2.md'), '# f1 attempt 2\n\n## Handback\n\nOutcome: parked\nRan: kickoffs/f1 r1\n');
-    c.closeout('done', [c.attemptWrite(), c.attemptWrite('notes/2026-11-17-f1-a2')]);
-    const later = c.next('42');
-    check(later['decision'] === 'stop' && /f1-a2/.test(String(later['reason'])) && /Outcome: parked/.test(String(later['reason'])), '1533: the later attempt of one unit is read: ' + JSON.stringify(later));
-    fs.rmSync(path.join(c.hubDir, 'notes', '2026-11-17-f1-a2.md'));
-    // The finished unit's pointer still pending is no finished unit.
-    c.reset();
-    c.setNext([c.pointer('f1'), c.pointer('n1')]);
-    const pending = c.next('42');
-    check(pending['decision'] === 'stop' && /Run f1 is still pending/.test(String(pending['reason'])), '1533: a finished unit whose pointer is still pending stops: ' + JSON.stringify(pending));
   } finally { await w.dispose(); }
 }
 
@@ -2526,107 +2873,6 @@ async function section1534(): Promise<void> {
     equal(add('Decisions', '- 2026-11-18: another short one ([[projects/first/notes/decision-3]])').exit, 0, '1534: an existing paragraph left as it is is not judged');
     // ## Now and ## Next keep their rule: a paragraph there is not judged as an item.
     equal(add('Next', 'A note paragraph in Next, as tidy lines are.').exit, 0, '1534: a paragraph in ## Next keeps today\'s rule');
-  } finally { await w.dispose(); }
-}
-
-async function section1535(): Promise<void> {
-  const w = await letterWorkspace('s213r4-kickoff-next-stored-closeout');
-  try {
-    const c = await chainFixture(w);
-    const record = () => JSON.parse(fs.readFileSync(c.closeoutFile, 'utf8')) as Record<string, unknown>;
-    const rewrite = (change: Record<string, unknown>) => fs.writeFileSync(c.closeoutFile, JSON.stringify({ ...record(), ...change }));
-    // Only the stored string "done" with a finite closedOutAt is finished; every other stored value stops, named as stored.
-    for (const [label, value, shown] of [
-      ['an array ["done"]', ['done'], '["done"]'],
-      ['an object {"done": true}', { done: true }, '{"done":true}'],
-      ['"done " with a trailing space', 'done ', '"done "'],
-      ['"DONE" in capitals', 'DONE', 'DONE'],
-    ] as [string, unknown, string][]) {
-      c.reset();
-      rewrite({ closeout: value });
-      check(typeof record()['closedOutAt'] === 'number', `1535 (${label}): the record keeps a finite closedOutAt`);
-      const stop = c.next('42');
-      check(stop['decision'] === 'stop' && String(stop['reason']).includes(`closeout: ${shown}`), `1535 (${label}): stops naming the stored value ${shown}: ${JSON.stringify(stop)}`);
-    }
-    c.reset();
-    const start = c.next('42');
-    check(start['decision'] === 'start' && start['id'] === 'n1', '1535: "done" with a finite closedOutAt still starts n1: ' + JSON.stringify(start));
-  } finally { await w.dispose(); }
-}
-
-async function section1536(): Promise<void> {
-  const w = await letterWorkspace('s213r4-kickoff-next-ran-line');
-  try {
-    const c = await chainFixture(w);
-    // An attempt page is named by its unit (s9-a3); its Handback's Ran: line names the revision it ran (s9-r2).
-    const attempt = 'notes/2026-11-17-s9-a3';
-    const setUp = (s9Chain: boolean, r2Chain: boolean, ran: string | null) => {
-      c.reset();
-      c.kickoff('s9', s9Chain); c.kickoff('s9-r2', r2Chain);
-      fs.writeFileSync(path.join(c.hubDir, `${attempt}.md`), `# s9-r2 attempt 3\n\n## Run\n\n- State: done.\n\n## Handback\n\nOutcome: pushed\n${ran === null ? '' : `Ran: ${ran} r1, sha256 \`${'a'.repeat(64)}\`; attempt [[projects/first/${attempt}]]\n`}`);
-      c.setNext(['- [x] Run s9-r2: [[projects/first/kickoffs/s9-r2]] (r1, done)', c.pointer('n1')]);
-      c.closeout('done', [c.attemptWrite(attempt)]);
-    };
-    setUp(true, false, 'kickoffs/s9-r2');
-    const r2No = c.next('42');
-    check(r2No['decision'] === 'stop' && /kickoffs\/s9-r2 does not say CHAIN: yes/.test(String(r2No['reason'])), '1536: CHAIN is read from the Kickoff the Handback ran (s9-r2 says no), not from the attempt page\'s unit (s9): ' + JSON.stringify(r2No));
-    setUp(false, true, 'kickoffs/s9-r2');
-    const r2Yes = c.next('42');
-    check(r2Yes['decision'] === 'start' && r2Yes['id'] === 'n1' && r2Yes['finished'] === 's9-r2', '1536: the two CHAIN lines swapped, s9-r2 chains and n1 starts: ' + JSON.stringify(r2Yes));
-    setUp(true, true, null);
-    const noRan = c.next('42');
-    check(noRan['decision'] === 'stop' && /no ## Handback with a Ran: kickoffs\/<id> line/.test(String(noRan['reason'])), '1536: a Handback with no Ran: line stops naming why: ' + JSON.stringify(noRan));
-    setUp(true, true, 'kickoffs/s8-r2');
-    const otherUnit = c.next('42');
-    check(otherUnit['decision'] === 'stop' && /Ran: kickoffs\/s8-r2/.test(String(otherUnit['reason'])) && /unit s9/.test(String(otherUnit['reason'])), '1536: Ran: kickoffs/s8-r2 on an s9 attempt stops naming both units: ' + JSON.stringify(otherUnit));
-    // The Kickoff the Handback ran still pending in ## Next is not finished.
-    setUp(true, true, 'kickoffs/s9-r2');
-    c.setNext([c.pointer('s9-r2'), c.pointer('n1')]);
-    const pending = c.next('42');
-    check(pending['decision'] === 'stop' && /Run s9-r2 is still pending/.test(String(pending['reason'])), '1536: the ran Kickoff\'s pointer still pending stops: ' + JSON.stringify(pending));
-  } finally { await w.dispose(); }
-}
-
-async function section1537(): Promise<void> {
-  const w = await letterWorkspace('s213r4-kickoff-next-pointer-order');
-  try {
-    const c = await chainFixture(w);
-    const ticked = (id: string) => `- [x] Run ${id}: [[projects/first/kickoffs/${id}]] (r1, done)`;
-    const attemptPage = (name: string, outcome: string) => fs.writeFileSync(path.join(c.hubDir, 'notes', `${name}.md`), `# s9 attempt
-
-## Handback
-
-Outcome: ${outcome}
-Ran: kickoffs/s9-r2 r1
-`);
-    const setUp = (next: () => string[]) => {
-      c.reset();
-      c.kickoff('s8', true); c.kickoff('s9-r2', true); c.kickoff('s10', true);
-      attemptPage('2026-11-17-s9-a1', 'pushed');
-      // An older attempt of the same unit, with a higher number: the newest by date, then number, is read.
-      attemptPage('2026-11-16-s9-a2', 'parked');
-      c.setNext(next());
-      c.closeout('done', []);
-    };
-    // A record with no writes at all, one ticked pointer, then one pending: pointer order names s9.
-    setUp(() => [ticked('s9-r2'), c.pointer('s10')]);
-    const one = c.next('42');
-    check(one['decision'] === 'start' && one['id'] === 's10' && one['finished'] === 's9-r2' && one['attempt'] === 'notes/2026-11-17-s9-a1', '1537: writes: [] with one ticked Run s9-r2 before the pending Run s10 starts s10: ' + JSON.stringify(one));
-    setUp(() => [ticked('s8'), ticked('s9-r2'), c.pointer('s10')]);
-    const two = c.next('42');
-    check(two['decision'] === 'stop' && /no attempt page/.test(String(two['reason'])) && /2 ticked Run pointers/.test(String(two['reason'])), '1537: two ticked pointers before the pending one stop: ' + JSON.stringify(two));
-    setUp(() => [c.pointer('s10')]);
-    const none = c.next('42');
-    check(none['decision'] === 'stop' && /0 ticked Run pointers/.test(String(none['reason'])), '1537: no ticked pointer stops: ' + JSON.stringify(none));
-    // The fallback never overrides a record that tracked writes: a Hub write that is no attempt page still stops.
-    setUp(() => [ticked('s9-r2'), c.pointer('s10')]);
-    c.closeout('done', [{ kind: 'hub', name: 'first', page: '_project', at: Date.now() }]);
-    const tracked = c.next('42');
-    check(tracked['decision'] === 'stop' && /no attempt page/.test(String(tracked['reason'])), '1537: a record with writes but no attempt page still stops: ' + JSON.stringify(tracked));
-    // Pointer order naming a unit with no attempt page on the Hub stops.
-    setUp(() => [ticked('s8'), c.pointer('s10')]);
-    const missing = c.next('42');
-    check(missing['decision'] === 'stop' && /holds no attempt page notes\/<date>-s8-a<n>/.test(String(missing['reason'])), '1537: a pointer unit with no attempt page stops: ' + JSON.stringify(missing));
   } finally { await w.dispose(); }
 }
 
@@ -2678,7 +2924,7 @@ async function section1538(): Promise<void> {
 }
 
 async function section1540(): Promise<void> {
-  // kickoffs/s213-r5 row 2: one reading of ## Next. Each body runs through kickoff next's reading, hub edit's pointer count,
+  // kickoffs/s213-r5 row 2: one reading of ## Next. Each body runs through kickoff check --open's reading, hub edit's pointer count,
   // kickoff receive's pointer stage, hub status's Run queue (kickoffs/s213-r6 row 1), and hub tidy's and close-item's item
   // reading (kickoffs/s214 row 3), and every reader must see the same
   // pointers: the real ones (@REAL), never a hidden one (`(hidden)`, named @ID so that it would collide with the real
@@ -2699,7 +2945,7 @@ async function section1540(): Promise<void> {
   const fill = (body: string[], real: string[], id: string, hub: string) =>
     body.flatMap(line => line === '@REAL' ? real : [line.replace(/@ID/g, id).replace(/@HUB/g, hub)]);
   const pendingIds = (lines: string[]) => lines.map(line => /^\s*- \[ \] Run ([A-Za-z0-9._-]+):/.exec(line)?.[1]).filter((id): id is string => id !== undefined);
-  // hub status's Run queue of the chain Hub, from its --json lines (group `queue`, `<n>. Run <id>`), and the same ids
+  // hub status's Run queue of the first Hub, from its --json lines (group `queue`, `<n>. Run <id>`), and the same ids
   // read from its terminal text, which must agree.
   const statusQueue = async (w: Awaited<ReturnType<typeof letterWorkspace>>): Promise<string[]> => {
     const status = await hubStatusOf(w, 0, 'first');
@@ -2712,18 +2958,20 @@ async function section1540(): Promise<void> {
   for (const { label, body, receivable } of cases) {
     const w = await letterWorkspace('s213r5-one-next');
     try {
-      const c = await chainFixture(w);
-      // 1. kickoff next's reading: f1 ticked, n1 the first pending pointer.
-      c.reset();
-      c.setNext(['- [x] Run f1: [[projects/first/kickoffs/f1]] (r1, done)', ...fill(body, [c.pointer('n1')], 'n1', 'first')]);
-      same(pendingIds(nextSectionLines(fs.readFileSync(path.join(c.hubDir, '_project.md'), 'utf8'))), ['n1'], `1540 (${label}): hub edit's reading of the chain Hub`);
-      const next = c.next('10');
-      check(next['decision'] === 'start' && next['id'] === 'n1', `1540 (${label}): kickoff next reads n1 as the next pointer: ${JSON.stringify(next).slice(0, 400)}`);
+      makeDevHub(w.ws, 'first');
+      const hubFile = path.join(w.ws, 'collection', 'projects', 'first', '_project.md');
+      const original = fs.readFileSync(hubFile, 'utf8');
+      const setNext = (lines: string[]) => fs.writeFileSync(hubFile, original.replace(/^## Next[ \t]*\r?\n/m, `## Next\n\n${lines.join('\n')}\n`));
+      const pending = runPointer('first', 'n1');
+      const ticked = '- [x] Run f1: [[projects/first/kickoffs/f1]] (r1, done)';
+      setNext([ticked, ...fill(body, [pending], 'n1', 'first')]);
+      same(pendingIds(nextSectionLines(fs.readFileSync(hubFile, 'utf8'))), ['n1'], `1540 (${label}): hub edit's reading of the first Hub`);
+      equal(w.cli(0, ['kickoff', 'check', '--open', 'n1']).exit, 0, `1540 (${label}): the explicit open check sees n1 first`);
       // kickoffs/s213-r6 row 1: hub status's Run queue is one more reader, and names exactly the pointers the others see.
-      same(await statusQueue(w), ['n1'], `1540 (${label}): hub status's Run queue of the chain Hub`);
+      same(await statusQueue(w), ['n1'], `1540 (${label}): hub status's Run queue of the first Hub`);
       // kickoffs/s214 row 3: hub tidy's item reading is one more reader. The hidden line is ticked here (h1), so a tidy that
       // read it would move it; it must move exactly the real ticked f1, and close-item must find no hidden h1 to close.
-      c.setNext(['- [x] Run f1: [[projects/first/kickoffs/f1]] (r1, done)', ...fill(body, [c.pointer('n1')], 'h1', 'first').map(line => line.replace('- [ ] Run h1:', '- [x] Run h1:'))]);
+      setNext([ticked, ...fill(body, [pending], 'h1', 'first').map(line => line.replace('- [ ] Run h1:', '- [x] Run h1:'))]);
       const tidy = w.cli(0, ['hub', 'tidy', 'first', '--preflight', '--json']);
       let tidied: Record<string, unknown> = {};
       try { tidied = JSON.parse(tidy.stdout); } catch { tidied = {}; }
@@ -2743,12 +2991,12 @@ async function section1540(): Promise<void> {
       same(said === null ? [] : pendingIds(said[2]!.split(' | ')), ['a1', 'b1'], `1540 (${label}): hub edit counts exactly a1 and b1`);
       equal(fs.readFileSync(second, 'utf8'), before, `1540 (${label}): the refused edit wrote nothing`);
       // 3. kickoff receive's pointer stage: the hidden line names k1's own link, and must not count as its pointer.
-      c.setNext(['- [x] Run f1: [[projects/first/kickoffs/f1]] (r1, done)', ...fill(body, [c.pointer('n1')], 'k1', 'first')]);
+      setNext([ticked, ...fill(body, [pending], 'k1', 'first')]);
       const { letter } = await fileKickoffLetter(w, 'k1', kickoffText('k1'));
       const ran = w.cli(0, ['kickoff', 'receive', letter, '--json']);
       const received = ran.exit === 0 && w.json(ran)['status'] === 'received';
       equal(received, receivable, `1540 (${label}): receive ${receivable ? 'finishes' : 'cannot finish'}: ${(ran.stdout + ran.stderr).slice(0, 400)}`);
-      same(pendingIds(nextSectionLines(fs.readFileSync(path.join(c.hubDir, '_project.md'), 'utf8'))), receivable ? ['n1', 'k1'] : ['n1'], `1540 (${label}): the pointers every reader sees after receive`);
+      same(pendingIds(nextSectionLines(fs.readFileSync(hubFile, 'utf8'))), receivable ? ['n1', 'k1'] : ['n1'], `1540 (${label}): the pointers every reader sees after receive`);
       same(await statusQueue(w), receivable ? ['n1', 'k1'] : ['n1'], `1540 (${label}): hub status's Run queue after receive`);
     } finally { await w.dispose(); }
   }
@@ -2791,37 +3039,6 @@ async function section1541(): Promise<void> {
     equal(fs.readFileSync(hub, 'utf8'), before, '1541 (an unclosed fence): nothing was written');
     const preflight = w.cli(0, ['hub', 'edit', 'first', '--mode', 'append-section', '--section', 'Next', '--content', pointer, '--preflight', '--json']);
     check(preflight.exit !== 0 && (preflight.stdout + preflight.stderr).includes('never closed'), `1541 (an unclosed fence): --preflight refuses too: ${preflight.exit}`);
-  } finally { await w.dispose(); }
-}
-
-async function section1542(): Promise<void> {
-  // kickoffs/s213-r5 row 4: a session that already chained (f1 finished, n1 started and finished) chains again, to n2.
-  const w = await letterWorkspace('s213r5-chain-twice');
-  try {
-    const c = await chainFixture(w);
-    const n1Attempt = path.join(c.hubDir, 'notes', '2026-11-17-n1-a1.md');
-    const chained = () => {
-      c.reset();
-      c.kickoff('n2', true);
-      c.setNext(['- [x] Run f1: [[projects/first/kickoffs/f1]] (r1, done)', '- [x] Run n1: [[projects/first/kickoffs/n1]] (r1, done)', c.pointer('n2')]);
-      fs.writeFileSync(n1Attempt, '# n1 attempt 1\n\n## Run\n\n- State: done.\n\n## Handback\n\nOutcome: pushed\nRan: kickoffs/n1 r1\n');
-      c.closeout('done', [c.attemptWrite(), c.attemptWrite('notes/2026-11-17-n1-a1')]);
-    };
-    chained();
-    const again = c.next('10');
-    check(again['decision'] === 'start' && again['id'] === 'n2' && again['finished'] === 'n1' && again['attempt'] === 'notes/2026-11-17-n1-a1',
-      '1542: after f1 and n1, both handed back, kickoff next starts n2: ' + JSON.stringify(again));
-    // The earlier attempt page left without an Outcome: that unit was left unfinished, so the chain stops, naming it.
-    chained();
-    fs.writeFileSync(path.join(c.hubDir, 'notes', '2026-11-17-f1-a1.md'), '# f1 attempt 1\n\n## Run\n\n- State: started.\n');
-    const unfinished = c.next('10');
-    check(unfinished['decision'] === 'stop' && /2026-11-17-f1-a1/.test(String(unfinished['reason'])) && /no Outcome: line/.test(String(unfinished['reason'])),
-      '1542: an earlier attempt with no Handback Outcome stops, naming it: ' + JSON.stringify(unfinished));
-    // A record with only f1 behaves as before: n1 starts.
-    fs.rmSync(n1Attempt);
-    c.reset();
-    const single = c.next('10');
-    check(single['decision'] === 'start' && single['id'] === 'n1' && single['finished'] === 'f1', '1542: a record with only f1 starts n1 as before: ' + JSON.stringify(single));
   } finally { await w.dispose(); }
 }
 
@@ -2948,17 +3165,17 @@ async function section1543(): Promise<void> {
 
 async function section1544(): Promise<void> {
   // kickoffs/s214 row 1: a Claude Code builder has no checkpoint hook (only Codex registers one, ADR 0079), so it records
-  // its closeout by command, and kickoff next must then answer start. The builder does by hand what Codex's hook does:
+  // its closeout by command. The builder does by hand what Codex's hook does:
   // each Hub write's answer goes to `checkpoint observe` as one tool result, then `checkpoint request closeout --harness
   // claude`, then `checkpoint check closeout` with the answer's ```closeout block on standard input.
   const { seatClaimField } = await import('../../src/seatclaim.ts');
   const w = await letterWorkspace('s214-claude-closeout');
   try {
-    const c = await chainFixture(w);
-    c.reset();
-    fs.rmSync(c.closeoutFile, { force: true });
-    fs.rmSync(path.join(c.hubDir, 'notes', '2026-11-17-f1-a1.md'), { force: true });
+    const { readSeatRegistry } = await import('../../src/desk.ts');
+    const seatId = readSeatRegistry(path.join(w.ws, '.claude')).find(row => row.seat === 'first')!.seatId;
     const session = '14000000-0000-4000-8000-000000000001';
+    w.activity('first', {});
+    const closeoutFile = path.join(w.ws, 'internal', 'checkpoints', seatId, `${session}.json`);
     const home = path.join(w.root, 'home');
     const token = seatClaimField(path.join(w.ws, '.claude'), 'first', 'token') ?? '';
     check(token !== '', '1544: the fixture seat holds a claim token, as a launched seat does');
@@ -2990,17 +3207,13 @@ async function section1544(): Promise<void> {
     let state: Record<string, unknown> = {};
     try { state = JSON.parse(checked.stdout); } catch { state = {}; }
     check(state['closeout'] === 'done' && typeof state['closedOutAt'] === 'number', '1544: the closeout is recorded done: ' + JSON.stringify({ closeout: state['closeout'], gaps: state['gaps'] }));
-    const answered = c.next('30');
-    check(answered['decision'] === 'start' && answered['id'] === 'n1' && answered['finished'] === 'f1', '1544: kickoff next answers start with n1: ' + JSON.stringify(answered));
     // The program records its own writer, so removing checkpoint observations still leaves a checked closeout.
-    fs.rmSync(c.closeoutFile, { force: true });
+    fs.rmSync(closeoutFile, { force: true });
     builder(['checkpoint', 'request', 'closeout', '--conversation', session, '--harness', 'claude']);
     const bare = builder(['checkpoint', 'check', 'closeout', '--conversation', session], answer);
     let bareState: Record<string, unknown> = {};
     try { bareState = JSON.parse(bare.stdout); } catch { bareState = {}; }
     check(bareState['closeout'] === 'done', '1544: without observe the ledger still closes out: ' + JSON.stringify(bareState['gaps']));
-    const stopped = c.next('30');
-    check(stopped['decision'] === 'start' && stopped['id'] === 'n1', '1544: and kickoff next starts after ledger closeout: ' + JSON.stringify(stopped));
   } finally { await w.dispose(); }
 }
 
@@ -3859,19 +4072,22 @@ async function section1560(): Promise<void> {
     fs.mkdirSync(kickoffs, { recursive: true });
     fs.mkdirSync(notes, { recursive: true });
     fs.writeFileSync(path.join(notes, '2026-11-01-hub-history-tidy-1.md'), '# History\n\n- [x] Run p2: [[projects/first/kickoffs/p2]] (r1)\n');
-    fs.writeFileSync(path.join(notes, '2026-10-01-hub-history-s1-tidy.md'), '# History\n\n- [x] Run p5: [[projects/first/kickoffs/p5]] (r1)\n');
+    fs.writeFileSync(path.join(notes, '2026-10-01-hub-history-s1-tidy.md'), '# History\n\n- [x] Run s127 (only after s126 lands): [[projects/first/kickoffs/s127]] (r1)\n');
     const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
-    for (const id of ['p1', 'p2', 'p3', 'p4', 'p5']) {
+    for (const id of ['p1', 'p2', 'p3', 'p4', 's127']) {
       const file = path.join(kickoffs, `${id}.md`);
       fs.writeFileSync(file, `# ${id}\n`);
       if (id !== 'p4') fs.utimesSync(file, twoHoursAgo, twoHoursAgo);
     }
     const status = await hubStatusOf(w, 0, 'first');
     equal(status.exit, 0, '1560: hub status runs: ' + status.text.slice(0, 300));
-    const orphans = status.lines.filter(line => line.text.endsWith(': no Run pointer names it'));
-    same(orphans, [{ group: 'queue', source: 'projects/first/kickoffs/p3', text: 'kickoffs/p3: no Run pointer names it' }],
+    const orphans = status.lines.filter(line => line.group === 'orphans');
+    same(orphans, [{ group: 'orphans', source: 'projects/first/kickoffs/p3', text: 'kickoffs/p3: no Run pointer names it' }],
       '1560: only the unpointed page older than an hour is named');
-    check(status.text.split('\n').includes('  kickoffs/p3: no Run pointer names it'), '1560: the terminal view names it under the Run queue: ' + status.text);
+    same(status.lines.filter(line => line.group === 'queue').map(line => line.text), ['1. Run p1 (the one to open)'],
+      '1560: the queue holds only pending Run pointers');
+    check(status.text.replace(/\r\n/g, '\n').includes('\nRun queue\n  1. Run p1 (the one to open)\n\nKickoffs without Run pointers\n  kickoffs/p3: no Run pointer names it'),
+      '1560: the orphan has a separate terminal heading: ' + status.text);
     equal(w.cli(0, ['desk', 'close', 'project', 'first', '--seat', 'first']).exit, 0, '1560: the Hub closes on the Desk');
     check(!(await hubStatusOf(w, 0, 'first')).lines.some(line => line.text.includes('no Run pointer names it')), '1560: nothing is listed while the Hub is closed');
   } finally { await w.dispose(); }
@@ -3927,7 +4143,7 @@ const OWN_COMMAND: Record<string, [string, string][]> = {
   'hubtidy.ts': [['hub', 'tidy'], ['hub', 'edit']],
   'hubstatus.ts': [['hub', 'status']],
   'kickoffcheck.ts': [['kickoff', 'check']],
-  'kickoff.ts': [['kickoff', 'check'], ['kickoff', 'next'], ['kickoff', 'send'], ['kickoff', 'receive']],
+  'kickoff.ts': [['kickoff', 'check'], ['kickoff', 'send'], ['kickoff', 'receive']],
 };
 
 /** Every remedy in this lane names a command its verb takes (kickoffs/s219 row 4; the due class "A refusal or usage line that does not name its remedy"). */
@@ -4043,8 +4259,8 @@ async function section1595(): Promise<void> {
     makeDevHub(w.ws, 'second');
     const own = fs.readFileSync(firstRoot, 'utf8').replace('A fixture repository.', '- Working tree: `' + w.root + '`');
     put(firstRoot, own.replace('## Next\n', '## Next\n\n' + runPointer('first', 'w47') + '\n'));
-    put(path.join(hub('first'), 'kickoffs/w46.md'), '# Prepare the release\n\nTRAIN: one\n\nROWS:\n\nSTANDING ANSWERS:\n\n## Example\n');
-    put(path.join(hub('first'), 'notes/2026-11-21-w46-a1.md'), '# First attempt\n\n## Run\n\n- State: started.\n');
+    put(path.join(hub('first'), 'kickoffs/w46.md'), '# Prepare the release\n\nTRAIN: one\n\nPARTS:\n\nROWS:\n\nSTANDING ANSWERS:\n\n## Example\n\n```\nPARTS:\n```\n');
+    put(path.join(hub('first'), 'notes/2026-11-21-w46-a1.md'), '# First attempt\n\n## Run\n\n- State: started.\n- Base: `abc`; branch `int/w46` (new).\n');
     put(path.join(w.ws, 'internal/publication-journals/project-new-page-first-notes-2026-11-21-w46-a1-20200101-000000-fixture.json'), '{}');
     put(path.join(hub('second'), 'kickoffs/c170.md'), '# Triage reports\n\nROWS:\n');
     put(path.join(hub('second'), 'notes/2026-11-21-c170-a1.md'), '# Second attempt\n\n## Handback\n\nOutcome: pushed\nRan: fixture\n');
@@ -4067,12 +4283,12 @@ async function section1595(): Promise<void> {
       'Write a builder Hub only to add a Kickoff page and its one pointer', 'Ask Eric only for decisions, approvals, or credentials',
       'Review second’s handback', 'notes/<date>-c170-review-', 'Draft the next Kickoff in the Notebook',
       'write it to the Hub only on Eric’s word', 'Keep review notes in the Notebook', 'backlog’s candidates',
-      'Read these Kickoff headings: TRAIN, ROWS, STANDING ANSWERS', 'Prepare the post-publish steps',
+      'Read these Kickoff headings: TRAIN, PARTS, ROWS, STANDING ANSWERS', 'Prepare the post-publish steps',
       'Gather asks for Eric from this seat’s Hub', 'Needs you report', 'pending Reports (3)', 'letters (0)',
       'Hub pages over their limit', 'Check closeout gaps and waits', 'at most 7 items', 'Give each a size',
       'make one recommendation', 'Start nothing until Eric picks',
     ]) check(request.includes(phrase), '1595: request includes ' + phrase);
-    for (const phrase of ['PARTS', 'Example', 'release notices owed', 'backlog’s design queue', '(reports/notes/before)']) {
+    for (const phrase of ['Example', 'release notices owed', 'backlog’s design queue', '(reports/notes/before)']) {
       check(!request.includes(phrase), '1595: request omits ' + phrase);
     }
     const running = value.runs?.find((run: { seat: string }) => run.seat === 'first');
@@ -4086,7 +4302,7 @@ async function section1595(): Promise<void> {
     equal(running?.attempt_page, 'notes/2026-11-21-w46-a1', '1595: attempt page');
     check(running?.minutes_running > 0, '1595: elapsed minutes from the new-page journal');
     same(running?.waiting, ['w47'], '1595: waiting queue');
-    same(running?.headings, ['TRAIN', 'ROWS', 'STANDING ANSWERS'], '1595: only actual Kickoff headings');
+    same(running?.headings, ['TRAIN', 'PARTS', 'ROWS', 'STANDING ANSWERS'], '1595: actual Kickoff headings, PARTS included and a fenced one not');
     equal(handedBack?.state, 'handed back', '1595: handed-back state');
     equal(handedBack?.minutes_running, null, '1595: no running minutes after a handback');
     same(handedBack?.late_reports?.map((entry: { title: string }) => entry.title), ['first-after', 'second-after'], '1595: only Reports after the handback');
@@ -4097,6 +4313,37 @@ async function section1595(): Promise<void> {
       '1595: display report facts are present');
     check(value.problems?.some((entry: { problem: string }) => entry.problem.includes('names no working tree')), '1595: missing Repo tree is reported');
     check(value.problems?.some((entry: { source: string }) => entry.source === 'time rule'), '1595: absent verbatim time rule is reported');
+
+    // THE EDGES (kickoffs/s236 row 14): no branch line, no journal, no handback letter, an unreadable Reports folder.
+    const attemptFile = path.join(hub('first'), 'notes/2026-11-21-w46-a1.md');
+    put(attemptFile, '# First attempt\n\n## Run\n\n- State: started.\n');
+    const journals = path.join(w.ws, 'internal/publication-journals');
+    const journal = fs.readdirSync(journals).find(name => name.includes('w46-a1'))!;
+    fs.renameSync(path.join(journals, journal), path.join(w.root, journal));
+    fs.renameSync(w.file('notes/handback'), path.join(w.root, 'handback.md'));
+    const edges = prepare();
+    const edgeRequest = String(edges.request);
+    const edgeRunning = edges.runs?.find((run: { seat: string }) => run.seat === 'first');
+    equal(edgeRunning?.branch, null, '1595: no branch line leaves the branch unknown');
+    check(edgeRequest.includes('The branch is unknown'), '1595: the request says the branch is unknown');
+    check(edges.problems?.some((entry: { source: string; problem: string }) => entry.source === 'projects/first/kickoffs/w46' && entry.problem.includes('running time was not read')),
+      '1595: missing running-time evidence is named: ' + JSON.stringify(edges.problems));
+    check(edges.problems?.some((entry: { problem: string }) => entry.problem.includes('no c170 handback letter was found; Reports are counted from the attempt page')),
+      '1595: a missing handback letter is explained with the attempt fallback');
+    const edgeBack = edges.runs?.find((run: { seat: string }) => run.seat === 'second');
+    check(Array.isArray(edgeBack?.late_reports), '1595: the attempt fallback still lists late Reports');
+    const reportsNotes = path.join(w.ws, 'shelf/reports/wiki/notes');
+    fs.renameSync(reportsNotes, path.join(w.root, 'reports-notes'));
+    fs.writeFileSync(reportsNotes, 'not a folder');
+    const unreadable = prepare();
+    equal(unreadable.counts?.reports, null, '1595: an unreadable Reports folder has no count');
+    check(String(unreadable.request).includes('pending Reports (not read)'), '1595: the request says Reports were not read');
+    equal(unreadable.runs?.find((run: { seat: string }) => run.seat === 'second')?.late_reports, null, '1595: late Reports are not read, never none');
+    fs.rmSync(reportsNotes);
+    fs.renameSync(path.join(w.root, 'reports-notes'), reportsNotes);
+    fs.renameSync(path.join(w.root, 'handback.md'), w.file('notes/handback'));
+    fs.renameSync(path.join(w.root, journal), path.join(journals, journal));
+    put(attemptFile, '# First attempt\n\n## Run\n\n- State: started.\n- Base: `abc`; branch `int/w46` (new).\n');
 
     fs.appendFileSync(firstRoot, '\n## Notes\n\nA release notice is owed.\n');
     put(path.join(hub('first'), 'backlog.md'), '# Backlog\n');
@@ -4134,6 +4381,116 @@ async function section1596(): Promise<void> {
     const help = w.cli(0, ['meanwhile', '--help']);
     check(help.exit === 0 && help.stdout.includes('meanwhile prepare'), '1596: help lists prepare');
   } finally { await w.dispose(); }
+}
+
+async function section1598(): Promise<void> {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-root-copy-')));
+  const slug = 'root-copy';
+  const title = 'Root copy';
+  const collectionId = 'aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa';
+  const env = { LIBRARY_WORKSPACES: path.join(root, 'reg'), LIBRARY_WORKSPACE: '', LIBRARY_SEAT: '', LIBRARY_SEAT_CLAIM: '',
+    AI_LIBRARY_MCP_URL: '', AI_LIBRARY_PROJECT_ID: '', LIBRARY_SHARED_COLLECTION_ROOT: '' };
+  const sources = ['source/_project.md', 'source/connections.md', 'source/README.md', 'mixed/CoNnEcTiOnS.md'];
+  const unavailable = 'Neither preview is available on Basic Memory 1.0.';
+  const legacyOnly = 'Only on a legacy attachment';
+  const newCommand = `deskpost hub new ${slug} --title <title> --preflight`;
+  const editCommand = `deskpost hub edit ${slug} --mode replace-body --page <page> --content-path <file> --preflight`;
+  try {
+    for (const surface of ['legacy', 'bm']) {
+      const storage = path.join(root, `${surface}-storage`);
+      const projectPath = `projects/${slug}`;
+      const project = path.join(storage, projectPath);
+      fs.mkdirSync(project, { recursive: true });
+      fs.mkdirSync(path.join(storage, 'books'));
+      fs.writeFileSync(path.join(storage, 'books', 'README.md'), '# Book Catalog\n\n## Current entries\n');
+      fs.writeFileSync(path.join(storage, 'projects', 'README.md'), '# Active Projects\n\n## Projects\n');
+      fs.writeFileSync(path.join(project, '_project.md'), `# ${title}\r\n\r\n## Purpose\r\n\r\nOriginal root.\r\n`);
+      fs.writeFileSync(path.join(project, 'connections.md'), '# Original connections\n');
+      const snapshot = (name: string) => {
+        const file = path.join(project, name);
+        return fs.existsSync(file) ? fs.readFileSync(file).toString('hex') : null;
+      };
+      const rootPages = ['_project.md', 'connections.md', 'README.md', 'CoNnEcTiOnS.md'];
+      const before = rootPages.map(snapshot);
+      const portFile = path.join(root, `${surface}.port`);
+      const server = spawn(process.execPath, [path.join(HERE, 'fake-basic-memory.ts'), storage, portFile, '--surface', surface],
+        { stdio: 'ignore', windowsHide: true });
+      const closed = new Promise<void>(resolve => server.once('close', () => resolve()));
+      try {
+        const until = Date.now() + 15000;
+        while (!(fs.existsSync(portFile) && fs.readFileSync(portFile, 'utf8').trim())) {
+          if (Date.now() > until) throw new Error(`1598: ${surface} fixture server did not start`);
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        const workspace = path.join(root, `${surface}-workspace`);
+        equal(runCli(['init', workspace, '--registry-root', env.LIBRARY_WORKSPACES], { cwd: root, env }).exit, 0,
+          `1598: initialise the ${surface} fixture`);
+        const markerFile = path.join(workspace, '.library', 'workspace.json');
+        const marker = JSON.parse(fs.readFileSync(markerFile, 'utf8').replace(/^\uFEFF/, ''));
+        fs.writeFileSync(markerFile, JSON.stringify({ ...marker, backend: 'basic-memory', collection_id: collectionId }) + '\n');
+        fs.rmSync(path.join(workspace, 'collection'), { recursive: true, force: true });
+        const claude = path.join(workspace, '.claude');
+        const port = fs.readFileSync(portFile, 'utf8').trim();
+        fs.writeFileSync(path.join(claude, '.library-mcp-url'), `http://127.0.0.1:${port}/mcp`);
+        fs.writeFileSync(path.join(claude, '.library-project'), collectionId);
+        fs.writeFileSync(path.join(claude, '.library-shared-root'), storage);
+        const desk = path.join(claude, 'seats', 'alpha');
+        fs.mkdirSync(desk, { recursive: true });
+        fs.writeFileSync(path.join(desk, '.open-projects'), `${projectPath}\n`);
+        const cli = (args: string[]) => runCli([...args, '--workspace', workspace], { cwd: root, env });
+        const owner = cli(['collection', 'owner', '--acquire']);
+        equal(owner.exit, 0, `1598: acquire ${surface} fixture ownership: ${owner.stderr}`);
+        for (const source of sources) {
+          const file = path.join(workspace, 'notebook', source);
+          fs.mkdirSync(path.dirname(file), { recursive: true });
+          fs.writeFileSync(file, '# Proposed body\n');
+        }
+        const copy = (source: string, destination: string[]) => cli(['hub', 'copy-pages', slug, '--source', `notebook/${source}`,
+          '--title', title, '--purpose', 'Copy a fixture page.', ...destination, '--preflight']);
+        const refusedRoot = (source: string) => {
+          const result = copy(source, ['--at-project-root']);
+          const refusal = result.stderr.replace(/\s+/g, ' ').trim();
+          check(result.exit > 0 && refusal.includes(`Destination '${projectPath}/${path.basename(source)}' is a Project root page.`),
+            `1598: ${surface} ${source} reaches the named root refusal: ${refusal}`);
+          check(refusal.includes('_project, connections and README'), `1598: ${surface} lists the protected names: ${refusal}`);
+          check(!/\.ps1\b|PowerShell/i.test(refusal), `1598: ${surface} names no PowerShell helper: ${refusal}`);
+          check(refusal.includes(`${legacyOnly}, preview creation with ${newCommand}`) &&
+            refusal.includes(`${legacyOnly}, preview an existing root page edit with ${editCommand}`),
+            `1598: ${surface} qualifies both preview commands as legacy-only: ${refusal}`);
+          check(refusal.includes(unavailable), `1598: ${surface} explains Basic Memory 1.0 availability: ${refusal}`);
+        };
+        const previews = [
+          ['hub', 'new', slug, '--title', title, '--preflight'],
+          ['hub', 'edit', slug, '--mode', 'replace-body', '--page', '_project', '--content-path',
+            path.join(workspace, 'notebook', sources[0]!), '--seat', 'alpha', '--preflight'],
+        ];
+        if (surface === 'legacy') {
+          for (const source of sources) refusedRoot(source);
+          const nested = copy('source/connections.md', ['--destination-directory', 'notes']);
+          equal(nested.exit, 0, `1598: nested connections preview succeeds: ${nested.stderr}`);
+          const plan = JSON.parse(nested.stdout || '{}');
+          same(plan.planned_project_records?.map((record: { path: string }) => record.path), [`${projectPath}/notes/connections.md`],
+            '1598: nested preview names its destination');
+          equal(plan.shared_library_write, false, '1598: nested preview reports no shared Library write');
+          for (const args of previews) {
+            const result = cli(args);
+            equal(result.exit, 0, `1598: legacy hub ${args[1]} preview works: ${result.stderr}`);
+          }
+        } else {
+          for (const args of previews) {
+            const result = cli(args);
+            check(result.exit > 0 && result.stderr.includes(`hub ${args[1]} is retired on Basic Memory 1.0`),
+              `1598: Basic Memory 1.0 retires hub ${args[1]} even in preflight: ${result.stderr.trim()}`);
+          }
+          refusedRoot('source/_project.md');
+        }
+        same(rootPages.map(snapshot), before, `1598: ${surface} fixture root pages retain their bytes or remain absent`);
+      } finally {
+        server.kill();
+        await closed;
+      }
+    }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 
 async function section1564(): Promise<void> {
@@ -4276,13 +4633,91 @@ async function section1567(): Promise<void> {
     const sent = cli(home, ['capture', 'letters', '--for', 'clerk', '--library', 'Far Office', '--title', 'A question', '--body', 'Could you look at this?', '--json'], 'asker');
     equal(sent.exit, 0, '1567: the letter to another Library is written: ' + (sent.stdout + sent.stderr).slice(0, 400));
     const page = String(json(sent)['note_page'] ?? '').replace(/^.*\/wiki\//, '').replace(/^notes\//, '');
-    const note = fs.readFileSync(path.join(home, 'shelf', 'letters', 'wiki', 'notes', `${page}.md`), 'utf8');
+    const file = path.join(home, 'shelf', 'letters', 'wiki', 'notes', `${page}.md`);
+    const note = fs.readFileSync(file, 'utf8');
     check(/\nfor_library_id: [0-9a-f-]{36}\nfor_library_card: Far Office\ndelivery_id: /.test(note), '1567: the sent note holds for_library_card after for_library_id: ' + note.slice(0, 700));
     const listed = cli(home, ['letters', 'list', '--sent', '--json'], 'asker');
     const letters = (json(listed)['letters'] as Record<string, unknown>[] | undefined) ?? [];
     check(letters.length === 1 && letters[0]!['for_library_card'] === 'Far Office', '1567: letters list --sent gives the card: ' + listed.stdout.slice(0, 400));
     const text = cli(home, ['letters', 'list', '--sent'], 'asker');
     check(text.stdout.includes('to clerk (Far Office): A question'), '1567: the sent letter\'s line names the card: ' + text.stdout.slice(0, 400));
+    const remoteId = /^for_library_id: ([0-9a-f-]{36})$/m.exec(note)?.[1];
+    check(!!remoteId && letters[0]?.['for_library_id'] === remoteId && text.stdout.includes(remoteId), '1567: both list formats give the remote Library identifier');
+    fs.writeFileSync(file, note.replace(/^for_library_card: .*\r?\n/m, ''));
+    const legacy = cli(home, ['letters', 'list', '--sent'], 'asker');
+    check(legacy.exit === 0 && legacy.stdout.includes('to clerk (Far Office): A question') && !!remoteId && legacy.stdout.includes(remoteId),
+      '1567: a legacy sent note resolves its card by Library identifier: ' + legacy.stdout + legacy.stderr);
+    const sentId = /^delivery_id: (.+)$/m.exec(note)?.[1] ?? '';
+    const queue = (title: string) => {
+      const result = runCli(['capture', 'letters', '--for', 'clerk', '--library', 'Far Office',
+        '--title', title, '--body', 'Fixture letter.', '--json', '--workspace', home],
+        { cwd: root, env: { ...env, LIBRARY_SEAT: 'asker', LIBRARY_POSTBOX_FAULT: 'hold-send' } });
+      equal(result.exit, 0, `1567: ${title} capture succeeds`);
+      const notePath = path.join(home, String(json(result)['note_page']) + '.md');
+      const id = /^delivery_id: (.+)$/m.exec(fs.readFileSync(notePath, 'utf8'))?.[1] ?? '';
+      return { id };
+    };
+    const queued = queue('Queued fixture');
+    const held = queue('Held fixture');
+    const refused = queue('Refused fixture');
+    const unmatched = queue('Unmatched fixture');
+    const outboxPath = (id: string) => path.join(home, 'internal', 'postbox', 'outbox', `${id}.json`);
+    const editDelivery = (id: string, fields: Record<string, string>) => {
+      const file = outboxPath(id);
+      fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), ...fields }));
+    };
+    editDelivery(queued.id, { created_utc: '2026-01-01T00:00:00Z' });
+    editDelivery(held.id, { created_utc: '2026-01-01T00:00:01Z', held: 'fixture hold' });
+    editDelivery(refused.id, { state: 'refused' });
+    // A matching id from a different recipient must not provide a state.
+    editDelivery(unmatched.id, { recipient_library_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', state: 'sent' });
+
+    const plain = cli(home, ['letters', 'list', '--sent'], 'asker');
+    const listedStates = cli(home, ['letters', 'list', '--sent', '--json'], 'asker');
+    const stateRows = (json(listedStates)['letters'] as Record<string, unknown>[] | undefined) ?? [];
+    const expected = [
+      { id: sentId, title: 'A question', state: 'sent' },
+      { id: queued.id, title: 'Queued fixture', state: 'unsent' },
+      { id: held.id, title: 'Held fixture', state: 'held' },
+      { id: refused.id, title: 'Refused fixture', state: 'refused' },
+      { id: unmatched.id, title: 'Unmatched fixture', state: null },
+    ];
+    for (const { id, title, state } of expected) {
+      equal(stateRows.find(row => row['delivery_id'] === id)?.['delivery_state'], state, `1567: JSON delivery state for ${id}`);
+      const block = plain.stdout.split('to clerk (Far Office): ' + title + '\n')[1]?.split('to clerk (Far Office): ')[0] ?? '';
+      check(block.includes(`    Delivery state: ${state ?? 'unknown'}\n`), `1567: plain delivery state for ${title}`);
+    }
+
+    const reconcile = (value: Record<string, unknown>, reachable: boolean) => {
+      equal(value['reachable'], reachable, '1567: postbox reachability');
+      equal(value['outbox_unsent'], 2, '1567: unsent count includes held');
+      equal(value['outbox_held'], 1, '1567: held count');
+      same(value['outbox_unsent_delivery_ids'], [queued.id, held.id], '1567: unsent delivery ids in outbox order');
+      same(value['outbox_held_delivery_ids'], [held.id], '1567: held delivery ids');
+    };
+    const checked = json(cli(home, ['postbox', 'check']));
+    reconcile(checked, true);
+    equal(checked['held'], checked['outbox_held'], '1567: legacy held agrees with the new count');
+    const status = json(cli(home, ['postbox', 'status']));
+    equal(status['outbox_unsent'], checked['outbox_unsent'], '1567: status agrees on unsent count');
+    equal(status['outbox_held'], checked['outbox_held'], '1567: status agrees on held count');
+
+    const closed = cli(home, ['letters', 'close', `notes/${page}`, '--json'], 'asker');
+    check(closed.exit === 0 && json(closed)['shared_library_write'] === false && /^review: done$/m.test(fs.readFileSync(file, 'utf8')),
+      '1567: the sender closes its remote letter copy locally: ' + closed.stdout + closed.stderr);
+    const sendFirst = json(cli(home, ['postbox', 'check', '--send-first']));
+    equal(sendFirst['sent'], 2, '1567: send-first tries the two waiting fixture letters');
+    same(sendFirst['outbox_unsent_delivery_ids'], [], '1567: check takes its snapshot after send-first');
+    editDelivery(queued.id, { state: 'unsent' });
+    editDelivery(held.id, { state: 'unsent' });
+    server.stop();
+    const offline = json(cli(home, ['postbox', 'check']));
+    reconcile(offline, false);
+    console.log('1567 outbox proof: ' + JSON.stringify({
+      online: { unsent: checked['outbox_unsent_delivery_ids'], held: checked['outbox_held_delivery_ids'] },
+      offline: { unsent: offline['outbox_unsent_delivery_ids'], held: offline['outbox_held_delivery_ids'] },
+      deliveries: stateRows.map(row => ({ id: row['delivery_id'], state: row['delivery_state'] })),
+    }));
   } finally {
     server.stop();
     fs.rmSync(root, { recursive: true, force: true });
@@ -4496,6 +4931,17 @@ async function section1594(): Promise<void> {
     }
     const report = w.json(w.cli(0, ['capture', 'reports', '--local', '--title', 'Local verdict', '--body', 'Fixture Report', '--json']));
     const holding = w.json(w.cli(0, ['capture', 'holding', '--title', 'Held note', '--body', 'Fixture note', '--json']));
+    const captureReport = (who: number, title: string, body: string) =>
+      w.json(w.cli(who, ['capture', 'reports', '--local', '--title', title, '--body', body, '--json']));
+    equal(captureReport(1, 'Other writer', 'Fixture note').duplicate_warning, undefined, '1594: another seat does not match');
+    equal(captureReport(0, 'Different body', 'Different note').duplicate_warning, undefined, '1594: a different body does not match');
+    const duplicate = captureReport(0, 'Same body', 'Fixture note');
+    check(duplicate.status === 'captured' && String(duplicate.duplicate_warning).includes(holding.note_page),
+      '1594: another Book accepts the same body and names the earlier capture');
+    const heldFile = path.join(w.ws, 'shelf', 'holding', 'wiki', String(holding.page) + '.md');
+    const old = new Date(Date.now() - 61 * 60 * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    fs.writeFileSync(heldFile, fs.readFileSync(heldFile, 'utf8').replace(/^captured: .*$/m, 'captured: ' + old));
+    equal(captureReport(0, 'Older match', 'Fixture note').duplicate_warning, undefined, '1594: a match over an hour old does not warn');
     const reportPage = report.page ?? String(report.note_page).replace(/^.*\/wiki\//, '');
     const action = { kind: 'review', source: 'holding', source_slug: 'reports', source_page: reportPage, outcome: 'confirmed' };
     const validate = (label: string, fields: object) => {
@@ -4568,13 +5014,12 @@ async function section1509(): Promise<void> {
   const w = await letterWorkspace('s213-queue-end-to-end');
   try {
     makeDevHub(w.ws, 'first');
-    const c = await chainFixture(w);
     const hubDir = path.join(w.ws, 'collection', 'projects', 'first');
     const edit = (args: string[]) => w.cli(0, ['hub', 'edit', 'first', ...args, '--json']);
     // deskpost-lead-style posting: the page with new-page, then its pointer with the page's sha256.
     for (const id of ['p1', 'p2']) {
       const file = path.join(w.root, `${id}.md`);
-      fs.writeFileSync(file, kickoffText(id, 'Revision: **r1**.\nCHAIN: yes\n\n'));
+      fs.writeFileSync(file, kickoffText(id, 'Revision: **r1**.\n\n'));
       const posted = edit(['--mode', 'new-page', '--page', `kickoffs/${id}`, '--content-path', file]);
       equal(posted.exit, 0, `1509: posting kickoffs/${id}: ${posted.stderr.slice(0, 300)}`);
       const sha = pageComparisonSha256(fs.readFileSync(path.join(hubDir, 'kickoffs', `${id}.md`), 'utf8'));
@@ -4582,6 +5027,11 @@ async function section1509(): Promise<void> {
     }
     const received = await fileKickoffLetter(w, 'k3', kickoffText('k3'));
     equal(w.cli(0, ['kickoff', 'receive', received.letter, '--json']).exit, 0, '1509: receiving k3 appends the third pointer');
+    const hub = fs.readFileSync(path.join(hubDir, '_project.md'), 'utf8');
+    for (const id of ['p1', 'p2', 'k3']) {
+      const sha = pageComparisonSha256(fs.readFileSync(path.join(hubDir, 'kickoffs', `${id}.md`), 'utf8'));
+      check(hub.split('\n').some(line => line.startsWith(`- [ ] Run ${id}:`) && line.includes(`sha256 \`${sha}\``)), `1509: Run ${id} carries its page hash`);
+    }
     const open = (id: string) => w.cli(0, ['kickoff', 'check', '--open', id]).exit;
     same(['p1', 'p2', 'k3'].map(open), [0, 1, 1], '1509: only the first queued pointer opens');
     const needs = () => readNeedsYou(w.ws).sections.find(section => section.key === 'kickoffs')!.items.filter(item => item.seat === 'first').map(item => item.text);
@@ -4589,11 +5039,6 @@ async function section1509(): Promise<void> {
     w.json(edit(['--mode', 'check-item', '--section', 'Next', '--match-text', 'Run p1:']));
     same(needs(), ['first: p2, waiting for you to start the seat and say yes.', 'first: 1 more queued'], '1509: needs-you after the first is ticked');
     same(['p2', 'k3'].map(open), [0, 1], '1509: after the tick the second opens');
-    fs.mkdirSync(path.join(hubDir, 'notes'), { recursive: true });
-    fs.writeFileSync(path.join(hubDir, 'notes', '2026-11-17-p1-a1.md'),'# p1 attempt 1\n\n## Handback\n\nOutcome: done\nRan: kickoffs/p1 r1\n');
-    c.closeout('done', [c.attemptWrite('notes/2026-11-17-p1-a1')]);
-    const next = c.next('42');
-    check(next['decision'] === 'start' && next['id'] === 'p2', `1509: kickoff next after a done, chained p1 starts p2: ${JSON.stringify(next)}`);
   } finally { await w.dispose(); }
 }
 
@@ -4908,6 +5353,130 @@ async function section1589(): Promise<void> {
 }
 
 
+async function section1597(): Promise<void> {
+  await withReadingFixture(1597, async t => {
+    const lib = t.library('first');
+    const folder = 'notebook/first/drafts';
+    const source = path.join(lib, folder);
+    fs.mkdirSync(source, { recursive: true });
+    for (const name of ['chosen', 'other']) fs.writeFileSync(path.join(source, name + '.md'), '# ' + name + '\n');
+    const share = path.join(t.root, 'share');
+    fs.mkdirSync(path.join(share, 'projects'), { recursive: true });
+    fs.writeFileSync(path.join(share, 'projects/README.md'), '# Projects\n');
+    const plans = path.join(lib, 'internal/triage-plans'), journals = path.join(lib, 'internal/triage-journals');
+    const record = path.join(plans, 'earlier.json');
+    fs.mkdirSync(plans, { recursive: true });
+    fs.writeFileSync(record, JSON.stringify({ batch_id: 'earlier', actions: [] }));
+    const snapshot = () => [source, share, path.join(lib, 'collection'), plans, journals].map(dir =>
+      fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true, encoding: 'utf8' }).sort().map(name => {
+        const file = path.join(dir, name);
+        return [name, fs.statSync(file).isFile() ? createHash('sha256').update(fs.readFileSync(file)).digest('hex') : null];
+      }) : null);
+    const before = snapshot();
+    const refusal = (label: string, args: string[]) => {
+      const ran = t.cli(lib, ['triage', 'batch', ...args, '--preflight'], 'first');
+      equal(ran.exit, 1, '1597: ' + label + ' refuses');
+      same(snapshot(), before, '1597: ' + label + ' preserves sources, destinations, plans and journals');
+      return ran.stderr + ran.stdout;
+    };
+    const stored = refusal('stored plan', ['--plan-path', record]);
+    check(/generated plan record/i.test(stored) && stored.includes('deskpost triage batch --actions-path <actions-file> --preflight') &&
+      /source changes[^.]*new plan/i.test(stored) && /unchanged/i.test(stored), '1597: preview the original array with its content-bound identifier: ' + stored);
+
+    const title = 'Field notes';
+    const book = refusal('new shared Book', ['--actions', JSON.stringify([{ kind: 'book', slug: 'field-guide', title,
+      summary: 'Notes from the field', source_path: folder + '/chosen.md' }])]);
+    check(/local Library with shared writes enabled/i.test(book) &&
+      book.includes("deskpost shared new-book field-guide --title 'Field notes' --summary 'Notes from the field' --preflight") &&
+      book.includes('deskpost shared add-page field-guide <page> --content-path <file> --preflight'), '1597: create the shared Book then preview each page: ' + book);
+    check(/legacy attached Library/i.test(book) && /Shelf Book/.test(book) &&
+      book.includes("deskpost publish <shelf-slug> --book-slug field-guide --title 'Field notes' --summary 'Notes from the field' --preflight"),
+      '1597: the separate publish preview names both Books: ' + book);
+
+    const marker = path.join(lib, '.library/workspace.json');
+    fs.writeFileSync(marker, fs.readFileSync(marker, 'utf8').replace(/"backend":\s*"local"/, '"backend": "basic-memory"'));
+    const next = ['Review draft', 'Check sources'];
+    const project = refusal('attached Project', ['--actions', JSON.stringify([{ kind: 'project', slug: 'work-first', title,
+      purpose: 'Keep notes', source_path: folder, include_pages: ['chosen.md'], next_actions: next }])]);
+    check(/Basic Memory 1\.0[^.]*local/i.test(project) &&
+      project.includes("deskpost hub edit work-first --mode new-page --page notes/<name> --title 'Field notes' --content-path <file> --preflight"),
+      '1597: name the local Hub route: ' + project);
+    const copy = /deskpost hub copy-pages [^\r\n]*?--preflight/.exec(project)?.[0];
+    check(!!copy && /legacy attached Library/i.test(project), '1597: give an attached Hub preview: ' + project);
+    if (!copy) return;
+    // Only the fixture's literal words are decoded. The command is never evaluated in a shell.
+    const args = Array.from(copy.matchAll(/'([^']*)'|([^\s']+)/g), m => m[1] ?? m[2]!);
+    same(args, ['deskpost', 'hub', 'copy-pages', 'work-first', '--source', folder, '--title', title, '--purpose', 'Keep notes',
+      '--include-page', 'chosen.md', '--next-action', next[0], '--next-action', next[1], '--preflight'], '1597: copy carries the selection and both next actions');
+    const portFile = path.join(t.root, 'legacy.port');
+    const server = spawn(process.execPath, [path.join(HERE, 'fake-basic-memory.ts'), share, portFile, '--surface', 'legacy'], { stdio: 'ignore' });
+    try {
+      const until = Date.now() + 15000;
+      while (!fs.existsSync(portFile) || !fs.readFileSync(portFile, 'utf8').trim()) {
+        if (Date.now() >= until || server.exitCode !== null) throw new Error('1597: legacy fixture server failed to start');
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      const preview = t.json(runCli([...args.slice(1), '--workspace', lib, '--json'], { cwd: t.root, env: {
+        AI_LIBRARY_MCP_URL: 'http://127.0.0.1:' + fs.readFileSync(portFile, 'utf8').trim() + '/mcp', AI_LIBRARY_PROJECT_ID: 'fixture',
+        LIBRARY_SHARED_COLLECTION_ROOT: share, LIBRARY_WORKSPACE: '', LIBRARY_WORKSPACES: path.join(t.root, 'reg'), LIBRARY_SEAT: 'first', LIBRARY_SEAT_CLAIM: '',
+      } }));
+      const records = preview['planned_project_records'] as { source_path: string }[] | undefined;
+      same(records?.map(row => row.source_path), [folder + '/chosen.md'], '1597: printed command previews only the selected page');
+      same(snapshot(), before, '1597: the separate copy preview writes nothing');
+    } finally { server.kill(); }
+  });
+}
+
+async function section1599(): Promise<void> {
+  await withReadingFixture(1599, t => {
+    const lib = t.library('first');
+    const cli = (args: string[]) => t.cli(lib, args, 'first');
+    t.json(cli(['shelf', 'new', 'demo', '--title', 'Demo', '--summary', 'A curated Book.', '--json']));
+    fs.appendFileSync(path.join(lib, '.claude', 'seats', 'first', '.open-books'), 'shelf/demo\n');
+
+    const source = path.join(t.root, 'articles');
+    const book = path.join(lib, 'shelf', 'demo');
+    const wiki = path.join(book, 'wiki');
+    const existing = path.join(wiki, 'existing.md');
+    const article = '# Existing\n\nThe same text.\n';
+    fs.mkdirSync(source);
+    fs.writeFileSync(path.join(source, 'existing.md'), article);
+    fs.writeFileSync(path.join(source, 'pending.md'), '# Pending\n\nA new article.\n');
+    fs.writeFileSync(existing, article);
+    fs.writeFileSync(path.join(wiki, '_index.md'), '# Demo\n\nStart with this article.\n\n- [[existing]]\n');
+
+    const snapshot = () => fs.readdirSync(book, { recursive: true, encoding: 'utf8' }).sort().map(name => {
+      const file = path.join(book, name);
+      return [name, fs.statSync(file).isFile() ? fs.readFileSync(file).toString('base64') : null];
+    });
+    const args = ['book', 'graduate', 'demo', '--source-path', source, '--json'];
+    const before = snapshot();
+    const plan = t.json(cli([...args, '--preflight']));
+    equal(plan['scope'], 'This preview writes no pages. Identical pages need no action. A target page with different content ' +
+      'blocks graduation. Add pending pages one at a time with deskpost book add-page.', '1599: scope describes the read-only preview');
+    equal(plan['reader_map_action'], 'when pages are added with deskpost book add-page, each link is appended; this map is curated, so it is not regenerated',
+      '1599: reader map action describes the separate writer');
+    same([plan['pages_pending'], plan['pages_identical'], plan['pages_divergent']], [1, 1, 0], '1599: clear preview counts');
+    same(snapshot(), before, '1599: clear preview preserves all Book paths and bytes');
+
+    const apply = cli(args);
+    const refusal = apply.stdout + apply.stderr;
+    equal(apply.exit, 1, '1599: apply refuses');
+    check(refusal.includes('answers --preflight only'), '1599: refusal describes preview-only behavior');
+    check(refusal.includes('Add the pages one at a time with deskpost book add-page.'), '1599: refusal names the separate writer');
+    same(snapshot(), before, '1599: refused apply preserves all Book paths and bytes');
+
+    fs.writeFileSync(existing, '# Existing\n\nDifferent text.\n');
+    const beforeConflict = snapshot();
+    const conflict = t.json(cli([...args, '--preflight']));
+    equal(conflict['blocked'], true, '1599: conflicting target blocks graduation');
+    equal(conflict['pages_divergent'], 1, '1599: exactly one target diverges');
+    same(conflict['divergent_pages'], ['shelf/demo/wiki/existing.md'], '1599: preview names the conflicting target');
+    check(!fs.existsSync(path.join(wiki, 'pending.md')), '1599: pending target is still absent');
+    same(snapshot(), beforeConflict, '1599: blocked preview preserves all Book paths and bytes');
+  });
+}
+
 export async function runLane(h: Harness): Promise<void> {
   ({ selected, prerequisite, check, equal, same, failures, runCli, runCliAsync, HERE, PROGRAM_ROOT, KERNEL_COMMAND, isCompiled } = h);
 if (selected(1400)) await section1400();
@@ -4973,6 +5542,8 @@ if (selected(1459)) await section1459();
 if (selected(1462)) await section1462();
 if (selected(1463)) await section1463();
 if (selected(1464)) await section1464();
+if (selected(1465)) await section1465();
+if (selected(1466)) await section1466();
 if (selected(1467)) await section1467();
 if (selected(1468)) await section1468();
 if (selected(1469)) await section1469();
@@ -4983,7 +5554,12 @@ if (selected(1473)) await section1473();
 if (selected(1474)) await section1474();
 if (selected(1475)) await section1475();
 if (selected(1476)) await section1476();
+if (selected(1477)) await section1477();
 if (selected(1478)) await section1478();
+if (selected(1479)) await section1479();
+if (selected(1481)) await section1481();
+if (selected(1484)) await section1484();
+if (selected(1499)) await section1499();
 if (selected(1500)) await section1500();
 if (selected(1501)) await section1501();
 if (selected(1502)) await section1502();
@@ -5010,23 +5586,14 @@ if (selected(1522)) await section1522();
 if (selected(1523)) await section1523();
 if (selected(1524)) await section1524();
 if (selected(1525)) await section1525();
-if (selected(1526)) await section1526();
 if (selected(1527)) await section1527();
-if (selected(1528)) await section1528();
 if (selected(1529)) await section1529();
 if (selected(1530)) await section1530();
-if (selected(1531)) await section1531();
-if (selected(1532)) await section1532();
-if (selected(1533)) await section1533();
 if (selected(1534)) await section1534();
-if (selected(1535)) await section1535();
-if (selected(1536)) await section1536();
-if (selected(1537)) await section1537();
 if (selected(1538)) await section1538();
 if (selected(1539)) await section1539();
 if (selected(1540)) await section1540();
 if (selected(1541)) await section1541();
-if (selected(1542)) await section1542();
 if (selected(1543)) await section1543();
 if (selected(1544)) await section1544();
 if (selected(1545)) await section1545();
@@ -5058,6 +5625,9 @@ if (selected(1562)) await section1562();
 if (selected(1563)) await section1563();
 if (selected(1595)) await section1595();
 if (selected(1596)) await section1596();
+if (selected(1597)) await section1597();
+if (selected(1599)) await section1599();
+if (selected(1598)) await section1598();
 if (selected(1564)) await section1564();
 if (selected(1565)) await section1565();
 if (selected(1566)) await section1566();

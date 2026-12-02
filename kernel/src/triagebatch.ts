@@ -261,7 +261,8 @@ export function batchNeedsYes(requested: Record<string, unknown>[]): boolean {
 function runBatch(argv: string[], workspace: string): PsJsonValue {
   const parsed = parseArguments(argv, argumentTable('triage', 'batch'));
   if (parsed.options.has('plan-path')) {
-    refuse('library triage batch does not re-run a stored plan by path yet; pass the same --actions again, which resumes the same batch. tools/Invoke-LibraryTriage.ps1 -PlanPath reads a stored plan.');
+    refuse('A generated plan record is unsupported as batch input. Preview the original JSON array with deskpost triage batch --actions-path <actions-file> --preflight. ' +
+      'Check for the original plan identifier only when the resolved inputs are unchanged. Once a source changes, rerunning the preview gives a new plan.');
   }
   const requested = triageActions(parsed, workspace, 'batch');
   if (!requested.length) refuse('A Library Triage plan needs at least one action.');
@@ -560,11 +561,20 @@ function runBatch(argv: string[], workspace: string): PsJsonValue {
       return stripSchema(plan)!;
     }
     if (SHARED_KINDS.includes(action.kind)) {
-      refuse(
-        `Triage to ${action.kind === 'project' ? 'a Project Hub' : 'a new shared Book'} is not ported yet: the kernel's confirmed ` +
-          `${action.kind === 'project' ? 'hub copy-pages' : 'publish'} is not called from a batch. Run a batch that carries a ${action.kind} ` +
-          'action with tools/Invoke-LibraryTriage.ps1.',
-      );
+      const quote = (value: unknown) => "'" + String(value).replaceAll("'", "'\\''") + "'";
+      const title = `--title ${quote(action.title)}`;
+      if (action.kind === 'project') {
+        const options = (flag: string, values: unknown = []) =>
+          (Array.isArray(values) ? values : [values]).map(value => ` --${flag} ${quote(value)}`).join('');
+        refuse(`A batch cannot copy pages to an attached Project Hub. In a legacy attached Library, preview in Bash:\ndeskpost hub copy-pages ${action.slug} --source ${quote(action.source_path)} ${title} --purpose ${quote(action.metadata['purpose'])}` +
+          options('include-page', action.metadata['include_pages']) + options('next-action', action.metadata['next_actions']) + ' --preflight\n' +
+          `On Basic Memory 1.0, Hubs stay local. In a local Library, preview one page:\ndeskpost hub edit ${action.slug} --mode new-page --page notes/<name> ${title} --content-path <file> --preflight`);
+      }
+      const details = `${title} --summary ${quote(action.metadata['summary'])}` +
+        (action.metadata['collection'] ? ` --collection ${quote(action.metadata['collection'])}` : '');
+      refuse(`A batch cannot create a shared Book. In a local Library with shared writes enabled, preview in Bash:\ndeskpost shared new-book ${action.slug} ${details} --preflight\n` +
+        `After creating the Book, preview each source page:\ndeskpost shared add-page ${action.slug} <page> --content-path <file> --preflight\n` +
+        `In a legacy attached Library with the intended pages already prepared in a Shelf Book, preview that Book separately:\ndeskpost publish <shelf-slug> --book-slug ${action.slug} ${details} --preflight`);
     }
     refuse(`Unknown triage action kind '${action.kind}'.`);
   };
@@ -909,7 +919,7 @@ function runBatch(argv: string[], workspace: string): PsJsonValue {
       if (action.source === 'holding') result['note_close'] = closeFiledNote(action);
       return result;
     }
-    refuse(`Triage action kind '${action.kind}' is not ported; run this batch with tools/Invoke-LibraryTriage.ps1.`);
+    refuse(`The batch cannot execute a '${action.kind}' action. Save any remaining actions as a JSON array in a file and preview it with deskpost triage batch --actions-path <remaining-actions-file> --preflight.`);
   }
 
   // review, notebook and discard, performed here -- there is no child helper for a note's own state. Each

@@ -19,7 +19,7 @@
  *   (h) sensitive paths in OWNS require WHY NOW's Second read line naming library-auditor (the same Decision).
  *   (i) a builder Kickoff orders no push test run and no push to master in inline code (Two Builders rules, 2026-11-10).
  * Two warnings, which do not refuse: a row whose text names a `tools/*.ps1` helper (other than the matrix harness)
- * and whose `Done when:` asks for green from the source kernel, which judges a helper-sentence row as a mismatch by design.
+ * and whose `Done when:` asks for green from the source kernel directs the author to a focused kernel self-test.
  * Also a WSL row reading origin/master: the clone reads the shared repository's local master, not its pushed tip (c71).
  * Pure: text in, lines out. It imports verbs.ts for the action lists, reads nothing and writes nothing.
  */
@@ -63,33 +63,6 @@ export type KickoffProblems = {
   malformed: string[];
   malformedSuffixes?: Record<string, string>;
 };
-
-/**
- * THE CHAIN LINE (PLAN-hub-redesign.md A1-01; kickoffs/s213 row 9): an optional header line, before the first section,
- * that reads exactly `CHAIN: yes`. Absent means no. Any other `CHAIN:` line in the header is malformed, and so is a second
- * `CHAIN` line, even a second `CHAIN: yes` (kickoffs/s213-r2 row 6): every header line is read, never only the first.
- */
-export function chainHeader(text: string): 'yes' | 'absent' | { malformed: string; line: number; repeated?: true } {
-  const lines = text.split(/\r?\n/);
-  const { inside } = fencedLines(text);
-  const first = sectionStarts(text)[0]?.line ?? lines.length;
-  let seen = false;
-  for (let index = 0; index < first; index++) {
-    if (inside[index] || !/^CHAIN\b/.test(lines[index]!)) continue;
-    if (lines[index] !== 'CHAIN: yes') return { malformed: lines[index]!, line: index + 1 };
-    if (seen) return { malformed: lines[index]!, line: index + 1, repeated: true };
-    seen = true;
-  }
-  return seen ? 'yes' : 'absent';
-}
-
-export function chainProblems(text: string): string[] {
-  const chain = chainHeader(text);
-  if (typeof chain !== 'object') return [];
-  return [chain.repeated
-    ? `line ${chain.line}: "${chain.malformed}" is a second CHAIN line: the header holds one CHAIN: yes line, or none (absent means no)`
-    : `line ${chain.line}: "${chain.malformed}" is not a chain line: write exactly CHAIN: yes in the header to chain this Kickoff after the one before it, or leave the line out (absent means no)`];
-}
 
 /** The ids of a `## Next`'s unticked Run pointers, in page order (fenced lines already left out by the caller). */
 export function pendingRunIds(nextLines: readonly string[]): string[] {
@@ -332,7 +305,7 @@ export function sourceGreenHelperRows(text: string): number[] {
 }
 
 export function describeSourceGreenHelperRows(rows: readonly number[]): string[] {
-  return rows.map((row) => `row ${row} asks for source-kernel green on a row that names a tools/*.ps1 helper: the source kernel judges a helper-sentence row as a mismatch by design; judge it against a build of the same commit (docs/dev-session-loop.md, the acceptance matrix)`);
+  return rows.map((row) => `row ${row} asks for source-kernel green on a row that names a tools/*.ps1 helper: test the public command's output in a focused kernel self-test`);
 }
 
 export function describeMissingRequiredSections(rows: readonly number[]): string[] {
@@ -924,7 +897,6 @@ export function kickoffVerdict(
     ...(options.areas ? laneProblems(text, options.areas) : []),
     ...sectionRangeProblems(text, options.numbering),
     ...describeBuilderPushLines(builderPushLines(text)),
-    ...chainProblems(text),
     ...(options.train ? trainProblems(text, options.train.record) : []),
   ];
   const warnings = [

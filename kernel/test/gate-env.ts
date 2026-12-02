@@ -1,6 +1,7 @@
 /** The pre-commit environment, shared by the tier gate and the section runner (c2). */
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 // Git's repository-local variables, as listed by git rev-parse --local-env-vars.
 const GIT_LOCAL_ENV = new Set([
   'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT',
@@ -40,6 +41,11 @@ export function childEnv(): NodeJS.ProcessEnv {
     }
   }
   return env;
+}
+
+/** Use the same shell check as sections 147 through 150, under the gate's child environment. */
+export function hasWorkingShell(env: NodeJS.ProcessEnv): boolean {
+  return spawnSync('sh', ['-c', 'echo ok'], { env, windowsHide: true, timeout: 5000 }).status === 0;
 }
 
 /** Attribute only the hook's own lock; restore before launching any check children. */

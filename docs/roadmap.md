@@ -29,24 +29,11 @@ The next milestones are listed below.
 
 ## Next
 
-**1.7.2 is released:** move a Library in one run, with one source question, a live blocker checklist, safe cancellation and recovery, a complete receipt, and confirmed clean-up of unchanged old copies. Releases include Linux arm64 zip files. Next comes the remaining foundation for builders working side by side and from Webtop, then the rest of **Development without PowerShell**.
+**1.7.3 is released.** The Deskpost program replaces the PowerShell scripts for its hooks and Basic Memory reader on Windows and Linux. Next are seats working from Webtop, the remaining work for builders sharing the gate, and retiring the superseded PowerShell development scripts.
 
-### Development without PowerShell (0 of 6 sessions; plan signed off 2026-10-09)
+### Retire the superseded PowerShell development scripts
 
-Nothing a reader runs needs PowerShell since 1.3.2 and 1.3.5. This milestone does the same for the tools that build,
-test and release Deskpost, and makes the checks fit the work: a commit is judged in about two minutes, and the long
-checks run once per cut, push or release. Its first session is built in two halves, with 1.5.0 between them.
-
-- **One gate in TypeScript** (`tools/gate.ts`) with four tiers, commit, cut, push and release, each with a time
-  budget, and one line per check with its time.
-- **A commit runs only the tests for the files it changed**, and the full test suite still runs once per cut, so a
-  wrong guess costs at most one cut.
-- **One heavy check at a time on a machine**, held by a lock the operating system frees when its holder ends.
-- **The old PowerShell implementation keeps judging the program after it is gone:** its results are recorded once,
-  while it still runs, and the program is compared with that record from then on.
-- **Build, release and publish in TypeScript**, producing exactly today's release files.
-- **The PowerShell is deleted only after a release has shipped on the new tools.** What is left afterwards is named:
-  the `install.ps1` forwarder and the Basic Memory reader on Windows.
+The TypeScript tools now build and prepare the release, and the gate uses TypeScript. After a release built with those tools ships, the superseded scripts can be removed. The Windows PowerShell installer forwarder remains available.
 
 ### Libraries on more than one computer (plan signed off 2026-10-08)
 
@@ -150,6 +137,13 @@ Set aside on purpose, not planned, until real use calls for them again:
 
 ## Released
 
+### 1.7.3: Deskpost brings hooks and the Basic Memory reader into its own program (released 2026-12-01)
+
+- **Deskpost hooks and Basic Memory reader** now use the Deskpost program on Windows and Linux. Upgrading refreshes the Deskpost registrations in the Libraries that the install serves.
+- **Books, letters and Hubs** show more of their current state. Shared Book search keeps the results it found before a deadline, the Postbox shows waiting deliveries, and Hub status makes pending Kickoffs easier to find.
+- **Clearer recovery** for stale seat records and interrupted Library moves points to recovery previews and commands.
+- **Build and release preparation** now use the TypeScript tools.
+
 ### 1.7.2: Move a Library in one run (released 2026-11-23)
 
 - **One move screen:** choose the Library once before the checklist; see every blocker together and choose **Move it now** when ready. Nothing moves while a blocker remains.
@@ -163,7 +157,7 @@ Set aside on purpose, not planned, until real use calls for them again:
 ### 1.7.1: Groups for your seats, and Library moves (released 2026-11-22)
 
 - **Department groups:** a department can contain groups such as `games/sbox`, each with its own seats, orchestrator and letter destination. Letters to the parent stay with the parent.
-- **Library moves:** `deskpost library move` is available. Run `--preflight` first. The preview lists uncertain matches for hand edits and skips them. The move refuses files that may hold an unreadable old path until you edit them. The move only counts `.db` files. Reopen the workspace in Orca after moving. Comparing TOML keys across tables can block a safe move. A relative folder shaped like an option or ending in a space or quote can be rewritten when it directly precedes the path in the same value.
+- **Library moves:** `deskpost library move` is available. Run `--preflight` first. The preview lists uncertain matches for hand edits and skips them. The move refuses files that may hold an unreadable old path until you edit them. The move counts old-path matches inside `.db` files and never rewrites those files. Reopen the workspace in Orca after moving. Comparing TOML keys across tables can block a safe move. A relative folder shaped like an option or ending in a space or quote can be rewritten when it directly precedes the path in the same value.
 - **Clearer Hub status and briefings:** completed items keep one history pointer, advice names each open item, and returning to a project shows the current state.
 - **Saves with a clearer account:** closeout counts the program's own writes as well as the assistant's and asks before saving them.
 

@@ -63,9 +63,10 @@ export function gitleaksCommand(): string {
       const file = path.resolve(supplied);
       try {
         if (fs.statSync(file).isFile()) return file;
-      } catch { /* Refused below, with the supplied path. */ }
+      } catch { /* Refused below. */ }
     }
-    console.error(`ignored DESKPOST_GITLEAKS ${JSON.stringify(supplied)}: expected an existing file named gitleaks or gitleaks.exe`);
+    // The setting's name, never its value (kickoffs/s230-r4 row 4): an operator's path can carry a private value.
+    console.error('ignored DESKPOST_GITLEAKS: expected an existing file named gitleaks or gitleaks.exe');
   }
   return 'gitleaks';
 }
@@ -149,13 +150,10 @@ export function structuralHits(text: string, file: string): Hit[] {
 export function productFiles(root: string): string[] {
   const tracked = decode(git(root, ['ls-files', '-z'])).split('\0').filter(Boolean);
   if (!tracked.length) throw Error('git ls-files returned nothing, so this scan read no files rather than proving anything.');
-  const oracle = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'PublicTreeAllowlist.ps1'), 'utf8');
-  const list = (name: string) => {
-    const block = new RegExp('\\$script:' + name + ' = @\\(([\\s\\S]*?)\\n\\)').exec(oracle)?.[1];
-    if (!block) throw Error(`Cannot read canonical allowlist ${name}`);
-    return [...block.matchAll(/^\s*'((?:[^']|'')*)'\s*,?\s*(?:#.*)?$/gm)].map(match => match[1]!.replaceAll("''", "'"));
-  };
-  const deny = list('PublicTreeDenyPatterns').map(rule => new RegExp(rule, 'i'));
+  const { directories, files, deny: patterns } = JSON.parse(fs.readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), 'public-tree.json'), 'utf8',
+  )) as { directories: string[]; files: string[]; deny: string[] };
+  const deny = patterns.map(rule => new RegExp(rule, 'i'));
   const exportable: string[] = [];
   const walk = (relative: string) => {
     if (deny.some(rule => rule.test(relative))) return;
@@ -165,8 +163,8 @@ export function productFiles(root: string): string[] {
     if (stat.isDirectory()) for (const entry of fs.readdirSync(full)) walk(`${relative}/${entry}`);
     else if (stat.isFile()) exportable.push(relative);
   };
-  list('PublicTreeIncludeDirectories').forEach(walk);
-  list('PublicTreeIncludeFiles').forEach(walk);
+  directories.forEach(walk);
+  files.forEach(walk);
   return sorted([...tracked, ...exportable]).filter(product);
 }
 export function deploymentScan(root: string, requested?: string[]): Scan {

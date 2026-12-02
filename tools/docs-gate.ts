@@ -1,20 +1,20 @@
 /**
  * THE DOCS GATE: a commit that stages only documents runs only the checks a document can fail (S104 row 0b; Eric,
- * 2026-10-08: "do we need this gate?"). `.githooks/pre-commit` runs this first, as `node tools/docs-gate.ts`:
+ * 2026-10-08: "do we need this gate?"). `.githooks/pre-commit` runs this after its ownership and staged-secret
+ * checks, as `node tools/docs-gate.ts`:
  *
  *   exit 0  every staged path is a document and every check below passed (a WARN passes, as the runner's does);
  *   exit 3  every staged path is a document and a check failed, so the hook refuses the commit;
- *   exit 4  this is not a docs-only commit, so the hook runs `tools/Invoke-LibraryChecks.ps1 -Fast` exactly as before.
+ *   exit 4  this is not a docs-only commit, so the hook runs the commit tier, `node tools/gate.ts --tier commit`.
  *
- * Any other exit (node missing, this file missing, a crash) also sends the hook to the full runner, so the docs gate
- * can only ever narrow the work for a commit it has fully understood, never skip a check for one it has not.
+ * Any other exit (this file missing, a crash) also sends the hook to the commit tier, so the docs gate can only
+ * ever narrow the work for a commit it has fully understood, never skip a check for one it has not.
  *
  * A DOCUMENT is a `*.md` file outside `kernel/`, `tools/`, `templates/` and every top-level dot-folder (`.claude/`,
  * `.githooks/`, `.agents/`, `.codex/` and the plugin folders hold behaviour, not prose), added or modified. A deletion,
  * a rename or a copy of anything, and any other path, is not docs-only. Neither is a document that a runner check
- * reads through PowerShell logic or that the program reads at runtime (`CONTRACT_DOCUMENTS` below): those keep the
- * full runner, because a port of those checks would be a second copy of PowerShell this repository would then have to
- * keep at parity.
+ * reads through PowerShell logic or that the program reads at runtime (`CONTRACT_DOCUMENTS` below): those go to the
+ * commit tier, which selects the checks that read them.
  *
  * WHAT RUNS, each the runner check it stands for (`tools/Invoke-LibraryChecks.ps1`). Every text check reads the
  * INDEX, which is what the commit publishes; existence of a link's target is answered from the index or the disk,
@@ -32,7 +32,7 @@
  *   - public.no-deployment-defaults: tools/scan.ts's deployment scan, over the staged documents its product
  *     file set holds, against configured values from the workspace the runner would resolve.
  *   - kernel.selftest: section 119 only (the rules register's homes and anchors), the one section this gate runs. Other
- *     sections read documents too; a document one of them reads is a contract document below, so the full runner
+ *     sections read documents too; a document one of them reads is a contract document below, so the commit tier
  *     checks it (section 240 and docs/kickoff-template.md, kickoffs/s127 row 3).
  * Both scans run in one Node process; the PowerShell oracle remains unchanged.
  *
@@ -49,16 +49,12 @@ import { fileURLToPath } from 'node:url';
 
 const TOOLS = path.dirname(fileURLToPath(import.meta.url));
 
-/** The public allowlist's three lists, read from its PowerShell source as scan.ts's productFiles reads them. */
+/** Read the same public tree rules as scan.ts. */
 function allowlist(): (file: string) => boolean {
-  const oracle = fs.readFileSync(path.join(TOOLS, 'PublicTreeAllowlist.ps1'), 'utf8');
-  const list = (name: string) => {
-    const block = new RegExp('\\$script:' + name + ' = @\\(([\\s\\S]*?)\\n\\)').exec(oracle)?.[1];
-    if (!block) throw Error(`Cannot read canonical allowlist ${name}`);
-    return [...block.matchAll(/^\s*'((?:[^']|'')*)'\s*,?\s*(?:#.*)?$/gm)].map((match) => match[1]!.replaceAll("''", "'"));
-  };
-  const directories = list('PublicTreeIncludeDirectories'), files = list('PublicTreeIncludeFiles');
-  const deny = list('PublicTreeDenyPatterns').map((rule) => new RegExp(rule, 'i'));
+  const { directories, files, deny: patterns } = JSON.parse(
+    fs.readFileSync(path.join(TOOLS, 'public-tree.json'), 'utf8'),
+  ) as { directories: string[]; files: string[]; deny: string[] };
+  const deny = patterns.map(rule => new RegExp(rule, 'i'));
   return (file) => (files.includes(file) || directories.some((folder) => file.startsWith(`${folder}/`))) && !deny.some((rule) => rule.test(file));
 }
 
@@ -70,8 +66,8 @@ const EXIT_NOT_DOCS = 4;
 const BEHAVIOUR_ROOTS = new Set(['kernel', 'tools', 'templates']);
 
 /**
- * Documents the runner reads through PowerShell logic, or the program reads at runtime. Staging one keeps the full
- * runner. Each names the checks that read it.
+ * Documents the runner reads through PowerShell logic, or the program reads at runtime. Staging one sends the
+ * commit to the commit tier. Each names the checks that read it.
  */
 const CONTRACT_DOCUMENTS = contractDocuments();
 
@@ -644,7 +640,7 @@ let code: number;
 try {
   code = main(process.argv.slice(2));
 } catch (error) {
-  // An error is never a pass and never a refusal: the hook falls back to the full runner.
+  // An error is never a pass and never a refusal: the hook falls back to the commit tier.
   process.stderr.write(`docs gate: could not decide (${error instanceof Error ? error.message : String(error)}); the full runner checks this commit.\n`);
   code = 1;
 }

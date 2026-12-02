@@ -121,6 +121,8 @@ export function findAssistant(command: 'claude' | 'codex', searchPath: string = 
  * (PLAN-install-onboarding.md #11). An unclosed quote runs to the end.
  */
 export function tokenizeCommand(text: string): string[] {
+  // The call operator identifies a PowerShell render. In a POSIX literal these characters are ordinary path text.
+  const powerShell = /^\s*&\s/.test(text);
   const tokens: string[] = [];
   let current = '';
   let started = false;
@@ -137,8 +139,9 @@ export function tokenizeCommand(text: string): string[] {
       started = true;
       let j = i + 1;
       while (j < text.length) {
-        if (text[j] === "'" && text[j + 1] === "'") {
-          current += "'";
+        const inner = text[j]!;
+        if (text[j + 1] === inner && (inner === "'" || (powerShell && /[\u2018\u2019\u201a\u201b]/.test(inner)))) {
+          current += inner;
           j += 2;
           continue;
         }

@@ -40,6 +40,7 @@ if (selected(1821) && prerequisite(1821, () => !isCompiled(), 'requires source s
 if (selected(1822) && prerequisite(1822, () => !isCompiled(), 'requires source section readers')) await section1822();
 if (selected(1823) && prerequisite(1823, () => !isCompiled(), 'requires source section readers')) await section1823();
 if (selected(1824) && prerequisite(1824, () => !isCompiled(), 'requires source owns tool')) await section1824();
+if (selected(1825) && prerequisite(1825, () => !isCompiled(), 'requires source self-test runner')) await section1825();
 if (selected(1826) && prerequisite(1826, () => !isCompiled(), 'requires source deployment scan')) await section1826();
 if (selected(1827) && prerequisite(1827, () => !isCompiled(), 'requires source section readers')) await section1827();
 if (selected(1829) && prerequisite(1829, () => !isCompiled(), 'requires source section readers')) await section1829();
@@ -93,7 +94,6 @@ if (selected(1885) && prerequisite(1885, () => !isCompiled(), 'requires source t
 if (selected(1886) && prerequisite(1886, () => !isCompiled(), 'requires source tools')) await section1886();
 if (selected(1892)) await section1892();
 if (selected(1893) && prerequisite(1893, () => process.platform === 'linux' && !isCompiled(), 'requires Linux and the source reaper')) await section1893();
-if (selected(1894) && prerequisite(1894, () => !isCompiled(), 'requires source tools and Git')) await section1894();
 if (selected(1895) && prerequisite(1895, () => !isCompiled(), 'requires the source worker environment')) await section1895();
 if (selected(1990) && prerequisite(1990, () => !isCompiled(), 'requires the source worker environment')) await section1990();
 if (selected(1896) && prerequisite(1896, () => process.platform === 'linux' && !isCompiled(), 'requires Linux and source landing tools')) await section1896();
@@ -117,7 +117,19 @@ if (selected(1968) && prerequisite(1968, () => !isCompiled(), 'requires source t
 if (selected(1969) && prerequisite(1969, () => !isCompiled(), 'requires source tools/gate-checks.ts and the plugin folders')) await section1969();
 if (selected(1970) && prerequisite(1970, () => !isCompiled(), 'requires source tools/gate-checks.ts')) await section1970();
 if (selected(1971) && prerequisite(1971, () => !isCompiled(), 'requires source tools/gate-checks.ts')) await section1971();
-if (selected(1980)) await section1980();
+if (selected(1980) && prerequisite(1980, () => !isCompiled(), 'requires source launch scanner')) await section1980();
+if (selected(1986)) await section1986();
+if (selected(1987)) await section1987();
+if (selected(1988) && prerequisite(1988, () => !isCompiled(), 'requires source launch recorder')) await section1988();
+if (selected(1989) && prerequisite(1989, () => !isCompiled(), 'requires source launch scanner')) await section1989();
+if (selected(1972) && prerequisite(1972, () => !isCompiled(), 'requires source public tree rules and Git')) await section1972();
+if (selected(1973) && prerequisite(1973, () => !isCompiled(), 'requires the source release builder and Git')) await section1973();
+if (selected(1974) && prerequisite(1974, () => !isCompiled(), 'requires the source release ZIP comparator')) await section1974();
+if (selected(1975) && prerequisite(1975, () => !isCompiled(), 'requires the source Linux release proof runner')) await section1975();
+if (selected(1992)) await section1992();
+if (selected(1977) && prerequisite(1977, () => !isCompiled(), 'requires the source release preparation and Git')) await section1977();
+if (selected(1978) && prerequisite(1978, () => !isCompiled(), 'requires the source release proof runners')) await section1978();
+if (selected(1979) && prerequisite(1979, () => !isCompiled(), 'requires source release tools and real Git')) await section1979();
 }
 
 // --- 1800. A lane section runs inside the real suite: its failing check fails the suite, a lane-only selection counts its
@@ -997,7 +1009,7 @@ async function section1823(): Promise<void> {
     for (const text of ['async function section7() {\n}\nif (selected(7)) await section7();\n', 'if (selected(7)) await helper();\n']) {
       put(lane, text);
       for (const run of [() => select.sectionSources(read), () => select.suiteText(path.join(root, legacy))]) {
-        const message = said(run);
+        const message = said(run).replaceAll('\\', '/');
         check(message.includes(legacy) && message.includes(lane) && message.includes('section 7'),
           `1823: duplicate source refused naming number and both files: ${message || 'no refusal'}`);
       }
@@ -1035,6 +1047,44 @@ async function section1824(): Promise<void> {
     const revised = run('w900-r2');
     equal(revised.status, 0, '1824: revision of same unit starts on its unit branch: ' + revised.stderr);
   } finally { fs.rmSync(root, {recursive:true, force:true}); }
+}
+
+// --- 1825. Failed log and diagnostic writes stay local to one section (c194).
+async function section1825(): Promise<void> {
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const { parseOptions, runSection, runBounded } = await import('../run-parallel.ts');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lane-1825-'));
+  const suite = path.join(root, 'fixture.ts');
+  const summary = 'kernel self-test passed (1 checks).';
+  try {
+    fs.writeFileSync(suite, `console.log(${JSON.stringify(summary)});\n`);
+    for (const mode of ['log', 'folder'] as const) {
+      let refusal = '';
+      try { parseOptions(['--test-log-failure', mode]); } catch (error) { refusal = String(error); }
+      check(refusal.includes('--test-log-failure requires a fixture --suite'), `1825: real suite refuses ${mode}`);
+      const options = parseOptions(['--suite', suite, '--test-log-failure', mode]);
+      // Cancellation enters the snapshot path while the folder case still has a valid log stream.
+      const signal = mode === 'folder' ? AbortSignal.abort() : new AbortController().signal;
+      const sectionRoot = fs.mkdtempSync(path.join(root, 'section-'));
+      const result = await runSection(options, 1, sectionRoot, signal);
+      equal(result.verdict, 'FAIL', `1825: section reports ${mode} failure`);
+      const errorDetail = mode === 'log' ? 'log write failed: Error: ENOENT' : 'snapshot-error.txt write failed: Error: ENOENT';
+      check(result.detail.includes(errorDetail), `1825: section names ${mode} error: ${result.detail}`);
+      const bounded = await runBounded({ label: mode, command: process.execPath, args: [suite], env: process.env,
+        cwd: root, limit: 10_000, folder: path.join(root, `bounded-${mode}`), logFailure: mode }, signal);
+      check(bounded.problem.includes(errorDetail), `1825: bounded child names ${mode} error: ${bounded.problem}`);
+    }
+    const signal = new AbortController().signal;
+    const result = await runSection(parseOptions(['--suite', suite]), 1, root, signal);
+    equal(result.verdict, 'PASS', '1825: section still passes with a writable log');
+    equal(fs.readFileSync(path.join(root, '1', 'output.log'), 'utf8').trim(), summary, '1825: section log is flushed on return');
+    const boundedFolder = path.join(root, 'bounded-normal');
+    const bounded = await runBounded({ label: 'normal', command: process.execPath, args: [suite], env: process.env,
+      cwd: root, limit: 10_000, folder: boundedFolder }, signal);
+    equal(bounded.problem, '', '1825: bounded child returns without a problem with a writable log');
+    equal(bounded.status, 0, '1825: bounded child passes with a writable log');
+    equal(fs.readFileSync(path.join(boundedFolder, 'output.log'), 'utf8').trim(), summary, '1825: bounded log is flushed on return');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 
 // --- 1826. A zero-value deployment scan names its uncovered configuration, retaining structural hits (w19).
@@ -1642,7 +1692,7 @@ async function section1850(): Promise<void> {
     check(message.includes(`received ${received}, expected ${total}`),
       `1850: received ${received} of ${total} runs is refused with both counts`);
   }
-  equal(lander.LANDER_VERSION,'1.1.4','1850: fix version');
+  equal(lander.LANDER_VERSION,'1.2.0','1850: release freeze version');
 }
 
 // --- 1851. Opening a pull request requires the repository's commit hooks.
@@ -2023,7 +2073,7 @@ async function section1862(): Promise<void> {
   } finally { fs.rmSync(root, {recursive: true, force: true}); }
 }
 
-// --- 1863. An integration branch's commit subject names its unit.
+// --- 1863. The commit-message hook allows free-form subjects and scans identities.
 async function section1863(): Promise<void> {
   const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
   const {spawnSync} = await import('node:child_process'), {repositoryNeutralEnv} = await import('../../src/gitenv.ts');
@@ -2049,23 +2099,13 @@ async function section1863(): Promise<void> {
     copy('.githooks/commit-msg');
     fs.chmodSync(path.join(root, '.githooks/commit-msg'), 0o755);
     copy('tools/scan.ts');
-    if (fs.existsSync(path.join(PROGRAM_ROOT, 'tools/commit-subject.mts'))) copy('tools/commit-subject.mts');
     fs.mkdirSync(path.join(root, 'kernel'));
     fs.cpSync(path.join(PROGRAM_ROOT, 'kernel/src'), path.join(root, 'kernel/src'), {recursive: true});
-    git('commit', '--allow-empty', '-m', 'Any master subject');
-    git('switch', '-qc', 'desk/x');
-    git('commit', '--allow-empty', '-m', 'Any desk subject');
     git('switch', '-qc', 'int/c161');
-    git('commit', '--allow-empty', '-m', 'c161-r2 row 1: x');
-    git('commit', '--allow-empty', '-m', 'c161: x');
-    git('commit', '--allow-empty', '-m', 'c161 spare S1: x');
-    git('commit', '--allow-empty', '-m', 'fixup! c161: x');
-    const wrong = run('commit', '--allow-empty', '-m', 'row 1: x');
-    check(wrong.status !== 0 && (wrong.stdout + wrong.stderr).includes('c161 row <n>:'), '1863: refusal names the expected form: ' + wrong.stderr);
-    const ambiguous = run('commit', '--allow-empty', '-m', 'c1610 row 1: x');
-    check(ambiguous.status !== 0, '1863: a different unit with the same prefix is refused');
-    git('switch', '-q', '--detach');
-    git('commit', '--allow-empty', '-m', 'Any detached subject');
+    git('commit', '--allow-empty', '-m', 'A free-form subject');
+    const refused = run('commit', '--allow-empty', '-m', 'A fixture-denylisted-term in the message');
+    check(refused.status !== 0 && (refused.stdout + refused.stderr).includes('identity scan refused this commit'),
+      '1863: the actual commit-message hook refused the identity hit: ' + refused.stdout + refused.stderr);
   } finally { fs.rmSync(root, {recursive: true, force: true}); }
 }
 
@@ -2091,6 +2131,7 @@ async function section1864(): Promise<void> {
     if (route === '/labels') result = labels;
     else if (route === '/pulls') result = [pull];
     else if (route === '/pulls/1') result = pull;
+    else if (route === '/issues' && request.method === 'GET') result = [];
     else if (route === '/actions/runs') result = { total_count: runs.length, workflow_runs: runs };
     else if (route === '/issues/1/comments' && request.method === 'GET') result = comments;
     else if (route === '/issues/1/comments') {
@@ -2120,6 +2161,294 @@ async function section1864(): Promise<void> {
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
+  // The release freeze (s243; PLAN-lander-release-freeze r6, its lander cases 1 to 13): while a `lander: freeze`
+  // issue is open the lander starts no ordinary pull request's check until the release clears.
+  const releaseFreeze = async (): Promise<void> => {
+    const { createServer } = await import('node:http');
+    const { join } = await import('node:path');
+    const { pathToFileURL } = await import('node:url');
+    const { createLander, LABELS, CONTEXT } = await import(pathToFileURL(join(PROGRAM_ROOT, 'tools/lander.mts')).href);
+    type FakePull = { number: number; sha: string; labels: number[]; merged?: boolean };
+    type FakeIssue = { number: number; open: boolean; labels: number[] };
+    type FakeRun = { id: number; index_in_repo: number; workflow_id: string; event: string; commit_sha: string; status: string;
+      event_payload: { pull_request: { number: number }; label: { name: string } } };
+    const sha = (c: string) => c.repeat(40), A = sha('a'), B = sha('b'), C = sha('c'), D = sha('d');
+    const labels = (Object.values(LABELS) as string[]).map((name, i) => ({ id: i + 1, name }));
+    const id = (name: string) => labels.find(l => l.name === name)!.id;
+    let pulls: FakePull[] = [], issues: FakeIssue[] = [], comments: { id: number; n: number; body: string }[] = [], runs: FakeRun[] = [];
+    let writes: string[] = [], ahead = false, refuseClose = 0, hideFreezeOnce = false, openOnRequest: number | undefined;
+    let issueRoute = true;
+    let beforeIssueRead: (() => void) | undefined;
+    let afterWrite: ((write: string) => void) | undefined;
+    let refusePullPage = 0;
+    const fresh = () => {
+      pulls = []; issues = []; comments = []; runs = []; writes = []; ahead = false; refuseClose = 0; hideFreezeOnce = false;
+      openOnRequest = undefined; issueRoute = true;
+      beforeIssueRead = undefined; afterWrite = undefined; refusePullPage = 0;
+    };
+    const pull = (n: number) => pulls.find(p => p.number === n)!;
+    const has = (n: number, name: string) => pull(n).labels.includes(id(name));
+    const said = (n: number) => comments.filter(c => c.n === n).map(c => c.body);
+    const requests = (n: number) => said(n).filter(b => b.startsWith('lander: run-request '));
+    const note = (n: number, body: string) => comments.push({ id: comments.length + 1, n, body });
+    const makeRun = (p: FakePull, status = 'running') => {
+      const index = Math.max(0, ...runs.map(r => r.index_in_repo)) + 1;
+      const run = { id: 500 + index, index_in_repo: index, workflow_id: 'ci.yml', event: 'pull_request', commit_sha: p.sha, status,
+        event_payload: { pull_request: { number: p.number }, label: { name: LABELS.checking as string } } };
+      runs.unshift(run); return run;
+    };
+    /** A pull request the lander already asked to check, with its run (requested before any freeze). */
+    const checkingPull = (n: number, head: string, status = 'running', extra: string[] = []) => {
+      const p = { number: n, sha: head, labels: [id(LABELS.checking), ...extra.map(id)] };
+      pulls.push(p); note(n, `lander: run-request ${head} #1 after run ${Math.max(0, ...runs.map(r => r.index_in_repo))}`);
+      return makeRun(p, status);
+    };
+    const freeze = (n: number) => issues.push({ number: n, open: true, labels: [id(LABELS.freeze)] });
+    const pullJson = (p: FakePull) => ({ number: p.number, created_at: `2026-11-${String(p.number).padStart(2, '0')}T00:00:00Z`,
+      head: { sha: p.sha, ref: `int/u${p.number}` }, base: { ref: 'master' }, labels: labels.filter(l => p.labels.includes(l.id)),
+      merged: !!p.merged, merge_commit_sha: p.merged ? sha('f') : null });
+    const server = createServer(async (request, response) => {
+      let raw = ''; for await (const chunk of request) raw += chunk;
+      const body = raw ? JSON.parse(raw) : null;
+      const url = new URL(request.url!, 'http://fixture');
+      const route = url.pathname.replace('/api/v1/repos/owner/repo', '');
+      const method = request.method!;
+      const send = (code: number, data?: unknown) => {
+        response.writeHead(code, { 'Content-Type': 'application/json' }); response.end(data === undefined ? undefined : JSON.stringify(data));
+      };
+      let m: RegExpExecArray | null;
+      if (method === 'GET') {
+        if (route === '/labels') return send(200, labels);
+        if (route === '/issues') {
+          beforeIssueRead?.();
+          beforeIssueRead = undefined;
+          if (!issueRoute) return send(404, {});
+          if (hideFreezeOnce) { hideFreezeOnce = false; return send(200, []); }
+          return send(200, issues.filter(i => i.open).map(i => ({ number: i.number, pull_request: null,
+            labels: labels.filter(l => i.labels.includes(l.id)) })));
+        }
+        if (route === '/pulls') {
+          const page = Number(url.searchParams.get('page'));
+          if (page === refusePullPage) return send(404, {});
+          return send(200, pulls.filter(p => !p.merged).slice((page - 1) * 50, page * 50).map(pullJson));
+        }
+        if ((m = /^\/pulls\/(\d+)$/.exec(route))) return send(200, pullJson(pull(Number(m[1]))));
+        if (route === '/actions/runs') return send(200, { total_count: runs.length, workflow_runs: runs });
+        if ((m = /^\/issues\/(\d+)\/comments$/.exec(route)))
+          return send(200, comments.filter(c => c.n === Number(m![1])).map(c => ({ id: c.id, body: c.body, user: { login: 'fixture' } })));
+        if (route.startsWith('/compare/')) return send(200, { total_commits: ahead ? 1 : 0 });
+        if (route === '/branches/master') return send(200, { protected: true, enable_status_check: true, status_check_contexts: [CONTEXT] });
+        return send(404, {});
+      }
+      if ((m = /^\/issues\/(\d+)\/comments$/.exec(route)) && method === 'POST') {
+        const n = Number(m[1]), text = String(body.body);
+        writes.push(`comment ${n} ${text}`);
+        const row = { id: comments.length + 1, n, body: text }; comments.push(row);
+        afterWrite?.(writes.at(-1)!);
+        if (text.startsWith('lander: run-request ') && openOnRequest !== undefined) { freeze(openOnRequest); openOnRequest = undefined; }
+        return send(201, { ...row, user: { login: 'fixture' } });
+      }
+      if ((m = /^\/issues\/(\d+)\/labels$/.exec(route)) && method === 'POST') {
+        const p = pull(Number(m[1]));
+        for (const value of body.labels as number[]) if (!p.labels.includes(value)) {
+          p.labels.push(value); writes.push(`add ${p.number} ${labels.find(l => l.id === value)!.name}`);
+          if (value === id(LABELS.checking)) makeRun(p);
+        }
+        return send(200, []);
+      }
+      if ((m = /^\/issues\/(\d+)\/labels\/(\d+)$/.exec(route)) && method === 'DELETE') {
+        const p = pull(Number(m[1])); p.labels = p.labels.filter(l => l !== Number(m![2]));
+        writes.push(`remove ${p.number} ${labels.find(l => l.id === Number(m![2]))!.name}`);
+        return send(204);
+      }
+      if ((m = /^\/issues\/(\d+)$/.exec(route)) && method === 'PATCH') {
+        writes.push(`close ${m[1]}`);
+        if (refuseClose > 0) { refuseClose--; return send(500, {}); }
+        const issue = issues.find(i => i.number === Number(m![1]))!;
+        if (body.state === 'closed') issue.open = false;
+        return send(201, { number: issue.number });
+      }
+      if ((m = /^\/pulls\/(\d+)\/merge$/.exec(route)) && method === 'POST') {
+        writes.push(`merge ${m[1]}`); pull(Number(m[1])).merged = true; return send(200, {});
+      }
+      if ((m = /^\/pulls\/(\d+)\/update$/.exec(route)) && method === 'POST') {
+        writes.push(`update ${m[1]}`); pull(Number(m[1])).sha = D; ahead = false; return send(200, {});
+      }
+      return send(404, {});
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as import('node:net').AddressInfo).port;
+    const start = () => createLander({ repoUrl: `http://127.0.0.1:${port}/owner/repo`, login: 'fixture',
+      readSecrets: async () => ({ token: 'fixture-token', webhook: 'fixture-webhook' }), say: () => {} });
+    const frozen = (i: number) => said(i).filter(b => /^lander: frozen after run \d+$/.test(b));
+    const ordinaryRequests = (...ns: number[]) => ns.flatMap(n => requests(n));
+    try {
+      // No freeze requested: `lander: release` is ignored and the queue runs as today (the oldest pull request first).
+      fresh(); pulls.push({ number: 1, sha: A, labels: [] }, { number: 2, sha: B, labels: [id(LABELS.release)] });
+      await start().pass();
+      check(requests(1).length === 1 && requests(2).length === 0, '1864 freeze: with no freeze issue the release label changes nothing');
+      // A freshly started lander whose first issue-list read answers 404 fails closed (s243-r2): a freeze already
+      // confirmed stays in force, and the queued, eligible pull request gets no run request, update or merge.
+      fresh(); issueRoute = false; freeze(50); note(50, 'lander: frozen after run 0');
+      pulls.push({ number: 1, sha: A, labels: [id(LABELS.queued)] });
+      const firstRead = await start().pass().then(() => 'no refusal', (error: Error) => error.message);
+      check(firstRead.includes('HTTP 404') && requests(1).length === 0
+        && !writes.some(w => w === `add 1 ${LABELS.checking}` || /^(update|merge) /.test(w)),
+        '1864 freeze: a first-read 404 issue list stops the pass and starts nothing: ' + firstRead + ' ' + JSON.stringify(writes));
+      // Once this lander has read the list, a 404 stops the pass: a list gone missing mid-freeze starts nothing.
+      fresh(); freeze(50); pulls.push({ number: 1, sha: A, labels: [] });
+      let lander = start(); await lander.pass(); issueRoute = false;
+      const missing = await lander.pass().then(() => 'no refusal', (error: Error) => error.message);
+      check(missing.includes('HTTP 404') && requests(1).length === 0, '1864 freeze: after a good read a 404 issue list stops the pass: ' + missing);
+      // A page that repeats an earlier issue is refused, never read again and again.
+      fresh(); pulls.push({ number: 1, sha: A, labels: [] });
+      for (let n = 100; n < 150; n++) issues.push({ number: n, open: true, labels: [] });
+      const repeated = await start().pass().then(() => 'no refusal', (error: Error) => error.message);
+      check(repeated.includes('repeated') && requests(1).length === 0, '1864 freeze: a repeated issue page is refused: ' + repeated);
+
+      // The freeze is already confirmed when the release selection changes during a pass.
+      const association = 'comment 50 lander: release #1';
+      for (const scenario of ['association', 'dispatch', 'update', 'merge', 'second release', 'green update', 'checking label', 'refused page']) {
+        fresh(); freeze(50); note(50, 'lander: frozen after run 0');
+        if (scenario === 'merge' || scenario === 'green update') checkingPull(1, A, 'success', [LABELS.release]);
+        else pulls.push({ number: 1, sha: A, labels: [id(LABELS.release)] });
+        ahead = scenario === 'update' || scenario === 'green update';
+        if (scenario === 'green update') note(1, `lander: green ${A} run 1; merge waits for the freeze to end`);
+        let changedAt: number | undefined;
+        const changeSelection = () => {
+          changedAt = writes.length;
+          if (scenario === 'second release' || scenario === 'refused page') {
+            // Put the competing release on page two of the fresh read.
+            for (let n = 2; n <= 50; n++) pulls.push({ number: n, sha: B, labels: [] });
+            pulls.push({ number: 51, sha: B, labels: [id(LABELS.release)] });
+            if (scenario === 'refused page') refusePullPage = 2;
+          } else pull(1).labels = pull(1).labels.filter(label => label !== id(LABELS.release));
+        };
+        if (scenario === 'association') beforeIssueRead = changeSelection;
+        else afterWrite = write => {
+          if (scenario === 'checking label' ? write.startsWith('comment 1 lander: run-request ') : write === association)
+            changeSelection();
+        };
+        const result = await start().pass().then(() => '', (error: Error) => error.message);
+        const guarded = writes.slice(changedAt).filter(write => write === association
+          || write.startsWith('comment 1 lander: run-request ') || write === `add 1 ${LABELS.checking}`
+          || write === 'update 1' || write === 'merge 1');
+        const triggered = runs.some(run => run.index_in_repo > (scenario === 'merge' || scenario === 'green update' ? 1 : 0));
+        check(changedAt !== undefined && guarded.length === 0 && !triggered
+          && (scenario !== 'refused page' || result.includes('HTTP 404')),
+          `1864 freeze c209: ${scenario} stops guarded writes after the change: ${JSON.stringify(guarded)} ${result}`);
+      }
+
+      // Case 1 and 2: confirmation, once; then a pull request opened during the freeze gets no run request.
+      fresh(); freeze(50); pulls.push({ number: 1, sha: A, labels: [] });
+      lander = start(); await lander.pass();
+      same(frozen(50), ['lander: frozen after run 0'], '1864 freeze case 1: one pass confirms the freeze with the highest run read');
+      equal(requests(1).length, 0, '1864 freeze case 1: the confirming pass writes no run request');
+      check(has(1, LABELS.queued) && said(1).includes(`lander: frozen behind issue #50 at ${A}`), '1864 freeze case 1: the unmarked pull request is queued behind the freeze');
+      await lander.pass();
+      equal(frozen(50).length, 1, '1864 freeze case 1: a second pass writes no second confirmation');
+      equal(said(1).filter(b => b.startsWith('lander: frozen behind')).length, 1, '1864 freeze case 1: the frozen comment is written once per head');
+      pulls.push({ number: 2, sha: B, labels: [] }); await lander.pass();
+      check(ordinaryRequests(1, 2).length === 0 && runs.length === 0, '1864 freeze case 2: a pull request opened after the confirmation gets no run request');
+
+      // Case 3: the freeze opens during a pass that already read "no freeze" and writes a run request.
+      fresh(); pulls.push({ number: 1, sha: A, labels: [] }); hideFreezeOnce = true; openOnRequest = 50;
+      lander = start(); await lander.pass();
+      check(requests(1).length === 1 && has(1, LABELS.checking) && issues.length === 1, '1864 freeze case 3: the racing pass wrote its request before the issue opened');
+      await lander.pass();
+      same(frozen(50), ['lander: frozen after run 1'], '1864 freeze case 3: the next pass confirms after the racing run');
+      check(has(1, LABELS.checking) && !has(1, LABELS.queued) && requests(1).length === 1, '1864 freeze case 3: the racing pull request keeps its run and is not demoted');
+
+      // Case 4: release first. The older ordinary pull request waits; the release pull request is checked.
+      fresh(); freeze(50); pulls.push({ number: 1, sha: A, labels: [] }, { number: 2, sha: B, labels: [id(LABELS.release)] });
+      lander = start(); await lander.pass();
+      check(said(50).includes('lander: release #2'), '1864 freeze case 4: the freeze issue names the release pull request');
+      check(requests(2).length === 1 && has(2, LABELS.checking), '1864 freeze case 4: the release pull request gets its run request');
+      check(requests(1).length === 0 && has(1, LABELS.queued) && said(1).includes(`lander: frozen behind issue #50 at ${A}`), '1864 freeze case 4: the older pull request is queued, frozen');
+      check(writes.indexOf('comment 50 lander: release #2') < writes.findIndex(w => w.startsWith('comment 2 lander: run-request')), '1864 freeze case 4: the association comes before the run request');
+
+      // Case 5: two release pull requests. Neither gets a request; the checking one keeps its run; one comment.
+      fresh(); freeze(50); pulls.push({ number: 1, sha: A, labels: [id(LABELS.release)] }); checkingPull(2, B, 'running', [LABELS.release]);
+      lander = start(); await lander.pass(); await lander.pass();
+      check(requests(1).length === 0 && requests(2).length === 1 && has(2, LABELS.checking), '1864 freeze case 5: no request for either, and the checking one keeps its run');
+      equal(said(50).filter(b => b === 'lander: several release pull requests: #1, #2; leave the label on one').length, 1, '1864 freeze case 5: the several-release comment is written once');
+
+      // Case 5a: a release already checking is associated with every freeze issue, and merges only after that.
+      fresh(); const releaseRun = checkingPull(2, B); pull(2).labels.push(id(LABELS.release)); freeze(50);
+      lander = start(); await lander.pass();
+      check(said(50).includes('lander: release #2') && requests(2).length === 1, '1864 freeze case 5a: association with no new request');
+      // The second freeze issue opens in the same moment the run turns green: the merge still waits for its association.
+      freeze(51); releaseRun.status = 'success'; await lander.wake('green'); await lander.idle();
+      check(said(51).includes('lander: release #2'), '1864 freeze case 5a: a second freeze issue gets the association too');
+      const merged5a = writes.indexOf('merge 2');
+      check(merged5a > writes.indexOf('comment 51 lander: release #2') && merged5a > writes.indexOf('comment 50 lander: release #2'), '1864 freeze case 5a: the merge comes after both associations');
+      check(!issues[0]!.open && !issues[1]!.open, '1864 freeze case 5a: the passes after the merge close both freeze issues');
+
+      // Case 6 and 13: an ordinary green run waits, with one comment, across passes and a restart.
+      fresh(); freeze(50); const waiting = checkingPull(1, A); checkingPull(2, B, 'running', [LABELS.release]);
+      lander = start(); await lander.pass();
+      check(said(50).includes('lander: release #2'), '1864 freeze case 6: the running release is associated');
+      waiting.status = 'success'; await lander.pass(); await lander.pass();
+      const green = `lander: green ${A} run ${waiting.index_in_repo}; merge waits for the freeze to end`;
+      check(!pull(1).merged && has(1, LABELS.checking), '1864 freeze case 6: a green ordinary run is not merged while frozen');
+      equal(said(1).filter(b => b === green).length, 1, '1864 freeze case 6: the green comment is written once over two passes');
+      const before13 = writes.length; await start().pass();
+      equal(writes.length, before13, '1864 freeze case 13: a restarted lander writes no second confirmation, association or green comment');
+      check(has(1, LABELS.checking) && has(2, LABELS.checking), '1864 freeze case 13: the deferred and the release pull requests stay checking');
+      equal(said(50).filter(b => b === 'lander: release #2').length, 1, '1864 freeze case 13: one association after the restart');
+
+      // Case 7 (the Kickoff's queue case): a waiting release and ordinary pull requests. No ordinary check starts until
+      // the release merges and the lander, with no further event, thaws; then the oldest ordinary pull request starts.
+      fresh(); freeze(50); pulls.push({ number: 1, sha: A, labels: [] }, { number: 2, sha: B, labels: [] }, { number: 3, sha: C, labels: [id(LABELS.release)] });
+      lander = start(); await lander.wake('freeze'); await lander.idle();
+      check(ordinaryRequests(1, 2).length === 0 && requests(3).length === 1, '1864 freeze case 7: only the release pull request is checked');
+      runs.find(r => r.commit_sha === C)!.status = 'success';
+      await lander.wake('release green'); await lander.idle();
+      const merge7 = writes.indexOf('merge 3'), close7 = writes.indexOf('close 50');
+      const firstOrdinary = writes.findIndex(w => /^comment [12] lander: run-request/.test(w));
+      check(merge7 >= 0 && close7 > merge7 && firstOrdinary > close7, '1864 freeze case 7: the release merges, the freeze closes, then an ordinary check starts');
+      check(said(50).includes(`lander: thawed by merge of #3 ${sha('f')}`), '1864 freeze case 7: the thaw comment names the merge');
+      check(requests(1).length === 1 && requests(2).length === 0, '1864 freeze case 7: after the thaw the oldest ordinary pull request goes first');
+
+      // Case 8: the close is refused once after the merge; a later lander finishes it with one thaw comment in all.
+      fresh(); freeze(50); checkingPull(3, C, 'success', [LABELS.release]); refuseClose = 1;
+      lander = start(); await lander.wake('green'); await lander.idle();
+      check(pull(3).merged === true && issues[0]!.open, '1864 freeze case 8: merged, and the refused close left the issue open');
+      await start().wake('later');
+      check(!issues[0]!.open, '1864 freeze case 8: a fresh lander closes the issue');
+      equal(said(50).filter(b => b.startsWith('lander: thawed by merge of #3')).length, 1, '1864 freeze case 8: one thaw comment in all');
+
+      // Case 9: the release pull request merged by someone else thaws the freeze on the next pass.
+      fresh(); freeze(50); checkingPull(3, C, 'running', [LABELS.release]); lander = start(); await lander.pass();
+      pull(3).merged = true; await lander.wake('outside merge'); await lander.idle();
+      check(!issues[0]!.open && said(50).some(b => b.startsWith('lander: thawed by merge of #3')), '1864 freeze case 9: an outside merge thaws');
+
+      // Case 10 and 11: after a thaw by hand, a deferred green merges with master unchanged, or is rebased when it moved.
+      for (const moved of [false, true]) {
+        fresh(); freeze(50); const run = checkingPull(1, A, 'success'); lander = start(); await lander.pass();
+        issues[0]!.open = false; ahead = moved; await lander.pass();
+        if (!moved) check(pull(1).merged === true && requests(1).length === 1, '1864 freeze case 10: master unchanged, it merges with no new run request');
+        else {
+          check(writes.includes('update 1') && !said(1).some(b => b.startsWith('lander: held')), '1864 freeze case 11: master moved, it is rebased, not held');
+          await lander.pass();
+          check(said(1).includes(`lander: run-request ${D} #1 after run ${run.index_in_repo}`), '1864 freeze case 11: the next pass requests run #1 for the new head');
+        }
+      }
+
+      // Case 12: a head changed while frozen gets no green reuse; a spent budget is held as today.
+      fresh(); freeze(50); const old = checkingPull(1, A, 'success'); lander = start(); await lander.pass();
+      pull(1).sha = B; issues[0]!.open = false; await lander.pass();
+      check(!pull(1).merged && said(1).includes(`lander: run-request ${B} #1 after run ${old.index_in_repo}`), '1864 freeze case 12: a new head after the green is checked again, not merged');
+      fresh(); freeze(50); checkingPull(1, A, 'cancelled'); note(1, `lander: run-request ${A} #2 after run 1`); makeRun(pull(1), 'cancelled');
+      lander = start(); await lander.pass();
+      check(requests(1).length === 2 && !has(1, LABELS.held), '1864 freeze case 12: while frozen a cancelled run is not retried');
+      issues[0]!.open = false; await lander.pass();
+      check(has(1, LABELS.held) && said(1).some(b => b === `lander: held ${A}: run budget: two requests or runs already used`), '1864 freeze case 12: after the thaw a spent budget is held as today');
+    } finally {
+      server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  };
+  await releaseFreeze();
 }
 
 // --- 1865. Landing stops waiting for a child that misses its deadline.
@@ -2281,7 +2610,10 @@ async function section1867(): Promise<void> {
   const root = fs.mkdtempSync(join(tmpdir(), 'section-1867-'));
   try {
     const exe = process.platform === 'win32' ? '.exe' : '';
-    const valid = join(root, 'gitleaks' + exe), invalid = join(root, 'unrelated' + exe);
+    const bin = join(root, 'bin'), work = join(root, 'work');
+    fs.mkdirSync(bin);
+    fs.mkdirSync(work);
+    const valid = join(bin, 'gitleaks' + exe), invalid = join(bin, 'unrelated' + exe);
     for (const file of [valid, invalid]) {
       fs.copyFileSync(process.execPath, file);
       fs.chmodSync(file, 0o755);
@@ -2302,13 +2634,14 @@ async function section1867(): Promise<void> {
     ];
     for (const [index, { args, accepted }] of entryPoints.entries()) {
       const run = (file: string) => spawnSync(process.execPath, args, {
-        cwd: root, encoding: 'utf8', windowsHide: true, timeout: 30_000,
+        cwd: work, encoding: 'utf8', windowsHide: true, timeout: 30_000,
         env: { ...process.env, PATH: join(root, 'absent'), NODE_OPTIONS: '--import=' + pathToFileURL(stub).href, DESKPOST_GITLEAKS: file },
       });
       const good = run(valid), bad = run(invalid);
       check(good.status === 0 && good.stdout.includes(accepted), `1867: reader ${index + 1} accepts gitleaks: ${good.stderr}`);
-      check(!bad.stdout.includes(accepted) && bad.stderr.includes('ignored DESKPOST_GITLEAKS') && bad.stderr.includes('unrelated'),
-        `1867: reader ${index + 1} reports and ignores the unrelated executable: ${bad.stdout}${bad.stderr}`);
+      // s230-r4 row 4: the warning names the setting, never its value.
+      check(!bad.stdout.includes(accepted) && bad.stderr.includes('ignored DESKPOST_GITLEAKS') && !(bad.stdout + bad.stderr).includes('unrelated'),
+        `1867: reader ${index + 1} reports and ignores the unrelated executable without printing its path: ${bad.stdout}${bad.stderr}`);
     }
   } finally {
     fs.rmSync(root, { force: true, recursive: true });
@@ -2706,53 +3039,6 @@ async function section1893(): Promise<void> {
   equal(result.status, 0, '1893: the reaper runs an explicit command: ' + (result.error ?? result.stderr));
 }
 
-// --- 1894. A cherry-pick continued after a conflict keeps the carried subject.
-async function section1894(): Promise<void> {
-  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
-  const { spawnSync } = await import('node:child_process');
-  const { childEnv } = await import('../gate-env.ts');
-  const root = mkdtempSync(join(tmpdir(), 'deskpost-carried-subject-'));
-  const env = { ...childEnv(), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(root, 'no-global-config') };
-  const run = (command: string, ...args: string[]) => spawnSync(command, args, { cwd: root, env, encoding: 'utf8', timeout: 10_000 });
-  const git = (...args: string[]) => {
-    const result = run('git', ...args);
-    if (result.status !== 0) throw Error(result.stderr || String(result.error ?? result.status));
-  };
-  const commit = (text: string) => {
-    writeFileSync(join(root, 'conflict.txt'), text + '\n');
-    git('add', 'conflict.txt');
-    git('commit', '-qm', text);
-  };
-  const subject = 'c164-r4 row 1: refuse recovery';
-  const message = join(root, 'message');
-  try {
-    git('init', '-qb', 'main');
-    git('config', 'user.name', 'Fixture');
-    git('config', 'user.email', 'fixture@example.invalid');
-    commit('common');
-    git('switch', '-qc', 'side');
-    commit(subject);
-    git('switch', '-qc', 'int/demo', 'main');
-    commit('demo: change the same line');
-    equal(run('git', 'cherry-pick', 'side').status, 1, '1894: the cherry-pick stops for a conflict');
-    git('rev-parse', '--verify', 'CHERRY_PICK_HEAD');
-    writeFileSync(join(root, 'conflict.txt'), 'resolved\n');
-    git('add', 'conflict.txt');
-    writeFileSync(message, subject + '\n');
-    const guard = () => run(process.execPath, join(PROGRAM_ROOT, 'tools/commit-subject.mts'), message);
-    const carried = guard();
-    equal(carried.status, 0, '1894: the guard accepts the carried subject: ' + carried.stderr);
-    git('cherry-pick', '--abort');
-    const ordinary = guard();
-    equal(ordinary.status, 1, '1894: the guard refuses the same subject for an ordinary commit');
-    check(ordinary.stderr.includes('int/demo'), '1894: the refusal names int/demo');
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-}
-
 // --- 1895. Filtering an installed Deskpost directory preserves its gitleaks.
 async function section1895(): Promise<void> {
   const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
@@ -3002,6 +3288,7 @@ async function section1952(): Promise<void> {
   const git = (...args: string[]) => {
     const r = spawnSync('git', args, {cwd: root, env: repositoryNeutralEnv(), encoding: 'utf8'});
     if (r.status !== 0) throw Error(r.stderr || String(r.error));
+    return r.stdout;
   };
   const row = (file: string) => '| `' + file + '` | Fixture | by hand | Fixture | keep |\n';
   const body = '| Path | What it does | Run by | Evidence | Decision |\n| --- | --- | --- | --- | --- |\n' + row('tools/INVENTORY.md') + row('tools/one.mts');
@@ -3034,6 +3321,26 @@ async function section1952(): Promise<void> {
     equal(duplicate.status, 'fail', '1952: duplicate refuses'); check(duplicate.detail.includes('path listed twice: tools/one.mts'), '1952: duplicate named');
     put('tools/INVENTORY.md', complete.replace(/\n/g, '\r\n'));
     equal(inventoryChecks(root)[0]!.status, 'pass', '1952: carriage-return line endings accepted');
+    const unusualPaths = ['tools/with\ttab.mts', 'tools/with`backtick.mts'];
+    put('tools/INVENTORY.md', complete + row(unusualPaths[0]!));
+    const strayTabRow = inventoryChecks(root)[0]!;
+    equal(strayTabRow.status, 'fail', '1952: a stray row with a tab fails');
+    check(strayTabRow.detail.includes('row names an untracked file: ' + unusualPaths[0]),
+      '1952: names the untracked tab path');
+    const blob = git('rev-parse', ':tools/one.mts').trim();
+    // Git for Windows rejects tabs even in index-only updates unless this fixture command opts out.
+    for (const file of unusualPaths) {
+      git('-c', 'core.protectNTFS=false', 'update-index', '--add', '--cacheinfo', '100644,' + blob + ',' + file);
+    }
+    put('tools/INVENTORY.md', complete + unusualPaths.map(row).join(''));
+    for (const tier of ['commit', 'push'] as const) {
+      const result = inventoryChecks(root, tier)[0]!;
+      equal(result.status, 'fail', '1952: tab and backtick filenames fail closed on ' + tier);
+      for (const file of unusualPaths) {
+        check(result.detail.split('\n').includes('tracked filename contains a tab or backtick: ' + JSON.stringify(file)),
+          '1952: diagnostic identifies ' + JSON.stringify(file));
+      }
+    }
     const gate = fs.readFileSync(path.join(PROGRAM_ROOT, 'tools/gate.ts'), 'utf8');
     check(gate.includes("if (options.tier === 'commit' || options.tier === 'push')") && gate.includes('for (const outcome of inventoryChecks(root, options.tier)) say(outcome);'), '1952: gate calls the same function in the shared tier branch');
   } finally { fs.rmSync(root, {recursive: true, force: true}); }
@@ -3351,6 +3658,17 @@ async function section1962(): Promise<void> {
     fs.writeFileSync(path.join(root, '.codex', 'config.toml'), '# Partial render\n');
     const partial = await checks.codexProjectAccessConfig(root);
     check(partial.status === 'fail' && partial.detail.includes('.codex/hooks.json is missing'), `1962: red on a partial render: ${partial.detail}`);
+    for (const rendered of ['config.toml', 'hooks.json']) {
+      const folderRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'deskpost-w55-codex-'));
+      try {
+        const codex = path.join(folderRoot, '.codex');
+        fs.mkdirSync(codex);
+        for (const file of ['config.template.toml', 'hooks.template.json']) fs.copyFileSync(path.join(root, '.codex', file), path.join(codex, file));
+        fs.mkdirSync(path.join(codex, rendered));
+        const folder = await checks.codexProjectAccessConfig(folderRoot);
+        check(folder.status === 'fail' && folder.detail.includes('.codex/config.toml is missing'), `1962: fail on a directory at .codex/${rendered}: ${folder.status}: ${folder.detail}`);
+      } finally { fs.rmSync(folderRoot, { recursive: true, force: true }); }
+    }
     fs.writeFileSync(path.join(root, '.codex', 'hooks.json'), '{"hooks":{}}\n');
     const tables = await checks.codexProjectAccessConfig(root);
     check(tables.status === 'fail' && tables.detail.includes('missing [features]'), `1962: red on a render with no [features] table: ${tables.detail}`);
@@ -3566,6 +3884,52 @@ async function section1969(): Promise<void> {
       check(red.status === 'fail' && expected.every(text => red.detail.includes(text)) && !red.detail.includes('does not match what the canonical package generates'),
         `1969: red on ${label}, naming the fault and not a drift: ${red.detail}`);
     }
+
+    // kickoffs/s238-r2 row 5: exercise the three checkout entries and the three init renders with a failed launcher.
+    // The decision follows Claude Code's documented onFailure rule and was checked live once (see the handback).
+    // A self-test cannot run Claude Code.
+    const { spawnSync } = await import('node:child_process');
+    const { desiredHookRegistration } = await import(pathToFileURL(path.join(PROGRAM_ROOT, 'kernel/src/init.ts')).href);
+    type Entry = { command?: string; args?: string[]; onFailure?: string };
+    type Group = { matcher?: string; hooks: Entry[] };
+    const guards = {
+      'basic-memory-read': ['mcp__basic-memory__read_note'],
+      'shelf-read': ['Read', 'Grep', 'Glob', 'Write', 'Edit'],
+      'shell-shelf-read': ['Bash', 'PowerShell'],
+    };
+    const guarded = (hooks: Record<string, Group[]>, origin: string) => Object.entries(guards).map(([verb, tools]) => {
+      const found = (hooks['PreToolUse'] ?? []).flatMap(group => group.hooks.map(entry => ({ group, entry }))).filter(({ entry }) =>
+        [entry.command ?? '', ...(entry.args ?? [])].join(' ').split(/\s+/).join(' ').includes('hook ' + verb));
+      check(found.length === 1, `1969: ${origin} registers exactly one PreToolUse ${verb} entry: ${found.length}`);
+      const matcher = found[0]?.group.matcher;
+      const pattern = typeof matcher === 'string' ? new RegExp('^(?:' + matcher + ')$') : null;
+      for (const tool of tools) check(pattern?.test(tool) === true, `1969: ${origin} ${verb} matcher covers ${tool}`);
+      return { label: `${origin} ${verb}`, entry: found[0]?.entry ?? {} };
+    });
+    const checkout = JSON.parse(fs.readFileSync(path.join(PROGRAM_ROOT, '.claude/settings.json'), 'utf8')) as { hooks: Record<string, Group[]> };
+    const generated = desiredHookRegistration(PROGRAM_ROOT, path.join(root, 'program')) as Record<string, Group[]>;
+    const missingLauncher = path.join(root, 'no-such-launcher', process.platform === 'win32' ? 'node.exe' : 'node');
+    // One guarded call: the hook's launcher is replaced by one that cannot start; the tool writes its sentinel only when
+    // the call is allowed.
+    const call = (entry: Entry, sentinel: string) => {
+      const started = spawnSync(missingLauncher, entry.args ?? [], { input: '{}', encoding: 'utf8', windowsHide: true });
+      const failedToStart = started.error !== undefined;
+      const decision = failedToStart && entry.onFailure === 'block' ? 'block' : 'allow';
+      if (decision === 'allow') fs.writeFileSync(sentinel, 'the guarded tool ran\n');
+      return { failedToStart, decision };
+    };
+    for (const { label, entry } of [...guarded(checkout.hooks, 'checkout'), ...guarded(generated, 'generated')]) {
+      equal(entry.onFailure, 'block', `1969: ${label} carries onFailure "block"`);
+      const sentinel = path.join(root, label.replace(/\W+/g, '-') + '.sentinel');
+      const result = call(entry, sentinel);
+      check(result.failedToStart && result.decision === 'block' && !fs.existsSync(sentinel),
+        `1969: ${label}: a hook that cannot start blocks the call and the tool never runs: ${JSON.stringify(result)}`);
+      // The negative control: the same entry without the policy lets the call through, so the fixture reaches the tool.
+      const control = path.join(root, label.replace(/\W+/g, '-') + '.control');
+      const open = call({ ...entry, onFailure: undefined }, control);
+      check(open.failedToStart && open.decision === 'allow' && fs.existsSync(control),
+        `1969: ${label}: without the policy the same failed start reaches the tool: ${JSON.stringify(open)}`);
+    }
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 
@@ -3582,11 +3946,14 @@ async function section1970(): Promise<void> {
     fs.mkdirSync(path.join(root, '.codex'));
     for (const file of ['config.template.toml', 'hooks.template.json']) fs.copyFileSync(path.join(PROGRAM_ROOT, '.codex', file), path.join(root, '.codex', file));
     const slash = (file: string) => file.split(path.sep).join('/');
-    const reader = path.join(root, 'reader.ps1');
-    fs.writeFileSync(reader, '# The reader this render names.\n');
-    fs.writeFileSync(path.join(root, '.codex', 'config.toml'), fs.readFileSync(path.join(root, '.codex', 'config.template.toml'), 'utf8')
+    const reader = path.join(root, 'kernel/src/cli.ts');
+    const configFile = path.join(root, '.codex', 'config.toml');
+    fs.mkdirSync(path.dirname(reader), { recursive: true });
+    fs.writeFileSync(reader, '// The reader this render names.\n');
+    fs.writeFileSync(configFile, fs.readFileSync(path.join(root, '.codex', 'config.template.toml'), 'utf8')
       .replace('"__BASIC_MEMORY_URL__"', '"http://127.0.0.1:9/mcp"').replace('"__BASIC_MEMORY_ENABLED__"', 'true').replace('"__BASIC_MEMORY_REQUIRED__"', 'true')
-      .replace('__VALIDATED_READER_PATH__', slash(reader)));
+      .replace('"__VALIDATED_READER_COMMAND__"', '"node"')
+      .replace('"__VALIDATED_READER_ARGS__"', JSON.stringify([slash(reader), 'mcp', 'serve', '--state-directory', slash(path.join(root, '.claude'))])));
     const verbs: Record<string, string> = { COMPUTER_USE_GUARD: 'computer-use', SHELL_GUARD: 'shell-shelf-read', PATCH_GUARD: 'shelf-read', CHECKPOINT: 'checkpoint',
       CHECKPOINT_WINDOWS: 'checkpoint', DESK_CONTEXT: 'desk-context', COMPACT_CLEAR: 'compact-clear', SEAT_START: 'seat-start', SEARCH_HIT: 'search-hit' };
     const render = (guard: string) => {
@@ -3606,6 +3973,33 @@ async function section1970(): Promise<void> {
     render(file);
     const real = await checks.codexProjectAccessConfig(root);
     check(real.status !== 'fail' && !real.detail.includes('names a file that is not there'), `1970: a hook naming a real .ps1 file is not red for it: ${real.status} ${real.detail}`);
+    const adapter = path.join(root, '.claude', 'adapters', 'Validated-BookReader.ps1');
+    fs.mkdirSync(path.dirname(adapter), { recursive: true });
+    fs.writeFileSync(adapter, '# A real legacy adapter.\n');
+    const config = fs.readFileSync(configFile, 'utf8').replace(/^command .*$/m, 'command = "powershell.exe"');
+    const legacyArgs = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', slash(adapter)];
+    const runReader = (args: string[]) => {
+      fs.writeFileSync(configFile, config.replace(/^args .*$/m, 'args = ' + JSON.stringify(args)));
+      return checks.codexProjectAccessConfig(root);
+    };
+    const legacy = await runReader(legacyArgs);
+    check(legacy.status === 'pass', '1970: the checkout legacy reader is valid: ' + legacy.detail);
+    const rejectReader = async (label: string, args: string[]) => {
+      const outcome = await runReader(args);
+      check(outcome.status === 'fail' && outcome.detail.includes('validated-book-reader'), '1970: rejects ' + label + ': ' + outcome.detail);
+    };
+    const withFile = (file: string) => [...legacyArgs.slice(0, -1), slash(file)];
+    const foreignAdapter = path.join(root, 'another-checkout', '.claude', 'adapters', 'Validated-BookReader.ps1');
+    fs.mkdirSync(path.dirname(foreignAdapter), { recursive: true });
+    fs.copyFileSync(adapter, foreignAdapter);
+    await rejectReader('the missing -File operand', legacyArgs.slice(0, -1));
+    await rejectReader('README.md', withFile(path.join(PROGRAM_ROOT, 'README.md')));
+    await rejectReader('another checkout’s adapter', withFile(foreignAdapter));
+    await rejectReader('a help invocation', ['-Help', '-File', slash(adapter)]);
+    fs.unlinkSync(adapter);
+    await rejectReader('a missing checkout adapter', legacyArgs);
+    fs.mkdirSync(adapter);
+    await rejectReader('a directory at the checkout adapter path', legacyArgs);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 
@@ -3624,176 +4018,17 @@ async function section1971(): Promise<void> {
   ] as const) equal(JSON.stringify(checks.matcherToolNames(matcher)), JSON.stringify(expected), `1971: ${JSON.stringify(matcher)} names ${expected.join(', ') || 'no tool'}`);
 }
 
-// --- 1980. No self-test section starts PowerShell outside its allowed list (kickoffs/s225 row 3; PLAN-powershell-retirement.md
-// U2 items 4 and 6). Every code file under kernel/test/ is read for a PowerShell launch: a spawn, spawnSync, execFile,
-// execFileSync or boundedCommand whose program is powershell or pwsh, by name or by a WindowsPowerShell path, written in
-// the call or in the variable the call names; such a call whose arguments hold PowerShell's -File; and any -EncodedCommand.
-// Each launch must sit in a section or helper the list below names, with the unit that removes it, and an entry with no
-// launch left fails too, so each owner removes its own entry. Fixture files prove each spelling is caught and that a
-// mention which starts nothing (a hook registration, a PATH filter, a message, a comment) is not.
+// --- 1980. The two Windows installer sections are the only PowerShell launch sites in the gate. ---
 async function section1980(): Promise<void> {
-  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
-  // The spellings are assembled, so this section's own text holds none of them.
-  const PS = ['power', 'shell'].join(''), PW = ['pw', 'sh'].join(''), WPS = ['Windows', 'Power', 'Shell'].join('');
-  const ENC = ['-Encoded', 'Command'].join(''), FILE = ['-Fi', 'le'].join(''), SPAWN = ['spawn', 'Sync'].join('');
-  type Allowed = {file: string; owner: string; who: string};
-  const allowed: Allowed[] = [
-    {file: 'run-parallel.ts', owner: PS, who: "U2 item 3: the runner's process reads, once a release carries c176's process list"},
-    {file: 'selftest.ts', owner: 's39', who: "c175's follow-up (pull request 107 changes section 39)"},
-    {file: 'selftest.ts', owner: 's132', who: 'stays: it runs install.ps1, the plan\'s one exception'},
-    {file: 'selftest.ts', owner: 's137', who: 'stays: it runs install.ps1, the plan\'s one exception'},
-    {file: 'selftest.ts', owner: 's625', who: "s224's follow-up: its check moves to tools/gate-checks.ts in pull request 108"},
-    {file: 'selftest.ts', owner: 's754', who: "s224's follow-up for the check (pull request 108); U4 for Initialize-CodexLibrary.ps1"},
-    {file: 'lanes/notebook-and-install.ts', owner: 's1612', who: 'U4 (the notebook-and-install lane is c175\'s file)'},
-  ];
-  const program = new RegExp(`['"\`](?:[^'"\`\\n]*[\\\\/])?(?:${PS}|${PW})(?:\\.exe)?['"\`]|${WPS}`, 'i');
-  const fileFlag = new RegExp(`['"\`]${FILE}['"\`]`), encoded = new RegExp(`['"\`]${ENC}['"\`]`, 'gi');
-  const calls = /\b(?:spawn|spawnSync|execFile|execFileSync|boundedCommand)\s*\(/g;
-  const markers = [/^(?:export )?(?:async )?function\s+section(\d+)\b/, /^if \(selected\((\d+)\)/, /^\/\/ --- (\d+)[.:]/, /^\/\/ SECTION (\d+)\./, /^(?:export )?(?:async )?function\s+(\w+)/];
-  // The text inside the parentheses that open at `open`, skipping string contents.
-  const inside = (text: string, open: number): string => {
-    let depth = 0;
-    for (let i = open; i < text.length; i++) {
-      const ch = text[i]!;
-      if (ch === "'" || ch === '"' || ch === '`') {
-        for (i++; i < text.length && text[i] !== ch; i++) if (text[i] === '\\') i++;
-        continue;
-      }
-      if (ch === '(') depth++;
-      else if (ch === ')' && --depth === 0) return text.slice(open + 1, i);
-    }
-    return text.slice(open + 1);
-  };
-  const firstArgument = (args: string): string => {
-    let depth = 0;
-    for (let i = 0; i < args.length; i++) {
-      const ch = args[i]!;
-      if (ch === "'" || ch === '"' || ch === '`') {
-        for (i++; i < args.length && args[i] !== ch; i++) if (args[i] === '\\') i++;
-        continue;
-      }
-      if ('([{'.includes(ch)) depth++;
-      else if (')]}'.includes(ch)) depth--;
-      else if (ch === ',' && depth === 0) return args.slice(0, i);
-    }
-    return args;
-  };
-  // A declaration's value, from just after its `=` to the `;` that ends it outside brackets and strings, or to the end of
-  // a line where every bracket is closed, the value does not end in an operator, and the next line starts a statement.
-  const statementFrom = (text: string, from: number, end: number): string => {
-    let depth = 0;
-    for (let i = from; i < end; i++) {
-      const ch = text[i]!;
-      if (ch === "'" || ch === '"' || ch === '`') {
-        for (i++; i < end && text[i] !== ch; i++) if (text[i] === '\\') i++;
-        continue;
-      }
-      if ('([{'.includes(ch)) depth++;
-      else if (')]}'.includes(ch)) { if (depth === 0) return text.slice(from, i); depth--; }
-      else if (ch === ';' && depth === 0) return text.slice(from, i);
-      else if (ch === '\n' && depth === 0) {
-        const soFar = text.slice(from, i);
-        if (soFar.trim() && !/[=+\-*/%,?:|&(]\s*$/.test(soFar) && /^\s*(?:(?:const|let|var|if|for|while|do|return|await|throw|try|switch|function|class)\b|[A-Za-z_$][\w$.]*\s*\()/.test(text.slice(i + 1, end))) return soFar;
-      }
-    }
-    return text.slice(from, end);
-  };
-  const scan = (root: string, list: Allowed[]) => {
-    const files: string[] = [];
-    const walk = (folder: string) => {
-      for (const entry of fs.readdirSync(folder, {withFileTypes: true})) {
-        if (entry.name === 'node_modules') continue;
-        const full = path.join(folder, entry.name);
-        if (entry.isDirectory()) walk(full);
-        else if (/\.(?:ts|mts|js|mjs|cjs)$/.test(entry.name)) files.push(full);
-      }
-    };
-    walk(root);
-    const launches: {file: string; line: number; owner: string; why: string}[] = [];
-    for (const full of files.sort()) {
-      const file = path.relative(root, full).split(path.sep).join('/');
-      const text = fs.readFileSync(full, 'utf8').replace(/\r\n/g, '\n');
-      const lines = text.split('\n');
-      const starts: number[] = [];
-      for (let i = 0, at = 0; i < lines.length; at += lines[i]!.length + 1, i++) starts.push(at);
-      const lineOf = (index: number) => { let low = 0, high = starts.length - 1; while (low < high) { const mid = (low + high + 1) >> 1; if (starts[mid]! <= index) low = mid; else high = mid - 1; } return low; };
-      const comment = (line: number) => /^\s*(?:\/\/|\*|\/\*)/.test(lines[line]!);
-      const owner = (line: number) => {
-        for (let i = line; i >= 0; i--) for (const marker of markers) { const found = marker.exec(lines[i]!); if (found) return /^\d+$/.test(found[1]!) ? 's' + found[1] : found[1]!; }
-        return '(top)';
-      };
-      const add = (index: number, why: string) => {
-        const line = lineOf(index);
-        if (comment(line) || launches.some(seen => seen.file === file && seen.line === line + 1)) return;
-        launches.push({file, line: line + 1, owner: owner(line), why});
-      };
-      for (const call of text.matchAll(calls)) {
-        const args = inside(text, call.index! + call[0].length - 1), first = firstArgument(args).trim();
-        if (program.test(first)) { add(call.index!, 'starts ' + first.replace(/\s+/g, ' ').slice(0, 80)); continue; }
-        if (fileFlag.test(args)) { add(call.index!, `passes ${FILE} to ${first.slice(0, 40)}`); continue; }
-        const name = /^([A-Za-z_$][\w$]*)!?$/.exec(first)?.[1];
-        if (!name) continue;
-        const line = lineOf(call.index!);
-        for (let i = line; i >= Math.max(0, line - 80); i--) {
-          const declared = new RegExp(`(?:const|let|var)\\s+${name}\\s*=`).exec(lines[i]!);
-          const listed = new RegExp(`for\\s*\\(\\s*(?:const|let)\\s+${name}\\s+of\\s+([^)]*)`).exec(lines[i]!);
-          if (!declared && !listed) continue;
-          // A declaration is read whole, across lines (kickoffs/s225-r2), so a path built over several lines is seen.
-          const value = declared ? statementFrom(text, starts[i]! + declared.index + declared[0].length, call.index!) : listed![1]!;
-          if (program.test(value)) add(call.index!, `starts ${name}, which holds a PowerShell path (line ${i + 1})`);
-          break;
-        }
-      }
-      for (const found of text.matchAll(encoded)) add(found.index!, `passes ${ENC}`);
-    }
-    const unlisted = launches.filter(launch => !list.some(entry => entry.file === launch.file && entry.owner === launch.owner));
-    const stale = list.filter(entry => !launches.some(launch => launch.file === entry.file && launch.owner === entry.owner));
-    return {files: files.length, launches, unlisted, stale};
-  };
-  const shown = (rows: {file: string; line: number; owner: string; why: string}[]) => rows.map(row => `${row.file}:${row.line} (${row.owner}) ${row.why}`).join('; ');
-
-  // FIXTURES: each spelling once in a file of its own, a data-only file, and an allowed launch.
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-launch-audit-'));
-  try {
-    const put = (name: string, body: string) => { fs.mkdirSync(path.dirname(path.join(root, name)), {recursive: true}); fs.writeFileSync(path.join(root, name), body); };
-    const caught = {
-      'by-name.ts': `async function section1() {\n  const ran = ${SPAWN}('${PS}.exe', ['-NoProfile', '-Command', 'exit 0']);\n}\n`,
-      'lanes/by-path.ts': `async function section2() {\n  const shell = path.join(root, 'System32', '${WPS}', 'v1.0', '${PS}.exe');\n  const ran = ${SPAWN}(\n    shell,\n    ['-NoProfile'],\n  );\n}\n`,
-      'by-list.ts': `async function section3() {\n  for (const shell of ['${PW}', '${PS}.exe']) {\n    const ran = spawn(shell, ['-NoProfile']);\n  }\n}\n`,
-      'encoded.ts': `async function section4() {\n  const ran = run(exe, ['${ENC}', text]);\n}\n`,
-      'file-flag.ts': `async function section5() {\n  const ran = execFileSync(exe, ['-NoProfile', '${FILE}', 'tools/Check.ps1']);\n}\n`,
-      'by-binding-lines.ts': `async function section9() {\nconst shell = path.join(\n  root, '${PW}.exe'\n);\n${SPAWN}(shell, ['-Command', 'exit 0']);\n}\n`,
-    };
-    // The same binding over several lines, naming Node, starts no PowerShell.
-    put('node-binding-lines.ts', `async function section10() {\nconst shell = path.join(\n  root, 'node.exe'\n);\n${SPAWN}(shell, ['-Command', 'exit 0']);\n}\n`);
-    for (const [name, body] of Object.entries(caught)) put(name, body);
-    put('data.ts', [
-      'async function section6() {',
-      `  const block = [{ hooks: [{ type: 'command', command: '${PS}.exe', args: ['-NoProfile', '${FILE}', 'C:/p/Hook.ps1'] }] }];`,
-      `  const entries = paths.filter((entry) => !fs.existsSync(path.join(entry, '${PS}.exe')));`,
-      `  const where = ${SPAWN}('where.exe', ['${PS}.exe', '${PW}.exe']);`,
-      `  check(row.detail.includes('${PS}.exe is missing'), 'named');`,
-      `  // ${SPAWN}('${PS}.exe', ['${ENC}', x]) in a comment starts nothing`,
-      '}',
-      '',
-    ].join('\n'));
-    put('allowed.ts', `// --- 7. An allowed launch.\nif (selected(7)) {\n  const ran = ${SPAWN}('${PS}.exe', ['-NoProfile']);\n}\n`);
-    const fixtureList: Allowed[] = [{file: 'allowed.ts', owner: 's7', who: 'the fixture'}, {file: 'gone.ts', owner: 's8', who: 'a launch already removed'}];
-    const fixture = scan(root, fixtureList);
-    same(fixture.unlisted.map(row => row.file).sort(), Object.keys(caught).sort(), '1980: each spelling is caught once, and nothing in the data file or the allowed launch: ' + shown(fixture.unlisted));
-    same(fixture.unlisted.map(row => `${row.file}:${row.owner}`).sort(), ['by-binding-lines.ts:s9', 'by-list.ts:s3', 'by-name.ts:s1', 'encoded.ts:s4', 'file-flag.ts:s5', 'lanes/by-path.ts:s2'], '1980: each launch is named by its section');
-    same(fixture.launches.filter(row => row.file === 'node-binding-lines.ts').map(row => row.owner), [], '1980: a binding over several lines that names Node is taken for a PowerShell launch');
-    equal(fixture.unlisted.find(row => row.file === 'lanes/by-path.ts')?.line, 3, '1980: a call over several lines is named at its first line');
-    same(fixture.launches.filter(row => row.file === 'allowed.ts').map(row => row.owner), ['s7'], '1980: the allowed launch is seen and passes');
-    same(fixture.stale.map(entry => entry.file), ['gone.ts'], '1980: an entry with no launch left is reported');
-
-    // THIS CHECKOUT: no launch outside the list, and no entry without one.
-    const real = scan(path.join(PROGRAM_ROOT, 'kernel', 'test'), allowed);
-    check(real.files > 10, `1980: kernel/test/ held only ${real.files} code files`);
-    check(real.unlisted.length === 0, `1980: ${real.unlisted.length} PowerShell launch(es) in kernel/test/ outside the allowed list: ${shown(real.unlisted)}. Rewrite the section so it judges the kernel without PowerShell (kickoffs/s225), or add an entry naming the unit that removes it.`);
-    check(real.stale.length === 0, `1980: allowed entries with no launch left; remove them: ${real.stale.map(entry => `${entry.file} ${entry.owner} (${entry.who})`).join('; ')}`);
-    console.log(`1980: ${real.files} files read; ${real.launches.length} launches, ${real.unlisted.length} outside the list: ${shown(real.launches)}`);
-  } finally { fs.rmSync(root, {recursive: true, force: true}); }
+  const { auditGateShells } = await import('../../../tools/gate-no-powershell-proof.ts');
+  const { suite, tools, installer, unexpected } = auditGateShells(PROGRAM_ROOT);
+  check(suite.files > 10, `1980: kernel/test held only ${suite.files} code files`);
+  check(tools.files > 0, '1980: TypeScript tools were audited');
+  same(installer.map(row => row.owner).sort(), ['s132', 's132', 's137'], '1980: two section 132 forms and section 137 only');
+  same(unexpected, [], '1980: unexpected PowerShell launches in the tests or tools');
+  const shown = installer.map(row => `kernel/test/${row.file}:${row.line} (${row.owner})`).join(', ');
+  console.log(`1980: installer launch sites: ${shown}; audited ${suite.files} test files and ${tools.files} tool files`);
+  console.log(`absolute PowerShell launches: ${unexpected.filter(row => row.absolute).length}`);
 }
 
 // --- 1990. Filtering an installed Deskpost directory preserves its process reader.
@@ -3833,5 +4068,2523 @@ async function section1990(): Promise<void> {
     equal(run().DESKPOST_KERNEL, undefined, '1990: a missing installed program leaves the override absent');
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// --- 1986. Installed process JSON and missing-reader failures are explicit (c182).
+async function section1986(): Promise<void> {
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const { spawnSync } = await import('node:child_process'), { pathToFileURL } = await import('node:url');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reader-1986-'));
+  try {
+    const probe = path.join(root, 'probe.mjs');
+    fs.writeFileSync(probe, `
+import { registerHooks } from 'node:module';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import fs from 'node:fs';
+const calls = [];
+globalThis.readerSpawn = (command, args) => {
+ calls.push({command,args});
+ const c = new EventEmitter(); c.stdout = new PassThrough(); c.stderr = new PassThrough(); c.kill = () => true;
+ queueMicrotask(() => {
+  let value;
+  if (args[0] !== 'process') { c.stderr.end('legacy shell forbidden'); c.stdout.end(); c.emit('exit',9); c.emit('close',9); return; }
+  if (args[1] === 'list') value = {route:'bun-ffi', processes:[{pid:123,parent_pid:456,name:'node.exe',path:'fixture image'}]};
+  else value = {route:'bun-ffi',pid:Number(args[2]),start_utc:'2026-11-23T00:00:00.0000000Z'};
+  c.stdout.end(process.env.CASE === 'invalid' ? '{broken' : JSON.stringify(value)); c.stderr.end(); c.emit('exit',0); c.emit('close',0);
+ }); return c;
+};
+registerHooks({ resolve(s,c,n) { if(s === 'node:child_process' && c.parentURL?.endsWith('/run-parallel.ts')) return {url:'data:text/javascript,export const spawn=globalThis.readerSpawn;',shortCircuit:true}; return n(s,c); } });
+Object.defineProperty(process,'platform',{value:'win32'});
+const r = await import(${JSON.stringify(pathToFileURL(path.join(PROGRAM_ROOT,'kernel/test/run-parallel.ts')).href)});
+try { console.log(JSON.stringify({rows:await r.processTable(),identity:await r.startIdentity(123),calls})); }
+catch(e) { console.error(String(e)); process.exitCode=1; }
+`);
+    const executable = path.join(root, 'reader.exe'); fs.writeFileSync(executable, 'fixture: spawn intercepted');
+    const run = (kind: string, file: string, extra: NodeJS.ProcessEnv = {}) => spawnSync(process.execPath,[probe],{encoding:'utf8',timeout:30000,env:{...process.env,CASE:kind,DESKPOST_KERNEL:file,...extra}});
+    const good = run('good',executable);
+    equal(good.status,0,`1986: valid native process reader: ${good.stderr}`);
+    if (good.status === 0) {
+      const got = JSON.parse(good.stdout);
+      equal(got.rows[0]?.parentPid,456,'1986: snake_case parent normalized');
+      equal(got.rows[0]?.start,'2026-11-23T00:00:00.0000000Z','1986: start read from verb');
+      check(got.rows[0]?.command.includes('unavailable'),'1986: image is not a command line');
+      check(got.calls.every((c: {args:string[]})=>c.args[0]==='process'),'1986: shell-free argv');
+    }
+    const missing=run('good',path.join(root,'absent.exe'));
+    check(missing.status !== 0 && missing.stderr.includes('Set DESKPOST_KERNEL to an existing Deskpost .exe, or install Deskpost and put its bin folder on PATH.'),'1986: missing reader names installation fix');
+    const invalid=run('invalid',executable);
+    check(invalid.status !== 0 && invalid.stderr.includes('process reader'),'1986: malformed JSON refuses explicitly');
+    fs.copyFileSync(executable,path.join(root,'library.exe'));
+    const discovered=run('good','',{PATH:root});
+    equal(discovered.status,0,`1986: independent PATH discovery: ${discovered.stderr}`);
+  } finally { fs.rmSync(root,{recursive:true,force:true}); }
+}
+
+// --- 1987. Cleanup rechecks each recorded identity and never kills a reused PID (c182).
+async function section1987(): Promise<void> {
+  const { drainWindowsJob, openJobMember } = await import('../run-parallel.ts');
+  const rootPid = 321, reusedPid = 322, latePid = 323;
+  const members = new Set([rootPid]);
+  const ended: number[] = [], waited: number[] = [], closed: number[] = [];
+  const pending = new Set<number>();
+  let reads = 0;
+  // The first list names an old member whose identifier was recycled before OpenProcess.
+  // A late child joins after that list, as the first termination is requested.
+  const api = {
+    OpenProcess: (_access: number, _inherit: number, pid: number) => pid + 1000,
+    IsProcessInJob(handle: number, _job: number, belongs: Buffer) {
+      belongs.writeUInt32LE(Number(members.has(handle - 1000)));
+      return 1;
+    },
+    TerminateProcess(handle: number) {
+      const pid = handle - 1000;
+      ended.push(pid);
+      pending.add(pid);
+      if (pid === rootPid) members.add(latePid);
+      return 1;
+    },
+    WaitForSingleObject(handle: number) {
+      const pid = handle - 1000;
+      if (!ended.includes(pid)) return 258;
+      if (pending.delete(pid)) return 258;
+      waited.push(pid);
+      members.delete(pid);
+      return 0;
+    },
+    CloseHandle: (handle: number) => { closed.push(handle - 1000); },
+    GetLastError: () => 0,
+  };
+  const drained = await drainWindowsJob({
+    members() { return ++reads === 1 ? [rootPid, reusedPid] : [...members]; },
+    openMember: pid => openJobMember(api, 1, pid),
+  });
+  equal(drained.join(','), [rootPid, latePid].join(','), '1987: a child joining after discovery was included');
+  equal(waited.join(','), drained.join(','), '1987: cleanup waited for all verified handles to signal');
+  equal(ended.join(','), drained.join(','), '1987: the unrelated process with the recycled identifier was never ended');
+  equal(closed.sort().join(','), [rootPid, reusedPid, latePid].join(','), '1987: all opened handles were closed');
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const { spawnSync } = await import('node:child_process'), { pathToFileURL } = await import('node:url');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'cleanup-1987-'));
+  try {
+    const exe=path.join(root,'reader.exe'); fs.writeFileSync(exe,'fixture: spawn intercepted');
+    const probe=path.join(root,'probe.mjs');
+    fs.writeFileSync(probe, `
+import {registerHooks} from 'node:module'; import {EventEmitter} from 'node:events'; import {PassThrough} from 'node:stream';
+const calls=[]; const killed=new Set(); let lists=0;
+const kind=process.env.CASE;
+const start='2026-11-23T00:00:00.0000000Z', later='2026-11-23T00:00:01.0000000Z';
+const liveTree=['snapshot-reuse','snapshot-unreadable','live-native','orphan-native','orphan-reused-root','orphan-reused-root-delayed','orphan-unknown-exit'].includes(kind);
+const rootGone=kind.startsWith('orphan-');
+const exitTime=kind==='orphan-unknown-exit' ? undefined
+  : Date.parse(start)+(kind==='snapshot-reuse'||kind==='orphan-reused-root'?500:1500);
+const rootPid=123, childPid=124;
+globalThis.readerSpawn=(command,args)=>{
+ calls.push({command,args}); const c=new EventEmitter(); c.stdout=new PassThrough(); c.stderr=new PassThrough(); c.kill=()=>true;
+ queueMicrotask(()=>{ let code=0,value;
+  if(command.toLowerCase().endsWith('taskkill.exe')) {killed.add(Number(args[1])); value='ended';}
+  else if(args[0]!=='process') {code=9;value='legacy shell forbidden';}
+  else if(args[1]==='list') {
+   lists+=1;
+   const rows=[
+    ...(rootGone?[]:[{pid:rootPid,parent_pid:process.pid,name:'node.exe'}]),
+    {pid:childPid,parent_pid:kind==='snapshot-reuse'&&lists>1?9999:rootPid,name:'native.exe'},
+   ];
+   value={route:'bun-ffi',processes:rows.filter(row=>!killed.has(row.pid))};
+  } else {
+   const pid=Number(args[2]);
+   const missing=killed.has(pid)||rootGone&&pid===rootPid;
+   const unreadable=kind==='unreadable'||kind==='snapshot-unreadable'&&pid===childPid;
+   value={route:'bun-ffi',pid,start_utc:missing?null:unreadable?'unreadable':kind==='reuse'||pid===childPid?later:start};
+  }
+  c.stdout.end(typeof value==='string'?value:JSON.stringify(value)); c.stderr.end();c.emit('exit',code);c.emit('close',code);
+ });return c;
+};
+registerHooks({resolve(s,c,n){if(s==='node:child_process'&&c.parentURL?.endsWith('/run-parallel.ts'))return {url:'data:text/javascript,export const spawn=globalThis.readerSpawn;',shortCircuit:true};return n(s,c);}});
+Object.defineProperty(process,'platform',{value:'win32'});
+const r=await import(${JSON.stringify(pathToFileURL(path.join(PROGRAM_ROOT,'kernel/test/run-parallel.ts')).href)});
+let error='';
+try {
+ if(liveTree) await r.terminateOwnedTree(rootPid,Date.parse(start),start,exitTime);
+ else await r.endOwned([{pid:rootPid,parentPid:process.pid,start,command:'fixture'}]);
+} catch(e) {error=String(e);}
+console.log(JSON.stringify({calls,error}));
+`);
+    for(const kind of ['owned','reuse','unreadable','snapshot-reuse','snapshot-unreadable','live-native','orphan-native','orphan-reused-root','orphan-reused-root-delayed','orphan-unknown-exit']) {
+      const child=spawnSync(process.execPath,[probe],{encoding:'utf8',timeout:30000,env:{...process.env,DESKPOST_KERNEL:exe,CASE:kind}});
+      equal(child.status,0,`1987: ${kind} fixture completes: ${child.stderr}`);
+      if(child.status!==0) continue;
+      const got=JSON.parse(child.stdout), kills=got.calls.filter((c:{command:string})=>c.command.toLowerCase().endsWith('taskkill.exe'));
+      const killedPids = kills.map((kill: {args:string[]}) => Number(kill.args[1]));
+      if(kind==='owned') equal(killedPids.join(','),'123','1987: one owned identity was terminated');
+      if(kind==='reuse') equal(killedPids.length,0,'1987: PID reused immediately before termination was untouched');
+      if(kind==='snapshot-reuse') check(!killedPids.includes(124),'1987: PID reused between the list and start reads was untouched');
+      if(kind==='live-native') equal(killedPids.join(','),'124,123','1987: the original live root and its confirmed child were ended');
+      if(kind.startsWith('orphan-')) {
+        equal(killedPids.length,0,'1987: an exited root gave no ownership to children, including after a delayed exit observation');
+        check(got.error.includes('original live root identity'),'1987: legacy cleanup names why ownership could not be confirmed');
+      } else if(kind.includes('unreadable')) {
+        check(got.error.includes('identity') && killedPids.length === 0,'1987: unreadable required identity refuses cleanup');
+      } else if(kind!=='snapshot-reuse') equal(got.error,'',`1987: ${kind} cleanup completed`);
+      check(kills.every((kill: {args:string[]})=>!kill.args.includes('/T')),'1987: no unverified recursive kill');
+    }
+  } finally {fs.rmSync(root,{recursive:true,force:true});}
+}
+
+// --- 1988. The launch recorder permits only the exact installer commands in their own section. ---
+async function section1988(): Promise<void> {
+  const path = await import('node:path');
+  const { installerLaunchOwner, proofEnvironment, installerDispositions } = await import('../../../tools/gate-no-powershell-proof.ts');
+  const temporary = path.join(PROGRAM_ROOT, 'fixture-proof');
+  const cwd = path.join(temporary, 'kernel-install');
+  const release = path.join(cwd, 'rel'), script = path.join(release, 'install.ps1');
+  const program = path.join(cwd, 'prog3'), library = path.join(cwd, 'lib3');
+  const shell = path.join(PROGRAM_ROOT, 'fixture-shell', 'powershell.exe');
+  const previousInstaller = path.join(PROGRAM_ROOT, 'previous-fixture', 'install.ps1');
+  const audit = { temporary, recorder: temporary, shell, previousInstaller };
+  const prefix = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass'];
+  const installer = [...prefix, '-File', script, '-Release', release, '-InstallRoot', program, '-Library', library, '-NoPathChange', '-Yes'];
+  const dotted = [...prefix, '-Command', ". $env:S132_PS1 -Release $env:S132_REL -InstallRoot $env:S132_PROG -Library $env:S132_LIB -NoPathChange -Yes -Repair; [Console]::Out.WriteLine('AFTER ' + $LASTEXITCODE)"];
+  const dottedEnv = { S132_PS1: script, S132_REL: release, S132_PROG: program, S132_LIB: library };
+  const previous = [...prefix, '-File', previousInstaller, '-Release', path.join(cwd, 'rel-b'), '-InstallRoot', path.join(cwd, 'prog2'), '-Library', 'none', '-NoPathChange', '-Yes', '-Resume', 'finish'];
+  equal(installerLaunchOwner('132', shell, installer, cwd, {}, audit), '132 file', '1988: installer file form allowed');
+  equal(installerLaunchOwner('132', shell, dotted, cwd, dottedEnv, audit), '132 dot-source', '1988: exact dot-source form allowed');
+  equal(installerLaunchOwner('137', shell, previous, cwd, {}, audit), '137 file', '1988: previous installer path allowed');
+  equal(installerLaunchOwner('1988', shell, installer, cwd, {}, audit), null, '1988: unrelated section cannot use the real shell');
+  equal(installerLaunchOwner('132', 'powershell.exe', installer, cwd, {}, audit), null, '1988: named launches cannot use the exception');
+  equal(installerLaunchOwner('132', shell, [...installer, '-Extra'], cwd, {}, audit), null, '1988: extra installer arguments refuse');
+  equal(installerLaunchOwner('132', shell, [...dotted.slice(0, -1), dotted.at(-1)! + '; Other-Helper'], cwd, dottedEnv, audit), null, '1988: a helper appended to the installer command refuses');
+  equal(installerLaunchOwner('132', shell, dotted, cwd, { ...dottedEnv, S132_PS1: previousInstaller }, audit), null, '1988: dot-sourcing a different script refuses');
+  equal(installerLaunchOwner('132', shell, installer, PROGRAM_ROOT, {}, audit), null, '1988: an installer outside the fixture root refuses');
+  const repair = [...installer.slice(0, -1), '-Repair', '-Json', '-PlanId'];
+  const digest = 'aB12'.repeat(16);
+  for (const id of [digest, 'install-' + digest, 'install-a']) {
+    equal(installerLaunchOwner('132', shell, [...repair, id], cwd, {}, audit), '132 file', '1988: setup and legacy repair identifiers allowed');
+  }
+  for (const id of [digest.slice(1), digest + 'f', digest.slice(1) + 'g']) {
+    equal(installerLaunchOwner('132', shell, [...repair, id], cwd, {}, audit), null, '1988: invalid raw repair identifiers refuse');
+  }
+  equal(installerLaunchOwner('132', shell, [...repair, digest, '-Extra'], cwd, {}, audit), null, '1988: extra repair argument refuses');
+
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'proof-home-'));
+  try {
+    const identityHome = path.join(root, 'maintainer');
+    const source = path.join(identityHome, '.library');
+    fs.mkdirSync(source, { recursive: true });
+    fs.writeFileSync(path.join(source, 'identity-denylist.txt'), 'fixture-private\n');
+    fs.writeFileSync(path.join(source, 'identity-allowlist.txt'), 'fixture-approved\n');
+    fs.writeFileSync(path.join(source, 'unrelated.txt'), 'fixture-unrelated\n');
+    const env = proofEnvironment(path.join(root, 'profile'), shell, identityHome);
+    const target = path.join(env['USERPROFILE']!, '.library');
+    same(fs.existsSync(target) ? fs.readdirSync(target).sort() : [],
+      ['identity-allowlist.txt', 'identity-denylist.txt'], '1988: isolated scan receives only the two identity lists');
+    equal(fs.existsSync(path.join(target, 'identity-denylist.txt')) ? fs.readFileSync(path.join(target, 'identity-denylist.txt'), 'utf8') : '',
+      'fixture-private\n', '1988: isolated denylist keeps its bytes');
+    equal(fs.existsSync(path.join(target, 'identity-allowlist.txt')) ? fs.readFileSync(path.join(target, 'identity-allowlist.txt'), 'utf8') : '',
+      'fixture-approved\n', '1988: isolated allowlist keeps its bytes');
+    equal(env['LIBRARY_IDENTITY_SCAN'], undefined, '1988: isolated scan retains maintainer policy');
+
+    if (process.platform === 'win32') {
+      const { spawnSync } = await import('node:child_process');
+      const { pathToFileURL } = await import('node:url');
+      const evidence = path.join(root, 'compiled-cut');
+      const preload = path.join(root, 'intercept-gate.mjs');
+      const marker = path.join(root, 'gate-launch');
+      fs.writeFileSync(preload, `
+import childProcess from 'node:child_process';
+import fs from 'node:fs';
+childProcess.spawn = () => {
+  fs.writeFileSync(${JSON.stringify(marker)}, 'intercepted');
+  throw Error('gate launch intercepted');
+};
+`);
+      const driver = path.join(PROGRAM_ROOT, 'tools/gate-no-powershell-proof.ts');
+      const refused = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, driver, '--tier', 'cut', '--evidence', evidence], {
+        env: { ...process.env, LIBRARY_SELFTEST_KERNEL: 'fixture-library.exe' }, encoding: 'utf8', timeout: 30_000,
+      });
+      equal(refused.status, 1, '1988: compiled cut refuses');
+      check(refused.stderr.includes('Compiled installer proof (sections 132 and 137) belongs to the release unit'),
+        `1988: compiled cut explains the release requirement: ${refused.stderr.trim()}`);
+      check(!fs.existsSync(marker), '1988: compiled cut refuses before launching the gate');
+      check(!fs.existsSync(evidence), '1988: compiled cut refuses before creating proof evidence');
+    }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+
+  const pass132 = 'section 132: PASS 20 checks 1.000s\n';
+  const skip137 = 'section 137: SKIP 0 checks 0.010s SKIP section 137: requires compiled release tree and previous installer\n';
+  check(!installerDispositions(pass132 + skip137, [], false, false, true).missingInstaller,
+    '1988: source cut accounts for both installer prerequisites');
+  for (const incomplete of ['', pass132, skip137, pass132 + skip137.replace('requires compiled release tree and previous installer', 'unspecified'),
+    pass132 + skip137.replace(': SKIP', ': PASS')]) {
+    check(installerDispositions(incomplete, [], false, false, true).missingInstaller,
+      '1988: cut refuses a missing or unexplained installer disposition');
+  }
+  check(!installerDispositions('', [], false, false, false).missingInstaller,
+    '1988: a focused run may omit both installer sections');
+  const pass137 = 'section 137: PASS 4 checks 1.000s\n';
+  const events = [
+    ...Array.from({ length: 5 }, () => ({ owner: '132 file' })),
+    ...Array.from({ length: 2 }, () => ({ owner: '137 file' })),
+  ];
+  const compiled = installerDispositions(pass132 + pass137, events, true, true, true);
+  check(!compiled.missingInstaller && compiled.installerSkips.length === 0, '1988: compiled cut accounts for both sets of launches');
+  check(installerDispositions(pass132 + pass137, events.slice(1), true, true, true).missingInstaller,
+    '1988: compiled cut refuses an incomplete set of launches');
+  check(installerDispositions(pass132 + skip137, [], true, true, true).missingInstaller,
+    '1988: compiled cut refuses skips when both prerequisites are available');
+}
+
+// --- 1989. Parsed command launches are detected, while PowerShell references and fixtures are data. ---
+async function section1989(): Promise<void> {
+  const { powerShellLaunches } = await import('../../../tools/gate-no-powershell-proof.ts');
+  const fixtures: { name: string; source: string; absolute?: boolean }[] = [
+    { name: 'by name', source: "spawnSync('pwsh', ['-NoProfile'])", absolute: false },
+    { name: 'absolute path', source: "execFile('C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe', [])", absolute: true },
+    { name: 'multiline binding', source: "const shell =\n  path.join('C:/Windows',\n    'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');\nspawn(shell, [])", absolute: true },
+    { name: 'later assignment', source: "let shell;\nshell = 'pwsh.exe';\nspawn(shell, [])", absolute: false },
+    { name: 'encoded command', source: "spawn(chosenShell(), ['-EncodedCommand', 'fixture'])", absolute: false },
+    { name: 'file flag', source: "const flags = ['-File', script];\nspawn(chosenShell(), flags)", absolute: false },
+    { name: 'command string', source: "exec('pwsh.exe -File fixture.ps1')", absolute: false },
+    { name: 'gate child', source: "runChild('powershell', ['-NoProfile'], root, deadline)", absolute: false },
+    { name: 'bounded child', source: "runBounded({command: 'pwsh', args: ['-NoProfile']}, signal)", absolute: false },
+    { name: 'unrelated file flag', source: "spawn('report-tool', ['-File', fixture])" },
+    { name: 'registration data', source: "const hook = {command: 'pwsh', args: ['-File', script]}" },
+    { name: 'PATH filter', source: "entries.filter(entry => !existsSync(path.join(entry, 'powershell.exe')))" },
+    { name: 'quoted fixture', source: "writeFileSync(file, `spawn('pwsh', ['-File', file])`)" },
+    { name: 'comment', source: "// spawn('powershell.exe', ['-EncodedCommand', blob])" },
+  ];
+  const ownerProbe = powerShellLaunches("if (selected(7)) { spawn('pwsh', []); }", 'selftest.ts');
+  equal(ownerProbe[0]?.owner, 's7', '1989: a dispatched block owns its launch');
+  const multiline = powerShellLaunches("async function section9() {\nconst shell = 'pwsh';\nspawn(\nshell,\n[]);\n}", 'lane.ts');
+  equal(multiline[0]?.owner, 's9', '1989: a lane section owns its launch');
+  equal(multiline[0]?.line, 3, '1989: a multiline call is reported at its first line');
+  const loop = powerShellLaunches("for (const shell of ['pwsh', 'powershell.exe']) { spawn(shell, []); }", 'lane.ts');
+  same(loop[0]?.executable, ['pwsh', 'powershell.exe'], '1989: executable alternatives are included');
+  for (const { name, source, absolute } of fixtures) {
+    const found = powerShellLaunches(source, 'tools/fixture.ts');
+    equal(found.length, absolute === undefined ? 0 : 1, `1989: ${name} launch count`);
+    if (absolute !== undefined) equal(found[0]?.absolute, absolute, `1989: ${name} path classification`);
+  }
+}
+
+// --- 1972. Keep the public tree data in parity with the PowerShell oracle until U5. ---
+async function section1972(): Promise<void> {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const os = await import('node:os');
+  const { spawnSync } = await import('node:child_process');
+  const { productFiles } = await import('../../../tools/scan.ts');
+  const oracle = fs.readFileSync(path.join(PROGRAM_ROOT, 'tools/PublicTreeAllowlist.ps1'), 'utf8');
+  const readRules = (text: string) => Object.fromEntries(Object.entries({
+    directories: 'PublicTreeIncludeDirectories',
+    files: 'PublicTreeIncludeFiles',
+    deny: 'PublicTreeDenyPatterns',
+  }).map(([key, name]) => {
+    const block = new RegExp('\\$script:' + name + ' = @\\(([\\s\\S]*?)\\n\\)').exec(text)?.[1];
+    if (!block) throw new Error('Missing PowerShell rule list ' + name);
+    const values = block.split(/\r?\n/).filter(line => !/^\s*(?:#.*)?$/.test(line)).map(line => {
+      const literal = /^\s*(?:'((?:[^']|'')*)'|"((?:[^"$\x60]|"")*)")\s*,?\s*(?:#.*)?$/.exec(line);
+      if (!literal) throw new Error('Expected a static PowerShell literal in ' + name + ': ' + line.trim());
+      return literal[1] !== undefined ? literal[1].replaceAll("''", "'") : literal[2]!.replaceAll('""', '"');
+    });
+    return [key, values];
+  }));
+  const rules = readRules(oracle);
+  const data = JSON.parse(fs.readFileSync(path.join(PROGRAM_ROOT, 'tools/public-tree.json'), 'utf8'));
+  same(data, rules, '1972: JSON matches all three PowerShell arrays in order');
+  const select = (input: typeof rules, paths: string[]) => paths.filter(file =>
+    (input.files!.includes(file) || input.directories!.some(folder => file.startsWith(folder + '/'))) &&
+    !input.deny!.some(pattern => new RegExp(pattern, 'i').test(file)));
+  const crlfOracle = oracle.replace(/\r?\n/g, '\r\n');
+  for (const [label, text] of [['checkout', oracle], ['CRLF', crlfOracle]] as const) {
+    const mutated = text.replace(/(\$script:PublicTreeIncludeFiles = @\()(\r?\n)/,
+      '$1$2    "extra-fixture.md",$2');
+    check(JSON.stringify(data) !== JSON.stringify(readRules(mutated)),
+      '1972: a double-quoted PowerShell addition breaks parity (' + label + ')');
+  }
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'public-tree-'));
+  try {
+    const candidates = [
+      'README.md', 'docs/nested/guide.md', '.codex/hooks.template.json', 'kernel/src/untracked.ts',
+      'tools/.capture/payload', 'tools/settings.local.json', 'docs/edit.BAK', 'docs/.git/config',
+      'PLAN-private.md', 'codex-verdict.txt', 'kernel/node_modules/example/index.js',
+      'kernel/dist/library', '.codex/config.toml', 'untracked.md',
+    ];
+    for (const file of candidates) {
+      const destination = path.join(root, file);
+      fs.mkdirSync(path.dirname(destination), { recursive: true });
+      fs.writeFileSync(destination, '');
+    }
+    for (const args of [['init', '-q'], ['add', '-f', 'README.md']]) {
+      equal(spawnSync('git', args, { cwd: root }).status, 0, '1972: prepare fixture Git repository');
+    }
+    const expected = ['.codex/hooks.template.json', 'docs/nested/guide.md', 'kernel/src/untracked.ts', 'README.md'];
+    same(select(rules, candidates).sort(), [...expected].sort(), '1972: include and deny cases');
+    const scanned = productFiles(root);
+    check(scanned.includes('docs/nested/guide.md') && scanned.includes('kernel/src/untracked.ts'), '1972: scanner includes exportable untracked files');
+    for (const file of candidates.filter(file => !expected.includes(file))) {
+      check(!scanned.includes(file), '1972: scanner excludes ' + file);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// --- 1973. The release builder refuses unsafe inputs and renders Windows hook bytes. ---
+async function section1973(): Promise<void> {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const os = await import('node:os');
+  const { spawnSync } = await import('node:child_process');
+  const { repositoryNeutralEnv } = await import('../../src/gitenv.ts');
+  const { renderWindowsHooks } = await import('../../../tools/build-release.ts');
+  const codex = '{"hooks":{"Example":[{"hooks":[{"type":"command","command":"\\"bin/library\\" hook example"}]}]}}';
+  const claude = codex.replace('bin/library', '${CLAUDE_PLUGIN_ROOT}/bin/library');
+  const expectedCodex = [
+    '{',
+    '    "hooks":  {',
+    '                  "Example":  [',
+    '                                  {',
+    '                                      "hooks":  [',
+    '                                                    {',
+    '                                                        "type":  "command",',
+    '                                                        "command":  "\\u0026 \\"bin/library\\" hook example"',
+    '                                                    }',
+    '                                                ]',
+    '                                  }',
+    '                              ]',
+    '              }',
+    '}',
+    '',
+  ].join('\n');
+  const expectedClaude = expectedCodex.replace(
+    '                                                        "command":  "\\u0026 \\"bin/library\\" hook example"',
+    [
+      '                                                        "command":  "${CLAUDE_PLUGIN_ROOT}/bin/library.exe",',
+      '                                                        "args":  [',
+      '                                                                     "hook",',
+      '                                                                     "example"',
+      '                                                                 ]',
+    ].join('\n'),
+  );
+  equal(renderWindowsHooks(codex, 'codex'), expectedCodex, '1973: Codex render matches Windows PowerShell bytes');
+  equal(renderWindowsHooks(claude, 'claude'), expectedClaude, '1973: Claude render matches Windows PowerShell bytes');
+  equal(renderWindowsHooks(expectedCodex, 'codex'), expectedCodex, '1973: Codex render is idempotent');
+  equal(renderWindowsHooks(expectedClaude, 'claude'), expectedClaude, '1973: Claude render is idempotent');
+
+  equal(renderWindowsHooks('{"hooks":{"PreToolUse":[]}}', 'codex'),
+    '{\n    "hooks":  {\n                  "PreToolUse":  [\n\n                                 ]\n              }\n}\n',
+    '1973: empty hook array uses PowerShell JSON formatting');
+  for (const escape of ['\u0085', '\u2028', '\u2029']) {
+    const input = codex.replace('hook example', 'hook ' + escape + 'example');
+    const escaped = String.raw`\u` + escape.charCodeAt(0).toString(16).padStart(4, '0');
+    const expected = expectedCodex.replace('hook example', 'hook ' + escaped + 'example');
+    equal(renderWindowsHooks(input, 'codex'), expected, '1973: hook JSON escapes ' + escaped);
+  }
+  if (process.platform === 'win32') return; // The fixture Bun is a POSIX executable.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-builder-'));
+  const source = path.join(dir, 'source');
+  const dest = path.join(dir, 'release');
+  const bunDir = path.join(dir, 'compiler');
+  const bun = path.join(bunDir, 'bun');
+  const env = { ...repositoryNeutralEnv(), HOME: '/home/builder', USERPROFILE: 'C:\\Users\\builder\\' } as NodeJS.ProcessEnv;
+  const put = (file: string, contents: string) => {
+    const full = path.join(source, file);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, contents);
+  };
+  const run = (...args: string[]) => spawnSync(process.execPath, [
+    path.join(PROGRAM_ROOT, 'tools/build-release.ts'), '--source-root', source, '--destination', dest, '--bun', bun, ...args,
+  ], { env, encoding: 'utf8' });
+  const refuses = (reason: RegExp, ...args: string[]) => {
+    const got = run(...args);
+    check(got.status === 1 && reason.test(got.stderr), '1973: refused ' + reason + ': ' + got.stderr);
+  };
+  try {
+    fs.mkdirSync(source);
+    fs.mkdirSync(bunDir);
+    fs.writeFileSync(bun, '#!/bin/sh\necho 1.4.3\n', { mode: 0o755 });
+    refuses(/requires Bun 1\.4\.4/);
+    fs.writeFileSync(bun, [
+      '#!/bin/sh',
+      'if [ "$1" = "--version" ]; then echo 1.4.4; exit; fi',
+      'for binary do :; done',
+      'printf "fixture binary" > "$binary"',
+      '',
+    ].join('\n'));
+    refuses(/unknown target/, '--target', 'invalid');
+    refuses(/duplicate target/, '--target', 'win-x64,win-x64');
+    refuses(/inside the program tree/, '--destination', path.join(source, 'out'));
+    fs.mkdirSync(dest);
+    fs.writeFileSync(path.join(dest, '.existing'), '');
+    refuses(/already holds files/);
+    fs.unlinkSync(path.join(dest, '.existing'));
+    for (const file of ['.codex-plugin/plugin.json', 'kernel/package.json']) put(file, '{"version":"1.7.2"}\n');
+    put('.codex-plugin/hooks.json', codex);
+    put('.claude-plugin/hooks/hooks.json', claude);
+    put('install.ps1', 'loose installer');
+    put('install.sh', 'loose installer');
+    put('docs/a(b).md', 'parentheses');
+    put('docs/a.b.md', 'period');
+    put('docs/a/file.md', 'nested');
+    put('docs/a;b.md', 'semicolon');
+    put('llms-install.md', '**Deskpost 1.7.2.** releases/download/v1.7.2 RELEASES/DOWNLOAD/V1.6.0');
+    refuses(/llms-install.md must name this release only/);
+    fs.unlinkSync(path.join(source, 'llms-install.md'));
+    fs.rmSync(dest, { recursive: true, force: true });
+    const git = (...args: string[]) => {
+      const got = spawnSync('git', args, { cwd: source, env, encoding: 'utf8' });
+      equal(got.status, 0, '1973: fixture Git ' + args[0] + ': ' + got.stderr);
+    };
+    git('init', '-q');
+    git('add', '.');
+    git('-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture');
+    put('docs/collision.md', 'lowercase');
+    put('docs/COLLISION.md', 'uppercase');
+    refuses(/colliding release paths/);
+    fs.unlinkSync(path.join(source, 'docs/collision.md'));
+    fs.unlinkSync(path.join(source, 'docs/COLLISION.md'));
+    put('docs/untracked.md', 'unreviewed');
+    refuses(/git does not track.*docs\/untracked.md/);
+    fs.unlinkSync(path.join(source, 'docs/untracked.md'));
+    put('install.sh', 'different');
+    refuses(/does not equal the commit.s blobs.*install.sh/s);
+    put('install.sh', 'loose installer');
+    fs.chmodSync(path.join(source, 'install.sh'), 0o755);
+    const safeBun = fs.readFileSync(bun, 'utf8');
+    const payload = path.join(bunDir, 'payload');
+    fs.writeFileSync(bun, safeBun.replace('printf "fixture binary"', 'cat "$(dirname "$0")/payload"'));
+    const checkLeak = (label: string, bytes: Buffer) => {
+      fs.writeFileSync(payload, bytes);
+      const got = run();
+      check(got.status === 1 && /binary carries a path of the build machine/.test(got.stderr),
+        '1973: refused ' + label + ': ' + got.stderr);
+      if (got.status === 0) fs.rmSync(dest, { recursive: true });
+    };
+    for (const leak of ['../../../C:/Users/builder/project/x', 'file:///home/builder/project/x',
+      'C:\\Users\\builder\\AppData\\x', source]) {
+      checkLeak('UTF-8 leak ' + leak, Buffer.from(leak, 'utf8'));
+      const utf16 = Buffer.from(leak, 'utf16le');
+      checkLeak('UTF-16LE leak at offset 0 ' + leak, utf16);
+      checkLeak('UTF-16LE leak at offset 1 ' + leak, Buffer.concat([Buffer.from([0xff]), utf16]));
+    }
+    env.HOME = '/config';
+    fs.writeFileSync(payload, 'https://example.com/config/x src/config/x');
+    const built = run('--target', 'win-x64', '--json');
+    equal(built.status, 0, '1973: cross build with fixture Bun: ' + built.stderr);
+    if (built.status === 0) {
+      const { readZipEntries } = await import('../../src/releaseaudit.ts');
+      const result = JSON.parse(built.stdout);
+      equal(result.uncommitted, 1, '1973: a byte-identical mode change is counted and allowed');
+      const entries = new Map(readZipEntries(path.join(dest, 'deskpost-1.7.2-win-x64.zip')).map(entry => [entry.path, entry.bytes.toString('utf8')]));
+      equal(entries.get('deskpost-1.7.2-win-x64/.codex-plugin/hooks.json'), expectedCodex, '1973: archived Codex hook bytes');
+      equal(entries.get('deskpost-1.7.2-win-x64/.claude-plugin/hooks/hooks.json'), expectedClaude, '1973: archived Claude hook bytes');
+      const names = [...entries.keys()];
+      const parens = names.indexOf('deskpost-1.7.2-win-x64/docs/a(b).md');
+      const period = names.indexOf('deskpost-1.7.2-win-x64/docs/a.b.md');
+      check(parens >= 0 && parens < period, '1973: archive path order matches PowerShell');
+      const assertSeparatorOrder = (paths: string[], label: string) => {
+        const semicolon = paths.indexOf('docs/a;b.md');
+        const nested = paths.indexOf('docs/a/file.md');
+        check(semicolon >= 0 && semicolon < nested, '1973: ' + label + ' uses Windows separators for sorting');
+      };
+      const root = 'deskpost-1.7.2-win-x64/';
+      assertSeparatorOrder(names.map(name => name.slice(root.length)), 'archive');
+      const inventory = JSON.parse(entries.get(root + '.inventory.json')!);
+      assertSeparatorOrder(inventory.files.map((entry: { path: string }) => entry.path), 'inventory');
+    }
+    fs.rmSync(dest, { recursive: true, force: true });
+    const hostTarget = process.platform + '-' + process.arch;
+    const target = hostTarget.replace(/^darwin-/, 'macos-');
+    if (['linux-x64', 'linux-arm64', 'macos-arm64'].includes(target)) {
+      fs.writeFileSync(bun, fs.readFileSync(bun, 'utf8') + 'chmod +x "$binary"\n');
+      fs.writeFileSync(payload, [
+        '#!/usr/bin/env node',
+        'console.log(JSON.stringify({ compiled: "false", binary_version: "1.7.2", plugin_version: "1.7.2", program_root: process.cwd() }));',
+      ].join('\n'));
+      refuses(/reported unexpected --version/, '--target', target);
+      fs.rmSync(dest, { recursive: true, force: true });
+    }
+    const fixtureTools = path.join(dir, 'tools');
+    fs.mkdirSync(fixtureTools);
+    fs.copyFileSync(path.join(PROGRAM_ROOT, 'tools/build-release.ts'), path.join(fixtureTools, 'build-release.ts'));
+    fs.writeFileSync(path.join(fixtureTools, 'public-tree.json'), '{"directories":[],"files":[],"deny":[]}');
+    fs.symlinkSync(path.join(PROGRAM_ROOT, 'kernel'), path.join(dir, 'kernel'), 'dir');
+    const empty = spawnSync(process.execPath, [path.join(fixtureTools, 'build-release.ts'),
+      '--source-root', source, '--destination', dest, '--bun', bun], { env, encoding: 'utf8' });
+    check(empty.status === 1 && /public allowlist admits no file/.test(empty.stderr),
+      '1973: empty allowlist refused: ' + empty.stderr);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// --- 1974. Compare release ZIP contents, their order, and their POSIX modes. ---
+async function section1974(): Promise<void> {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { compareReleaseZips, writeReleaseZip } = await import('../../../tools/build-release.ts');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-zip-parity-'));
+  const stage = path.join(root, 'stage');
+  const zip = (name: string, files: string[], executable: string) => {
+    const archive = path.join(root, name + '.zip');
+    writeReleaseZip(archive, 'fixture', stage, files, executable);
+    return archive;
+  };
+  try {
+    fs.mkdirSync(stage);
+    fs.writeFileSync(path.join(stage, 'first'), 'AAAA');
+    fs.writeFileSync(path.join(stage, 'second'), 'BBBB');
+    const original = zip('original', ['first', 'second'], 'first');
+    const bytes = fs.readFileSync(original);
+    const end = bytes.length - 22; // The fixture ZIP has no archive comment.
+    let directoryEntry = bytes.readUInt32LE(end + 16);
+    for (const [entry, mode] of [['first', 0o100755], ['second', 0o100644]] as const) {
+      const nameLength = bytes.readUInt16LE(directoryEntry + 28);
+      equal(bytes.toString('utf8', directoryEntry + 46, directoryEntry + 46 + nameLength),
+        'fixture/' + entry, '1974: expected central directory entry');
+      equal(bytes.readUInt32LE(directoryEntry + 38) >>> 16, mode, '1974: absolute mode of ' + entry);
+      directoryEntry += 46 + nameLength + bytes.readUInt16LE(directoryEntry + 30) +
+        bytes.readUInt16LE(directoryEntry + 32);
+    }
+    const equalZip = zip('equal', ['first', 'second'], 'first');
+    same(compareReleaseZips(original, equalZip).differences, [], '1974: equal archives match');
+    const reordered = zip('reordered', ['second', 'first'], 'first');
+    same(compareReleaseZips(original, reordered).differences.map(row => row.kind), ['order', 'order'], '1974: both reordered entries are reported');
+    const remoded = zip('remoded', ['first', 'second'], '');
+    same(compareReleaseZips(original, remoded).differences.map(row => row.kind), ['mode'], '1974: entry mode differs');
+    fs.writeFileSync(path.join(stage, 'second'), 'CCCC');
+    const changed = zip('changed', ['first', 'second'], 'first');
+    same(compareReleaseZips(original, changed).differences.map(row => row.kind), ['sha256'], '1974: changed bytes at the same size differ');
+    fs.writeFileSync(path.join(stage, 'second'), 'DDDDD');
+    const resized = zip('resized', ['first', 'second'], 'first');
+    same(compareReleaseZips(original, resized).differences.map(row => row.kind), ['size', 'sha256'], '1974: changed size and hash differ');
+    const missing = zip('missing', ['first'], 'first');
+    same(compareReleaseZips(original, missing).differences.map(row => row.kind), ['missing'], '1974: missing file differs');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// --- 1975. Built-release verdicts reject broken fixtures offline. ---
+async function section1975(): Promise<void> {
+  const { throws } = await import('node:assert/strict');
+  const equal: typeof import('node:assert/strict').equal = (await import('node:assert/strict')).equal;
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { compareRegistrationSources, expectedRegistrations, overlaps, proofOptions, readReferences,
+    registrationSources, requireHookRender, requireOlderDoctor, requireRollbackDoctor, requireStampRefusal,
+    requireComplete, resolveWork } = await import('../../../tools/test-built-release.ts');
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "deskpost-s1975-O'Neil-"));
+  try {
+    const install = path.join(root, 'program files');
+    const version = path.join(install, 'versions', '1.0.0');
+    fs.mkdirSync(path.join(version, 'bin'), { recursive: true });
+    fs.symlinkSync(version, path.join(install, 'current'), 'junction');
+    fs.writeFileSync(path.join(version, 'bin', 'library'), '');
+    fs.writeFileSync(path.join(version, 'bin', 'alternate'), '');
+    const portable = (file: string) => file.split(path.sep).join('/');
+    const live = portable(path.join(install, 'current', 'bin', 'library'));
+    const alternate = portable(path.join(install, 'current', 'bin', 'alternate'));
+    const bound = portable(path.join(version, 'bin', 'library'));
+    const workspace = path.join(root, 'workspace');
+    const freshB = path.join(root, 'fresh-b');
+    const settings = '.claude/settings.local.json';
+    const codexHooks = '.codex/hooks.json';
+    const codexConfig = '.codex/config.toml';
+    const server = 'validated-book-reader';
+    const table = `[mcp_servers.${server}]\n`;
+    const group = (command: string, commandWindows?: string) => ({
+      type: 'command', command, ...(commandWindows === undefined ? {} : { commandWindows }),
+    });
+    const claudeSource = { hooks: {
+      PreToolUse: [{ matcher: 'Read', hooks: [{
+        type: 'command', command: 'powershell.exe', args: ['-File', '${CLAUDE_PROJECT_DIR}/.claude/hooks/Guard-ShelfBookRead.ps1'],
+      }] }],
+      Stop: [{ hooks: [{
+        type: 'command', command: 'node', args: ['${CLAUDE_PROJECT_DIR}/kernel/src/cli.ts', 'hook', 'checkpoint'],
+      }] }],
+    } };
+    const sources = {
+      '.claude/settings.json': JSON.stringify(claudeSource),
+      '.codex/hooks.template.json': JSON.stringify({ hooks: {
+        SessionStart: [{ hooks: [
+          group('__COMPACT_CLEAR_COMMAND__', '__COMPACT_CLEAR_COMMAND__'),
+          group('__SEAT_START_COMMAND__', '__SEAT_START_COMMAND__'),
+        ] }],
+        Stop: [{ hooks: [group('__CHECKPOINT_COMMAND__', '__CHECKPOINT_WINDOWS_COMMAND__')] }],
+      } }),
+      '.codex/workspace-config.template.toml': table + 'command = "powershell.exe"\nargs = "__VALIDATED_READER_ARGS__"\n',
+    };
+    const archiveRoster = (files: typeof sources) => registrationSources(file => files[file as keyof typeof files]);
+    const sourceRoster = archiveRoster(sources);
+    function readerArguments(directory: string) {
+      return ['mcp', 'serve', '--state-directory', portable(path.join(directory, '.claude'))];
+    }
+    function writeReader(directory: string, command: string, readerArgs = readerArguments(directory)) {
+      fs.writeFileSync(path.join(directory, '.mcp.json'), JSON.stringify({ mcpServers: { [server]: { command, args: readerArgs } } }));
+    }
+    function writeConfig(directory: string, command: string) {
+      fs.writeFileSync(path.join(directory, codexConfig),
+        table + `command = ${JSON.stringify(command)}\nargs = ${JSON.stringify(readerArguments(directory))}\n`);
+    }
+    const compact = group(`"${live}" hook compact-clear`, `"${live}" hook compact-clear`);
+    const seat = group(`"${live}" hook seat-start`, `"${live}" hook seat-start`);
+    const checkpoint = group("'" + live.replaceAll("'", "'\"'\"'") + "' hook checkpoint",
+      "& '" + live.replaceAll("'", "''") + "' hook checkpoint");
+    function writeCodexHooks(directory: string, entries = [compact, seat]) {
+      fs.writeFileSync(path.join(directory, codexHooks), JSON.stringify({ hooks: {
+        SessionStart: [{ hooks: entries }], Stop: [{ hooks: [checkpoint] }],
+      } }));
+    }
+    function render(directory: string) {
+      fs.mkdirSync(path.join(directory, '.claude'), { recursive: true });
+      fs.mkdirSync(path.join(directory, '.codex'), { recursive: true });
+      fs.writeFileSync(path.join(directory, settings), JSON.stringify({ hooks: {
+        PreToolUse: [{ matcher: 'Read', hooks: [group(`"${live}" hook shelf-read`)] }],
+        Stop: [{ hooks: [group(`"${live}" hook checkpoint`)] }],
+      } }));
+      writeCodexHooks(directory);
+      writeConfig(directory, live);
+      writeReader(directory, live);
+    }
+    function collect(directory: string, checkpoint: string) {
+      return readReferences(directory, install, expectedRegistrations(sourceRoster, directory, install), checkpoint);
+    }
+    function reject(action: () => unknown, diagnostic: RegExp) {
+      throws(action, (error: Error) => {
+        console.log('1975 rejected: ' + error.message);
+        return diagnostic.test(error.message);
+      });
+    }
+    const tracked = (file: string) => fs.readFileSync(new URL('../../../' + file, import.meta.url), 'utf8');
+    const trackedRoster = registrationSources(tracked);
+    const roster = [
+      ['PreToolUse', 'mcp__basic-memory__.*', 'basic-memory-read', 'Guard-BasicMemoryRead.ps1'],
+      ['PreToolUse', 'Read|Grep|Glob|Write|Edit', 'shelf-read', 'Guard-ShelfBookRead.ps1'],
+      ['PreToolUse', 'Bash|PowerShell', 'shell-shelf-read', 'Guard-ShellShelfRead.ps1'],
+      ['PostToolUse', undefined, 'checkpoint'],
+      ['PostToolUse', 'mcp__validated-book-reader__discover_book_pages|mcp__validated-book-reader__search_open_books|Bash|PowerShell',
+        'search-hit', 'Add-SearchHitReminder.ps1'],
+      ['UserPromptSubmit', undefined, 'checkpoint'],
+      ['UserPromptSubmit', undefined, 'desk-context', 'Get-VirtualDeskContext.ps1'],
+      ['Stop', undefined, 'checkpoint'],
+      ['PostCompact', undefined, 'compact-clear', 'Restore-CompactedGuidance.ps1'],
+      ['SessionStart', undefined, 'compact-clear', 'Restore-CompactedGuidance.ps1'],
+      ['SessionStart', undefined, 'seat-start', 'Get-SeatStartContext.ps1'],
+      ['ConfigChange', 'project_settings|local_settings', 'settings-integrity', 'Guard-SettingsIntegrity.ps1'],
+    ] as const;
+    const identities = (entries: typeof trackedRoster) => entries.filter(entry => entry.file === settings)
+      .map(({ name, matcher, action }) => JSON.stringify([name, matcher, action])).sort();
+    same(identities(trackedRoster), roster.map(row => JSON.stringify(row.slice(0, 3))).sort(), '1975 tracked Claude roster');
+    const cli = '${CLAUDE_PROJECT_DIR}/kernel/src/cli.ts';
+    const rows = roster.map(([event, matcher, action, script]) => ({
+      event, matcher, action, launch: script
+        ? { command: 'powershell.exe', args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+          '${CLAUDE_PROJECT_DIR}/.claude/hooks/' + script] }
+        : { command: 'node', args: [cli, 'hook', action] },
+    }));
+    const document = (entries: typeof rows, launch: (row: typeof rows[number]) => object) => {
+      const hooks: Record<string, object[]> = {};
+      for (const row of entries) {
+        (hooks[row.event] ??= []).push({ matcher: row.matcher, hooks: [{ type: 'command', ...launch(row) }] });
+      }
+      return JSON.stringify({ hooks });
+    };
+    const decode = (content: string) => registrationSources(file => file === '.claude/settings.json' ? content : tracked(file));
+    const legacy = decode(document(rows, row => row.launch));
+    const previous = { version: '1.7.2', sources: legacy };
+    const nextVersion = '9.0.0-w62-fixture';
+    const current = { version: nextVersion, sources: trackedRoster };
+    compareRegistrationSources(previous, { ...current, sources: [...trackedRoster].reverse() });
+    const withoutIntegrity = decode(document(rows.filter(row => row.event !== 'ConfigChange'), row => row.launch));
+    reject(() => compareRegistrationSources({ ...previous, sources: withoutIntegrity },
+      { version: nextVersion, sources: withoutIntegrity }), /predecessor 1\.7\.2 is not the shipped 1\.7\.2 Claude roster/);
+
+    const withBuild = { ...previous, version: '1.7.2+build.1' };
+    reject(() => compareRegistrationSources(withBuild, { version: nextVersion, sources: legacy }),
+      /archive roster 1\.7\.2\+build\.1 → .*: .*command/);
+    compareRegistrationSources(withBuild, current);
+
+    const changedMatcher = (sources: typeof legacy) => sources.map(entry =>
+      entry.file === settings && entry.action === 'shelf-read' ? { ...entry, matcher: 'Read' } : entry);
+    reject(() => compareRegistrationSources({ ...previous, sources: changedMatcher(legacy) },
+      { ...current, sources: changedMatcher(trackedRoster) }),
+      /predecessor 1\.7\.2 is not the shipped 1\.7\.2 Claude roster: .*matcher expected/);
+
+    const first = rows[0]!;
+    const program = '/fixture path/current/bin/library';
+    const nodeLaunch = { command: 'node', args: [cli, 'hook', first.action] };
+    for (const launch of [first.launch, nodeLaunch, { command: program, args: ['hook', first.action] },
+      { command: `"${program}" hook ${first.action}` }]) {
+      same(identities(decode(document([first], () => launch))), identities(legacy).filter(entry => entry.includes(first.action)),
+        '1975 supported archive launch form');
+    }
+    for (const [launch, field] of [
+      [{ ...nodeLaunch, command: 'other' }, 'command'],
+      [{ ...nodeLaunch, args: ['/other/cli.ts', 'hook', first.action] }, 'args'],
+      [{ ...nodeLaunch, args: [cli, 'hook'] }, 'args'],
+      [{ ...nodeLaunch, args: [...nodeLaunch.args, 'extra'] }, 'args'],
+      [{ ...nodeLaunch, args: [cli, 'hook', 'unknown-verb'] }, 'args'],
+      [{ command: '"/fixture path/current/bin/other" hook basic-memory-read' }, 'command'],
+    ] as const) {
+      reject(() => decode(document([first], () => launch)), new RegExp('PreToolUse matcher .*: .*' + field));
+    }
+    const target = trackedRoster.find(entry => entry.file === settings && entry.action === first.action)!;
+    for (const plant of [
+      { name: 'Stop' }, { matcher: 'Other' },
+      { timeout: 42 },
+    ]) {
+      reject(() => compareRegistrationSources(previous, { ...current,
+        sources: trackedRoster.map(entry => entry === target ? { ...entry, ...plant } : entry) }),
+      /PreToolUse matcher "mcp__basic-memory__\.\*" hook basic-memory-read:/);
+    }
+    reject(() => compareRegistrationSources(previous, { ...current, sources: decode(document(rows, row => ({
+      command: 'node', args: [cli, 'hook', row === first ? 'shelf-read' : row.action],
+    }))) }), /basic-memory-read: action/);
+    for (const [entries, diagnostic] of [
+      [trackedRoster.filter(entry => entry !== target), /basic-memory-read: missing registration entry/],
+      [[...trackedRoster, target], /basic-memory-read: unexpected registration entry/],
+      [trackedRoster.map(entry => entry === target ? legacy.find(old => old.action === target.action)! : entry),
+        /basic-memory-read: command/],
+    ] as const) {
+      reject(() => compareRegistrationSources(previous, { ...current, sources: [...entries] }), diagnostic);
+    }
+    const convertible = trackedRoster.filter(entry => entry.file === settings && entry.action !== 'checkpoint');
+    for (let count = 0; count < convertible.length; count++) {
+      const converted = new Set(convertible.slice(0, count));
+      const sources = legacy.map(entry => [...converted].find(candidate =>
+        candidate.name === entry.name && candidate.matcher === entry.matcher && candidate.action === entry.action &&
+        candidate.file === entry.file) ?? entry);
+      reject(() => compareRegistrationSources(previous, { ...current, sources }), /archive roster .*: .*command/);
+    }
+    for (const version of ['1.6.99', '1.7.2', '1.7.2-preview']) {
+      reject(() => compareRegistrationSources(previous, { version, sources: legacy }),
+        /archive roster 1\.7\.2 → 1\.(?:6\.99|7\.2(?:-preview)?): candidate version core must be greater/);
+    }
+    const beforeCheckpoints = rows.filter(row => row.action !== 'checkpoint');
+    for (const version of ['1.6.1', '1.7.0']) {
+      const historical = { version, sources: decode(document(beforeCheckpoints, row => row.launch)) };
+      for (const after of ['1.7.1', '1.7.2']) {
+        compareRegistrationSources(historical, { version: after, sources: legacy });
+        reject(() => compareRegistrationSources(historical, { version: after,
+          sources: legacy.filter(entry => !(entry.file === settings && entry.name === 'Stop' && entry.action === 'checkpoint')) }),
+        /Stop hook checkpoint: missing registration entry/);
+      }
+      reject(() => compareRegistrationSources(historical, { ...current,
+        sources: trackedRoster.filter(entry => !(entry.file === settings && entry.action === 'checkpoint')) }),
+      /basic-memory-read: command/);
+    }
+    reject(() => compareRegistrationSources({ ...previous, version: '1.7.1' }, { ...current, version: '1.7.2' }),
+      /basic-memory-read: command/);
+
+    const releaseWorkspace = path.join(root, 'release fixture');
+    render(releaseWorkspace);
+    fs.writeFileSync(path.join(releaseWorkspace, settings), document(rows, row => group(`"${live}" hook ${row.action}`)));
+    const expectedClaude = expectedRegistrations(trackedRoster.filter(entry => entry.file === settings), releaseWorkspace, install);
+    const expectedOthers = expectedRegistrations(sourceRoster.filter(entry => entry.file !== settings), releaseWorkspace, install);
+    readReferences(releaseWorkspace, install, [...expectedClaude, ...expectedOthers], '1975 release R installed render');
+    fs.writeFileSync(path.join(releaseWorkspace, settings), document(rows, row =>
+      group(`"${row === first ? alternate : live}" hook ${row.action}`)));
+    reject(() => readReferences(releaseWorkspace, install, [...expectedClaude, ...expectedOthers], '1975 changed installed launch'),
+      /basic-memory-read: command/);
+    console.log('1975 accepted the tracked Claude roster, supported launches, forward conversions and installed render');
+
+    const releaseA = { version: '1.7.1', sources: sourceRoster };
+    compareRegistrationSources(releaseA, { version: '1.7.2', sources: archiveRoster(sources) });
+    render(workspace);
+    render(freshB);
+    collect(workspace, '1975 clean upgraded Library');
+    collect(freshB, '1975 clean B with a quoted work path');
+
+    writeCodexHooks(workspace, [compact, compact]);
+    reject(() => collect(workspace, '1975 swapped action'), /\.codex\/hooks\.json SessionStart hook seat-start: action/);
+    writeCodexHooks(workspace);
+
+    const candidateLibraries = [workspace, freshB];
+    for (const directory of candidateLibraries) writeConfig(directory, alternate);
+    for (const directory of candidateLibraries) {
+      reject(() => collect(directory, '1975 shared target changed'), /\.codex\/config\.toml validated-book-reader: command/);
+    }
+    for (const directory of candidateLibraries) fs.unlinkSync(path.join(directory, codexConfig));
+    for (const directory of candidateLibraries) {
+      reject(() => collect(directory, '1975 both B configs missing'),
+        /\.codex\/config\.toml validated-book-reader: missing registration file/);
+      writeConfig(directory, live);
+    }
+
+    writeReader(workspace, live, []);
+    reject(() => collect(workspace, '1975 rollback before A init'), /\.mcp\.json validated-book-reader: args/);
+    writeReader(workspace, live);
+
+    fs.writeFileSync(path.join(workspace, codexHooks), JSON.stringify({ hooks: {
+      Stop: [{ hooks: [{ commandWindows: checkpoint.commandWindows, command: checkpoint.command, type: checkpoint.type }] }],
+      SessionStart: [{ hooks: [seat, compact] }],
+    } }));
+    fs.writeFileSync(path.join(workspace, codexConfig), table +
+      `args = ${JSON.stringify(readerArguments(workspace))}\ncommand = ${JSON.stringify(live)}\n`);
+    collect(workspace, '1975 reordered JSON keys, hook arrays and TOML assignments');
+
+    const { Stop: _dropped, ...withoutStop } = claudeSource.hooks;
+    const dropped = archiveRoster({ ...sources, '.claude/settings.json': JSON.stringify({ hooks: withoutStop }) });
+    reject(() => compareRegistrationSources(releaseA, { version: '1.7.2', sources: dropped }),
+      /archive roster 1\.7\.1 → 1\.7\.2: \.claude\/settings\.local\.json Stop hook checkpoint: missing registration entry/);
+
+    writeReader(workspace, process.execPath);
+    reject(() => collect(workspace, '1975 outside current'), /\.mcp\.json validated-book-reader: command target outside current/);
+    writeReader(workspace, bound);
+    reject(() => collect(workspace, '1975 version-bound'), /\.mcp\.json validated-book-reader: command version-bound program reference/);
+    writeReader(workspace, live);
+
+    const marker = path.join(workspace, 'marker.json');
+    const markerB = Buffer.from('{"program_version":"B"}\n');
+    fs.writeFileSync(marker, markerB);
+    let doctorCalls = 0;
+    const doctor = () => {
+      doctorCalls += 1;
+      return { status: 0, stdout: '{"failed":0}', stderr: '' };
+    };
+    requireRollbackDoctor(marker, markerB, doctor);
+    equal(doctorCalls, 1);
+    fs.writeFileSync(marker, '{"program_version":"A"}\n');
+    collect(workspace, '1975 changed marker leaves registrations intact');
+    reject(() => requireRollbackDoctor(marker, markerB, doctor), /rollback changed the B workspace marker before A doctor/);
+    equal(doctorCalls, 1);
+    console.log('1975: doctor was never called for the changed marker');
+
+    const upgradedHooks = path.join(workspace, settings);
+    const freshBytes = fs.readFileSync(path.join(freshB, settings));
+    requireHookRender(fs.readFileSync(upgradedHooks), freshBytes, '1975 upgraded Library versus fresh B');
+    fs.appendFileSync(upgradedHooks, '\n');
+    reject(() => requireHookRender(fs.readFileSync(upgradedHooks), freshBytes, '1975 altered upgrade'),
+      /hook bytes differ from fresh render/);
+
+    if (process.platform === 'linux') {
+      const alias = path.join(root, 'alias');
+      const colon = path.join(root, 'has:colon');
+      fs.mkdirSync(colon);
+      fs.symlinkSync(colon, alias, 'dir');
+      equal(resolveWork(path.join(root, 'work')).bin, path.join(root, 'work', 'bin'));
+      console.log('1975 resolved bin accepted without a colon');
+      reject(() => resolveWork(path.join(alias, 'work')), /resolved fixture bin contains a colon: .*has:colon/);
+      equal(fs.existsSync(path.join(colon, 'work')), false);
+    }
+    const nested = path.join(root, 'work');
+    const volume = path.parse(root).root;
+    equal(overlaps(volume, nested), true);
+    equal(overlaps(nested, volume), true);
+    equal(overlaps(nested, path.join(root, 'work-sibling')), false);
+    console.log(`1975 overlap rejected in both directions: ${volume} and ${nested}; disjoint siblings accepted`);
+
+    const options = { 'previous-release': 'A', release: 'B', work: 'fresh' };
+    const args = Object.entries(options).flatMap(([key, value]) => [`--${key}`, value]);
+    same(proofOptions(args), { previousRelease: 'A', release: 'B', work: 'fresh' }, '1975: one of each option passes');
+    console.log('1975 accepted one value per required option');
+    for (const [key, value] of Object.entries(options)) {
+      const rest = Object.entries(options).filter(([option]) => option !== key).flatMap(([option, v]) => [`--${option}`, v]);
+      const diagnostic = new RegExp('expected exactly one nonempty --' + key);
+      for (const [label, input] of [['missing', rest], ['repeated', [...args, `--${key}`, value]],
+        ['empty', [...rest, `--${key}=`]]] as const) {
+        console.log(`1975 ${label} --${key}`);
+        reject(() => proofOptions([...input]), diagnostic);
+      }
+    }
+
+    requireOlderDoctor({ status: 0, stdout: '{"failed":0}', stderr: '' });
+    throws(() => requireOlderDoctor({ status: 0, stdout: '{"failed":1}', stderr: '' }), /older doctor before re-init reported failures/);
+    console.log('1975: bad older-doctor result rejected; zero failures passed');
+
+    const refusal = { status: 1, stdout: '', stderr: 'version is already installed from a different archive' };
+    requireStampRefusal(refusal);
+    throws(() => requireStampRefusal({ ...refusal, status: 0 }), /must refuse the conflicting archive stamp/);
+    console.log('1975: installer accepting the conflicting stamp rejected; specific refusal passed');
+
+    const complete = ['isolated-install', 'discovered-upgrade', 'older-doctor', 'references-after-removal', 'conflicting-stamp'];
+    requireComplete(complete);
+    throws(() => requireComplete(complete.slice(0, -1)), /incomplete Linux proof/);
+    console.log('1975: incomplete case roster rejected; complete roster passed');
+    check(true, '1975: offline controls reached their intended assertions');
+  } catch (error) {
+    failures.push('section 1975: ' + (error as Error).message);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// --- 1992. Collection ownership refusals tell the reader what to run (kickoffs/s231). Each fixture is a disposable workspace
+// on its own registry, run through the real command. Every result names its reason and a `deskpost` command or setting, exits
+// as status (zero) or a refused acquire or release (nonzero) should, and names no retired PowerShell helper. Following the advice
+// clears the reason; a refusal leaves the ownership record, the collection and the workspace as they were.
+async function section1992(): Promise<void> {
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path'), crypto = await import('node:crypto');
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lane-1992-')));
+  const registry = path.join(root, 'reg');
+  const env: Record<string, string> = { LIBRARY_WORKSPACE: '', LIBRARY_WORKSPACES: registry, LIBRARY_SEAT: '', LIBRARY_SEAT_CLAIM: '', AI_LIBRARY_MCP_URL: '', AI_LIBRARY_PROJECT_ID: '', LIBRARY_SHARED_COLLECTION_ROOT: '' };
+  const URL = 'http://127.0.0.1:1/mcp';
+  const ID = '19921992-1992-4992-8992-199219921992';
+  const STATUS = 'deskpost collection owner --status';
+  const SETUP = 'deskpost basic-memory setup --url <url> --collection <name>';
+  const RETIRED = /\.ps1|(?:^|[\s(])-[A-Z][A-Za-z]+/;
+  try {
+    const view = path.join(root, 'view');
+    for (const catalog of ['books', 'projects']) {
+      fs.mkdirSync(path.join(view, catalog), { recursive: true });
+      fs.writeFileSync(path.join(view, catalog, 'README.md'), '# Catalog\n');
+    }
+    let made = 0;
+    const markerFile = (workspace: string) => path.join(workspace, '.library', 'workspace.json');
+    const editMarker = (workspace: string, change: (marker: Record<string, unknown>) => void) => {
+      const marker = JSON.parse(fs.readFileSync(markerFile(workspace), 'utf8').replace(/^﻿/, '')) as Record<string, unknown>;
+      change(marker);
+      fs.writeFileSync(markerFile(workspace), JSON.stringify(marker, null, 2) + '\n');
+    };
+    const init = (label: string): string => {
+      made += 1;
+      const workspace = path.join(root, `w${made}`);
+      const ran = runCli(['init', workspace, '--registry-root', registry], { cwd: root, env });
+      equal(ran.exit, 0, `1992: init ${label}: ${ran.stderr.trim()}`);
+      return workspace;
+    };
+    // A local Library, optionally connected to the collection as `basic-memory setup` records it.
+    const localLibrary = (label: string, connected = false): string => {
+      const workspace = init(label);
+      if (connected) editMarker(workspace, (marker) => { marker['connections'] = { basic_memory: { url: URL, collection_id: ID, collection_name: 'c1992', storage: '' } }; });
+      return workspace;
+    };
+    // A Basic Memory backend with only the settings named.
+    const backend = (label: string, settings: { url?: boolean; id?: boolean; shared?: boolean }): string => {
+      const workspace = init(label);
+      editMarker(workspace, (marker) => { marker['backend'] = 'basic-memory'; });
+      fs.rmSync(path.join(workspace, 'collection'), { recursive: true, force: true });
+      fs.mkdirSync(path.join(workspace, '.claude'), { recursive: true });
+      if (settings.url) fs.writeFileSync(path.join(workspace, '.claude', '.library-mcp-url'), URL);
+      if (settings.id) fs.writeFileSync(path.join(workspace, '.claude', '.library-project'), ID);
+      if (settings.shared) fs.writeFileSync(path.join(workspace, '.claude', '.library-shared-root'), view);
+      return workspace;
+    };
+    const exposeServer = (workspace: string) => fs.writeFileSync(path.join(workspace, '.mcp.json'), JSON.stringify({ mcpServers: { 'basic-memory': { command: 'uvx', args: ['basic-memory', 'mcp'] } } }));
+    const owner = (workspace: string, args: string[], extra: Record<string, string> = {}) => runCli(['collection', 'owner', ...args, '--workspace', workspace], { cwd: root, env: { ...env, ...extra } });
+    const status = (label: string, workspace: string, extra: Record<string, string> = {}): Record<string, unknown> => {
+      const ran = owner(workspace, ['--status', '--json'], extra);
+      equal(ran.exit, 0, `1992: ${label}: status exits zero: ${ran.stderr.trim()}`);
+      try {
+        return JSON.parse(ran.stdout) as Record<string, unknown>;
+      } catch {
+        check(false, `1992: ${label}: status printed no JSON: ${ran.stdout.slice(0, 200)}`);
+        return {};
+      }
+    };
+    const advises = (label: string, text: string, reason: string, steps: string[], absent: string[] = []) => {
+      check(text.includes(reason), `1992: ${label}: the reason "${reason}" is missing: ${text.slice(0, 400)}`);
+      for (const step of steps) check(text.includes(step), `1992: ${label}: the next step "${step}" is missing: ${text.slice(0, 600)}`);
+      for (const step of absent) check(!text.includes(step), `1992: ${label}: "${step}" does not apply here: ${text.slice(0, 600)}`);
+      check(!RETIRED.test(text), `1992: ${label}: names a retired helper: ${String(RETIRED.exec(text)?.[0])} in ${text.slice(0, 400)}`);
+    };
+    // Status reports backend, role and reason; a refused acquire and release exit nonzero with the same advice.
+    const judge = (label: string, workspace: string, backendState: string, reason: string, steps: string[], absent: string[] = []) => {
+      const value = status(label, workspace);
+      equal(value['backend'], backendState, `1992: ${label}: backend`);
+      equal(value['role'], 'unavailable', `1992: ${label}: role`);
+      advises(`${label} status`, String(value['refusal'] ?? ''), reason, steps, absent);
+      for (const flag of ['--acquire', '--release']) {
+        const refused = owner(workspace, [flag]);
+        check(refused.exit !== 0, `1992: ${label}: ${flag} was not refused (exit ${refused.exit})`);
+        advises(`${label} ${flag}`, refused.stderr, reason, steps, absent);
+      }
+      check(!fs.existsSync(path.join(view, '.owner')), `1992: ${label}: a refused command wrote an ownership record`);
+    };
+    const snapshot = (folder: string): string => {
+      const rows: string[] = [];
+      const walk = (directory: string) => {
+        for (const entry of fs.readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+          const full = path.join(directory, entry.name);
+          if (entry.isDirectory()) walk(full);
+          else rows.push(`${path.relative(folder, full)} ${crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex')}`);
+        }
+      };
+      walk(folder);
+      return rows.join('\n');
+    };
+
+    // ENDPOINT ONLY: the id is the missing setting, and supplying it as advised clears the reason.
+    const endpointOnly = backend('endpoint only', { url: true, shared: true });
+    judge('endpoint only', endpointOnly, 'misconfigured', 'no collection id', ['AI_LIBRARY_PROJECT_ID', '.claude/.library-project', STATUS]);
+    const withId = status('endpoint only, id supplied', endpointOnly, { AI_LIBRARY_PROJECT_ID: ID });
+    check(withId['backend'] === 'attached' && withId['role'] === 'unowned', `1992: endpoint only: supplying the id did not clear the reason: ${JSON.stringify(withId).slice(0, 400)}`);
+
+    // ID ONLY: the endpoint is the missing setting; the file route clears it.
+    const idOnly = backend('id only', { id: true, shared: true });
+    judge('id only', idOnly, 'misconfigured', 'no Basic Memory endpoint', ['AI_LIBRARY_MCP_URL', '.claude/.library-mcp-url', STATUS]);
+    fs.writeFileSync(path.join(idOnly, '.claude', '.library-mcp-url'), URL);
+    const withUrl = status('id only, endpoint supplied', idOnly);
+    check(withUrl['backend'] === 'attached' && withUrl['role'] === 'unowned', `1992: id only: supplying the endpoint did not clear the reason: ${JSON.stringify(withUrl).slice(0, 400)}`);
+
+    // A LOCAL LIBRARY, alone, beside a harness-exposed server and connected: setup connects it, and ownership stays unavailable.
+    const lonely = localLibrary('local Library');
+    judge('local Library', lonely, 'local', 'in local mode', [SETUP, 'unavailable'], ['AI_LIBRARY_MCP_URL']);
+    const exposedLocal = localLibrary('local Library, harness server');
+    exposeServer(exposedLocal);
+    judge('local Library, harness server', exposedLocal, 'harness-exposed', 'exposes 1 Basic Memory server(s): basic-memory', [SETUP, 'unavailable'], ['AI_LIBRARY_MCP_URL']);
+    const connected = localLibrary('connected local Library', true);
+    judge('connected local Library', connected, 'local', 'in local mode', [SETUP, 'unavailable'], ['AI_LIBRARY_MCP_URL']);
+
+    // A BASIC MEMORY BACKEND MISSING BOTH SETTINGS, alone and beside a harness server: the two settings, then status. Setup needs
+    // a local marker, so it is not offered here.
+    const bare = backend('backend missing both', {});
+    judge('backend missing both', bare, 'local', 'in local mode', ['AI_LIBRARY_MCP_URL', '.claude/.library-mcp-url', 'AI_LIBRARY_PROJECT_ID', '.claude/.library-project', STATUS], ['basic-memory setup']);
+    const supplied = status('backend missing both, settings supplied', bare, { AI_LIBRARY_MCP_URL: URL, AI_LIBRARY_PROJECT_ID: ID, LIBRARY_SHARED_COLLECTION_ROOT: view });
+    check(supplied['backend'] === 'attached' && supplied['role'] === 'unowned', `1992: backend missing both: the advised settings did not clear the reason: ${JSON.stringify(supplied).slice(0, 400)}`);
+    const exposedBare = backend('backend missing both, harness server', {});
+    exposeServer(exposedBare);
+    judge('backend missing both, harness server', exposedBare, 'harness-exposed', 'exposes 1 Basic Memory server(s): basic-memory', ['AI_LIBRARY_MCP_URL', 'AI_LIBRARY_PROJECT_ID', STATUS], ['basic-memory setup']);
+
+    // A PLAIN .owner FILE: its path, the directory format, a manual move, then status. Nothing overwrites it.
+    const attached = backend('attached', { url: true, id: true, shared: true });
+    const ownerFile = path.join(view, '.owner');
+    const legacy = Buffer.from('legacy owner record\r\n');
+    fs.writeFileSync(ownerFile, legacy);
+    const fileStatus = owner(attached, ['--status']);
+    check(fileStatus.exit !== 0, `1992: plain .owner file: status did not refuse (exit ${fileStatus.exit})`);
+    advises('plain .owner file', fileStatus.stderr, ownerFile, ['directory of per-incarnation claim and release records', 'by hand', STATUS]);
+    const fileAcquire = owner(attached, ['--acquire']);
+    check(fileAcquire.exit !== 0, `1992: plain .owner file: acquire did not refuse (exit ${fileAcquire.exit})`);
+    check(fs.statSync(ownerFile).isFile() && fs.readFileSync(ownerFile).equals(legacy), '1992: plain .owner file: a refusal changed the file');
+    fs.renameSync(ownerFile, path.join(root, 'owner-moved-aside'));
+    const moved = status('plain .owner file, moved aside', attached);
+    equal(moved['role'], 'unowned', '1992: plain .owner file: status after the manual move');
+
+    // AN ATTACHED REBUILD changes nothing and says where to run it; the connected local Library builds its own manifests.
+    const before = { workspace: snapshot(attached), view: snapshot(view) };
+    const attachedRebuild = runCli(['collection', 'rebuild', '--workspace', attached], { cwd: root, env });
+    check(attachedRebuild.exit !== 0, `1992: attached rebuild was not refused (exit ${attachedRebuild.exit})`);
+    advises('attached rebuild', attachedRebuild.stderr, 'cannot rebuild', ['deskpost collection rebuild', 'local Library connected to the same collection', 'Nothing was changed']);
+    equal(snapshot(attached), before.workspace, '1992: attached rebuild changed the workspace');
+    const book = path.join(connected, 'collection', 'books', 'own', 'wiki');
+    fs.mkdirSync(book, { recursive: true });
+    fs.writeFileSync(path.join(book, '_book.md'), '# Own\n');
+    const rebuilt = runCli(['collection', 'rebuild', '--json', '--workspace', connected], { cwd: root, env });
+    equal(rebuilt.exit, 0, `1992: connected rebuild: ${rebuilt.stderr.trim()}`);
+    let result: Record<string, unknown> = {};
+    try {
+      result = JSON.parse(rebuilt.stdout) as Record<string, unknown>;
+    } catch {
+      // judged below
+    }
+    equal(result['committed'], 1, `1992: connected rebuild built its own Book's manifest: ${rebuilt.stdout.slice(0, 300)}`);
+    check(fs.existsSync(path.join(connected, 'internal', 'book-manifests')), "1992: the connected rebuild's manifests are not in that Library");
+    equal(snapshot(view), before.view, '1992: a rebuild wrote into the collection view');
+    equal(snapshot(attached), before.workspace, '1992: the connected rebuild wrote into the attached workspace');
+
+    // ROW 2: A BARE CALL names `deskpost collection` and its four actions; CONFLICTING FLAGS offer the three owner choices as
+    // owner help spells them, exit nonzero and leave the claim record as it was.
+    const bareCall = runCli(['collection', '--workspace', attached], { cwd: root, env });
+    check(bareCall.exit !== 0, `1992: a bare collection call was not refused (exit ${bareCall.exit})`);
+    advises('bare collection call', bareCall.stderr, 'deskpost collection', ['add-page', 'owner', 'rebuild', 'replace-page'], ['library collection']);
+    const claimed = owner(attached, ['--acquire']);
+    equal(claimed.exit, 0, `1992: acquire before the conflicting flags: ${claimed.stderr.trim()}`);
+    const record = snapshot(path.join(view, '.owner'));
+    const help = runCli(['collection', 'owner', '--help'], { cwd: root, env });
+    const choices = ['deskpost collection owner --acquire', 'deskpost collection owner --release', 'deskpost collection owner --status'];
+    for (const flags of [['--acquire', '--release'], ['--release', '--acquire', '--status']]) {
+      const conflict = owner(attached, flags);
+      check(conflict.exit !== 0, `1992: ${flags.join(' ')} was not refused (exit ${conflict.exit})`);
+      advises(`conflicting flags ${flags.join(' ')}`, conflict.stderr, 'two decisions in one command', choices);
+      equal(snapshot(path.join(view, '.owner')), record, `1992: ${flags.join(' ')} changed the claim record`);
+    }
+    for (const choice of choices) check(help.stdout.includes(choice.slice('deskpost collection owner '.length)) && help.stdout.includes('deskpost collection owner'), `1992: owner help does not offer ${choice}: ${help.stdout.slice(0, 300)}`);
+  } catch (error) {
+    failures.push('section 1992 stopped early: ' + (error as Error).message);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// --- 1977. Release preparation refuses the wrong source before writing, refuses an archive naming another commit, and
+// never reports a release ready while a required proof is missing (kickoffs/s230 row 1). Fixture checkout, previous
+// release, built release and identity terms; a stand-in gitleaks reports no leaks. ---
+async function section1977(): Promise<void> {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { createHash } = await import('node:crypto');
+  const { spawnSync } = await import('node:child_process');
+  const { pathToFileURL } = await import('node:url');
+  const { repositoryNeutralEnv } = await import('../../src/gitenv.ts');
+  const { writeReleaseZip } = await import('../../../tools/build-release.ts');
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'release-prepare-')));
+  const version = '9.9.9';
+  const source = path.join(root, 'source'), previous = path.join(root, 'previous'), home = path.join(root, 'home');
+  const exe = process.platform === 'win32' ? '.exe' : '';
+  const scanner = path.join(root, 'bin', 'gitleaks' + exe);
+  const stub = path.join(root, 'stub.mjs');
+  const env = {
+    ...repositoryNeutralEnv(), HOME: home, USERPROFILE: home, LIBRARY_WORKSPACE: '', LIBRARY_SEAT: '', LIBRARY_SEAT_CLAIM: '',
+    LIBRARY_IDENTITY_SCAN: '', DESKPOST_GITLEAKS: scanner, NODE_OPTIONS: '--import=' + pathToFileURL(stub).href,
+    GIT_AUTHOR_NAME: 'Fixture Author', GIT_AUTHOR_EMAIL: 'author@example.invalid',
+    GIT_COMMITTER_NAME: 'Fixture Author', GIT_COMMITTER_EMAIL: 'author@example.invalid',
+  } as NodeJS.ProcessEnv;
+  const git = (cwd: string, ...args: string[]) => {
+    const got = spawnSync('git', args, { cwd, env, encoding: 'utf8' });
+    equal(got.status, 0, '1977: fixture git ' + args.join(' ') + ': ' + got.stderr);
+    return got.stdout.trim();
+  };
+  const put = (base: string, file: string, contents: string) => {
+    fs.mkdirSync(path.dirname(path.join(base, file)), { recursive: true });
+    fs.writeFileSync(path.join(base, file), contents);
+  };
+  // Every file under an input, with its bytes' hash: the inputs are unchanged after every run.
+  const snapshot = (dir: string): string[] => fs.readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile())
+    .map(entry => path.relative(dir, path.join(entry.parentPath, entry.name)).split(path.sep).join('/') + ' ' +
+      createHash('sha256').update(fs.readFileSync(path.join(entry.parentPath, entry.name))).digest('hex'))
+    .sort();
+  // A release as the builder makes it (s230-r2 row 2): the public tree's release files, the tuple, the inventory and the
+  // binary. `shape` makes the incomplete ones: only some members, one left out, or one added.
+  const makeRelease = (dir: string, commit: string,
+    shape: { only?: readonly string[]; omit?: string; extra?: string | readonly string[]; tuple?: Record<string, string>; binary?: string; content?: Record<string, string> } = {}) => {
+    const stage = path.join(root, 'stage');
+    fs.rmSync(stage, { recursive: true, force: true });
+    const sums: string[] = [];
+    fs.mkdirSync(dir, { recursive: true });
+    for (const platform of ['win-x64', 'linux-x64', 'linux-arm64']) {
+      const name = 'deskpost-' + version + '-' + platform;
+      const executable = platform.startsWith('win-') ? 'bin/library.exe' : 'bin/library';
+      const omit = shape.omit === 'executable' ? executable : shape.omit;
+      const members = (shape.only ?? [...releaseList, executable, 'release.json', '.inventory.json'])
+        .concat(shape.extra ?? []).filter(file => file !== omit).sort();
+      for (const file of members) {
+        put(path.join(stage, name), file, shape.content?.[file] !== undefined ? shape.content[file]!
+          : file === executable ? 'fixture binary for ' + platform + (shape.binary ?? '')
+          : file === '.inventory.json' ? '{"schema": 1, "files": []}\n'
+          : file === 'release.json' ? JSON.stringify({ schema: 1, name: 'deskpost', platform, plugin_version: version,
+            binary_version: version, workspace_schema: 1, source_commit: commit, ...shape.tuple }) + '\n'
+          : git(source, 'show', commit + ':' + file) + '\n');
+      }
+      const archive = path.join(dir, name + '.zip');
+      writeReleaseZip(archive, name, path.join(stage, name), members, executable);
+      fs.copyFileSync(archive, path.join(dir, 'deskpost-' + platform + '.zip'));
+      const sum = createHash('sha256').update(fs.readFileSync(archive)).digest('hex');
+      sums.push(sum + '  ' + name + '.zip', sum + '  deskpost-' + platform + '.zip');
+    }
+    for (const loose of ['install.ps1', 'install.sh', 'llms-install.md']) {
+      fs.writeFileSync(path.join(dir, loose), git(source, 'show', commit + ':' + loose) + '\n');
+    }
+    fs.writeFileSync(path.join(dir, 'SHA256SUMS'), sums.join('\n') + '\n');
+    fs.rmSync(stage, { recursive: true, force: true });
+  };
+  let works = 0;
+  const newWork = () => {
+    const work = path.join(root, 'work' + ++works);
+    put(work, 'pub-commit.txt', 'Deskpost ' + version + '\n\nFixture release notes\n');
+    put(work, 'pub-tag.txt', 'Deskpost ' + version + '\n');
+    return work;
+  };
+  // The Library whose settings name the deployment values (s230-r2 row 3); `null` leaves it to the checkout.
+  const library = path.join(root, 'library'), emptyLibrary = path.join(root, 'library-empty');
+  const run = (work: string, commit: string, built: string, settings: string | null = library, prior = previous, checkout = source,
+    extraEnv: NodeJS.ProcessEnv = {}) => spawnSync(process.execPath, [
+    path.join(PROGRAM_ROOT, 'tools/release-prepare.ts'), '--dry-run', '--version', version, '--previous', prior,
+    '--checkout', checkout, '--commit', commit, '--work', work, '--built-release', built, ...(settings ? ['--library', settings] : []),
+  ], { cwd: root, env: { ...env, ...extraEnv }, encoding: 'utf8', timeout: 300_000 });
+  const wrote = (work: string) => fs.readdirSync(work).filter(name => !['pub-commit.txt', 'pub-tag.txt'].includes(name));
+  // The fixture's public tree under its own tools/public-tree.json, written out rather than computed by the code under test.
+  const publicFiles = ['.claude-plugin/marketplace.json', '.claude-plugin/plugin.json', '.codex-plugin/plugin.json', '.githooks/pre-commit',
+    'README.md', 'docs/guide.md', 'install.ps1', 'install.sh', 'kernel/package-lock.json', 'kernel/package.json', 'library',
+    'llms-install.md', 'tools/README.md', 'tools/public-tree.json'].sort();
+  // The release drops the root launcher `library` (kernel/src/releasefiles.ts DROPPED_LAUNCHERS).
+  const releaseList = publicFiles.filter(file => file !== 'library');
+  const executables = ['.githooks/pre-commit', 'install.sh', 'library'];
+  try {
+    fs.mkdirSync(path.dirname(scanner), { recursive: true });
+    fs.copyFileSync(process.execPath, scanner);
+    fs.chmodSync(scanner, 0o755);
+    // The stand-in gitleaks finds one planted marker: in a folder's files, or in the staged change.
+    fs.writeFileSync(stub, [
+      "import { basename, join } from 'node:path';",
+      "import fs from 'node:fs';",
+      "import { execFileSync } from 'node:child_process';",
+      "if (/^gitleaks(\\.exe)?$/.test(basename(process.execPath))) {",
+      // Node takes the copy's first argument as its script path, so the verb is that path's last part.
+      "  const marker = 'FIXTURE-GITLEAKS-' + 'MARKER', args = process.argv, verb = basename(args[1] || '');",
+      "  let found = false;",
+      "  const walk = dir => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const p = join(dir, e.name);",
+      "    if (e.isDirectory()) walk(p); else if (fs.readFileSync(p, 'latin1').includes(marker)) found = true; } };",
+      "  if (verb === 'detect') walk(args[args.indexOf('--source') + 1]);",
+      "  else if (verb === 'git') found = execFileSync('git', ['diff', '--cached'], { encoding: 'latin1' }).includes(marker);",
+      "  console.log(verb === 'version' ? '8.30.2' : found ? 'leaks found: 1' : 'no leaks found');",
+      "  process.exit(found ? 1 : 0);",
+      "}",
+    ].join('\n'));
+    put(home, '.library/identity-denylist.txt', '# fixture terms only\nfixture-private-term\nZoë-fixture-term\n');
+    // Row 3: the Library's settings, and a Library whose settings are empty.
+    put(library, '.claude/.library-project', 'fixture-collection-id\n');
+    put(library, '.claude/.library-mcp-url', 'http://fixture-library-host.invalid:8000/mcp\n');
+    for (const name of ['.library-project', '.library-mcp-url', '.library-shared-root']) put(emptyLibrary, '.claude/' + name, '');
+    // The previous release: a public clone on main, with settings of its own, and its release folder.
+    fs.mkdirSync(path.join(previous, 'pub'), { recursive: true });
+    git(path.join(previous, 'pub'), 'init', '-q', '-b', 'main');
+    put(path.join(previous, 'pub'), 'README.md', 'Deskpost 9.9.8\n');
+    put(path.join(previous, 'pub'), '.claude/.library-project', 'clone-collection-id\n');
+    put(path.join(previous, 'pub'), '.githooks/pre-commit', '#!/bin/sh\nexit 0\n');
+    put(path.join(previous, 'pub'), 'library', '#!/bin/sh\nexit 0\n');
+    put(path.join(previous, 'pub'), 'install.sh', 'fixture installer\n');
+    git(path.join(previous, 'pub'), 'add', '.');
+    git(path.join(previous, 'pub'), 'commit', '-qm', 'Deskpost 9.9.8');
+    put(previous, 'rel/SHA256SUMS', '0'.repeat(64) + '  deskpost-9.9.8-win-x64.zip\n');
+    put(previous, 'rel/install.sh', 'previous fixture installer\n');
+    fs.writeFileSync(path.join(previous, 'rel', 'deskpost-linux-x64.zip'), Buffer.from([0, 255, 13, 10]));
+    // The source checkout: manifests at the release version, installers and a document, committed.
+    fs.mkdirSync(source);
+    git(source, 'init', '-q', '-b', 'main');
+    git(source, 'config', 'core.autocrlf', 'false');
+    for (const file of ['.codex-plugin/plugin.json', '.claude-plugin/plugin.json']) put(source, file, '{"version": "' + version + '"}\n');
+    put(source, '.claude-plugin/marketplace.json', '{"metadata": {"version": "' + version + '"}, "plugins": [{"version": "' + version + '"}]}\n');
+    put(source, 'kernel/package.json', '{"name": "fixture", "version": "' + version + '"}\n');
+    put(source, 'kernel/package-lock.json', '{"version": "' + version + '", "packages": {"": {"version": "' + version + '"}}}\n');
+    put(source, 'install.ps1', 'fixture installer\n');
+    put(source, 'install.sh', 'fixture installer\n');
+    put(source, 'llms-install.md', '**Deskpost ' + version + '.** releases/download/v' + version + '\n');
+    put(source, 'README.md', 'Deskpost ' + version + '\n');
+    put(source, 'docs/guide.md', 'A fixture guide.\n');
+    // The commit's own allowlist (s230-r2 row 1): it excludes docs/README.md, which this tool's own allowlist would admit,
+    // and tools/README.md is committed but hidden by skip-worktree below.
+    put(source, 'tools/public-tree.json', JSON.stringify({
+      directories: ['docs', 'tools', '.claude-plugin', '.codex-plugin', 'kernel', '.githooks'],
+      files: ['README.md', 'install.ps1', 'install.sh', 'llms-install.md', 'library'], deny: ['^docs/README\\.md$'],
+    }) + '\n');
+    put(source, 'docs/README.md', 'An excluded fixture readme.\n');
+    put(source, 'tools/README.md', 'A hidden fixture readme.\n');
+    // Row 7: three executables, committed 100755; the previous public main holds the same bytes as 100644.
+    put(source, '.githooks/pre-commit', '#!/bin/sh\nexit 0\n');
+    put(source, 'library', '#!/bin/sh\nexit 0\n');
+    // An attribute outside the public tree checks README.md out with CRLF; its blob stays LF, and the stage must follow the blob.
+    put(source, '.gitattributes', 'README.md text eol=crlf\n');
+    git(source, 'add', '.');
+    git(source, 'update-index', '--chmod=+x', ...executables);
+    git(source, 'commit', '-qm', 'fixture release');
+    const reviewed = git(source, 'rev-parse', 'HEAD');
+    put(source, 'docs/guide.md', 'A later fixture guide.\n');
+    git(source, 'commit', '-qam', 'later commit');
+    const later = git(source, 'rev-parse', 'HEAD');
+    git(source, 'update-index', '--skip-worktree', 'tools/README.md');
+    fs.rmSync(path.join(source, 'tools/README.md'));
+    fs.rmSync(path.join(source, 'README.md'));
+    git(source, 'checkout', '--', 'README.md');
+    check(fs.readFileSync(path.join(source, 'README.md'), 'utf8').includes('\r\n'), '1977: the fixture README.md is checked out with CRLF');
+    // Row 1: a symbolic link committed into the public tree is refused from the commit as from the walk.
+    const { publicTreeEntries } = await import('../../../tools/build-release.ts') as { publicTreeEntries?: (root: string, commit: string) => { path: string }[] };
+    const linked = path.join(root, 'linked');
+    fs.mkdirSync(linked);
+    git(linked, 'init', '-q', '-b', 'main');
+    put(linked, 'tools/public-tree.json', '{"directories": ["tools"], "files": [], "deny": []}\n');
+    git(linked, 'add', '.');
+    const target = git(linked, 'hash-object', '-w', 'tools/public-tree.json');
+    git(linked, 'update-index', '--add', '--cacheinfo', '120000,' + target + ',tools/link');
+    git(linked, 'commit', '-qm', 'a link');
+    let threw = '', direct: string[] = [];
+    try { direct = publicTreeEntries!(source, reviewed).map(entry => entry.path).sort(); publicTreeEntries!(linked, git(linked, 'rev-parse', 'HEAD')); }
+    catch (error) { threw = String(error); }
+    check(/symbolic link: tools\/link/.test(threw), '1977: a committed symbolic link is refused: ' + threw);
+    same(direct, publicFiles, '1977: the reviewed public tree, directly');
+    const built = path.join(root, 'built'), wrongBuilt = path.join(root, 'built-later');
+    makeRelease(built, reviewed);
+    makeRelease(wrongBuilt, later);
+    const before = [snapshot(previous), snapshot(built), snapshot(wrongBuilt)];
+
+    // A clean checkout at the wrong commit is refused before anything is written.
+    let work = newWork();
+    let got = run(work, reviewed, built);
+    check(got.status === 1 && /HEAD is [0-9a-f]{40}, not the reviewed commit/.test(got.stderr) && !/READY/.test(got.stdout),
+      '1977: a checkout at the wrong commit is refused: ' + got.status + ' ' + got.stderr);
+    same(wrote(work), [], '1977: the wrong-commit refusal wrote nothing');
+    git(source, 'checkout', '-q', '--detach', reviewed);
+
+    // A dirty checkout (an untracked file) is refused before anything is written.
+    put(source, 'notes.txt', 'unreviewed\n');
+    work = newWork();
+    got = run(work, reviewed, built);
+    check(got.status === 1 && /checkout has 1 uncommitted or untracked file/.test(got.stderr) && !/READY/.test(got.stdout),
+      '1977: a dirty checkout is refused: ' + got.status + ' ' + got.stderr);
+    same(wrote(work), [], '1977: the dirty refusal wrote nothing');
+    fs.rmSync(path.join(source, 'notes.txt'));
+
+    // An output inside an input is refused before it is made.
+    got = run(path.join(source, 'work'), reviewed, built);
+    check(got.status === 1 && /overlaps the checkout/.test(got.stderr), '1977: an output inside the checkout is refused: ' + got.stderr);
+    check(!fs.existsSync(path.join(source, 'work')), '1977: the overlapping work folder was not made');
+
+    // A built release whose archives name another commit is refused after staging.
+    work = newWork();
+    got = run(work, reviewed, wrongBuilt);
+    check(got.status === 1 && got.stderr.includes('names ' + later + ', not ' + reviewed) && !/READY/.test(got.stdout),
+      '1977: an archive naming the wrong commit is refused: ' + got.status + ' ' + got.stderr);
+
+    // Row 2: archives with valid sums, twins and loose files are refused unless they hold exactly the release's members.
+    for (const [label, shape] of [
+      ['a two-entry archive', { only: ['release.json', '.gitattributes'] }],
+      ['an archive without its executable', { omit: 'executable' }],
+      ['an archive without its inventory', { omit: '.inventory.json' }],
+      ['an archive without README.md', { omit: 'README.md' }],
+      ['an archive with an extra .gitattributes', { extra: '.gitattributes' }],
+    ] as const) {
+      const shaped = path.join(root, 'built-' + label.replace(/\W+/g, '-'));
+      makeRelease(shaped, reviewed, shape);
+      work = newWork();
+      got = run(work, reviewed, shaped);
+      check(got.status === 1 && /archive members differ from the reviewed release/.test(got.stderr) &&
+        !/archive bytes: clean/.test(got.stdout) && !/READY/.test(got.stdout),
+        '1977: ' + label + ' is refused before the byte audit: ' + got.status + ' ' + got.stderr);
+    }
+
+    // s230-r4 row 1: an archive holding ZIP data the release writer never writes refuses by a fixed label, whatever that data
+    // holds. The win-x64 archive and its twin are rewritten from the writer's entries with one change each; the sums follow.
+    {
+      const zlib = await import('node:zlib');
+      const { readZipEntries } = await import('../../src/releaseaudit.ts');
+      // s230-r5 row 2: `attrs` overrides one member's fixed fields, named by its path below the top folder.
+      type ZipAttrs = { member: string; mode?: number; internal?: number; madeBy?: number; needed?: number };
+      type ZipShape = { dir?: string; comment?: string; extra?: string; entryComment?: string; localName?: string; trailing?: string; span?: string;
+        attrs?: ZipAttrs };
+      const rezip = (file: string, shape: ZipShape) => {
+        const entries = readZipEntries(file).map(entry => ({ name: entry.path, bytes: entry.bytes }));
+        if (shape.dir) entries.push({ name: entries[0]!.name.split('/')[0] + '/' + shape.dir + '/', bytes: Buffer.alloc(0) });
+        const locals: Buffer[] = [], central: Buffer[] = [];
+        let offset = 0;
+        entries.forEach((entry, index) => {
+          const first = index === 0, name = Buffer.from(entry.name);
+          const localName = first && shape.localName ? Buffer.from(entry.name.split('/')[0] + '/' + shape.localName) : name;
+          const data = Buffer.concat([zlib.deflateRawSync(entry.bytes), Buffer.from(first && shape.span ? shape.span : '')]);
+          const extra = first && shape.extra ? Buffer.concat([Buffer.from([0xfe, 0xca]), Buffer.from([shape.extra.length, 0]), Buffer.from(shape.extra)]) : Buffer.alloc(0);
+          const comment = Buffer.from(first && shape.entryComment ? shape.entryComment : '');
+          // The writer's fixed fields: the rewritten win-x64 archive's executable is 0o100755, every other member 0o100644.
+          const below = entry.name.slice(entry.name.indexOf('/') + 1);
+          const own = shape.attrs?.member === below ? shape.attrs : undefined;
+          const head = Buffer.alloc(30);
+          head.writeUInt32LE(0x04034b50);
+          head.writeUInt16LE(own?.needed ?? 20, 4);
+          head.writeUInt16LE(0x0800, 6);
+          head.writeUInt16LE(8, 8);
+          head.writeUInt32LE(zlib.crc32(entry.bytes), 14);
+          head.writeUInt32LE(data.length, 18);
+          head.writeUInt32LE(entry.bytes.length, 22);
+          head.writeUInt16LE(localName.length, 26);
+          const record = Buffer.alloc(46);
+          record.writeUInt32LE(0x02014b50);
+          record.writeUInt16LE(own?.madeBy ?? 0x0314, 4);
+          head.copy(record, 6, 4, 30);
+          record.writeUInt16LE(name.length, 28);
+          record.writeUInt16LE(extra.length, 30);
+          record.writeUInt16LE(comment.length, 32);
+          record.writeUInt16LE(own?.internal ?? 0, 36);
+          record.writeUInt32LE(((own?.mode ?? (below === 'bin/library.exe' ? 0o100755 : 0o100644)) << 16) >>> 0, 38);
+          record.writeUInt32LE(offset, 42);
+          locals.push(head, localName, data);
+          offset += head.length + localName.length + data.length;
+          central.push(record, name, extra, comment);
+        });
+        const directory = Buffer.concat(central), archiveComment = Buffer.from(shape.comment ?? '');
+        const end = Buffer.alloc(22);
+        end.writeUInt32LE(0x06054b50);
+        end.writeUInt16LE(entries.length, 8);
+        end.writeUInt16LE(entries.length, 10);
+        end.writeUInt32LE(directory.length, 12);
+        end.writeUInt32LE(offset, 16);
+        end.writeUInt16LE(archiveComment.length, 20);
+        return Buffer.concat([...locals, directory, end, archiveComment, Buffer.from(shape.trailing ?? '')]);
+      };
+      const reshaped = (label: string, shape: ZipShape) => {
+        const dir = path.join(root, 'built-zip-' + label.replace(/\W+/g, '-'));
+        makeRelease(dir, reviewed);
+        const versioned = 'deskpost-' + version + '-win-x64.zip', twin = 'deskpost-win-x64.zip';
+        const bytes = rezip(path.join(dir, versioned), shape);
+        for (const name of [versioned, twin]) fs.writeFileSync(path.join(dir, name), bytes);
+        const sum = createHash('sha256').update(bytes).digest('hex');
+        const sums = fs.readFileSync(path.join(dir, 'SHA256SUMS'), 'utf8').split('\n')
+          .map(line => line.endsWith('  ' + versioned) || line.endsWith('  ' + twin) ? sum + line.slice(64) : line);
+        fs.writeFileSync(path.join(dir, 'SHA256SUMS'), sums.join('\n'));
+        return dir;
+      };
+      // The rewrite itself is faithful: with no change, the archive reaches the byte audit.
+      work = newWork();
+      got = run(work, reviewed, reshaped('a faithful rewrite', {}));
+      check(/archive bytes: clean/.test(got.stdout), '1977: a faithful rewrite of the writer archive reaches the byte audit: ' + got.stdout + got.stderr);
+      const top = 'deskpost-' + version + '-win-x64/';
+      for (const [label, shape, marker] of [
+        ['a directory entry', { dir: 'zip-dir-marker' }, 'zip-dir-marker'],
+        ['an archive comment', { comment: 'zip-comment-marker' }, 'zip-comment-marker'],
+        ['an extra field', { extra: 'zip-extra-marker' }, 'zip-extra-marker'],
+        ['an entry comment', { entryComment: 'zip-entry-comment-marker' }, 'zip-entry-comment-marker'],
+        ['a local name that differs', { localName: 'zip-local-marker.md' }, 'zip-local-marker'],
+        ['bytes after the end record', { trailing: 'zip-trailing-marker' }, 'zip-trailing-marker'],
+        ['bytes after a Deflate stream in its span', { span: 'zip-span-marker' }, 'zip-span-marker'],
+        // s230-r5 row 2: the writer's fixed version, "made by" and attribute fields, the name and payload unchanged.
+        ['a symbolic link mode on an ordinary member', { attrs: { member: 'README.md', mode: 0o120777 } }, top + 'README.md'],
+        ['an executable mode on an ordinary member', { attrs: { member: 'README.md', mode: 0o100755 } }, top + 'README.md'],
+        ['a regular mode on the executable', { attrs: { member: 'bin/library.exe', mode: 0o100644 } }, top + 'bin/library.exe'],
+        ['nonzero internal attributes', { attrs: { member: 'README.md', internal: 1 } }, top + 'README.md'],
+        ['"made by" 0x0014', { attrs: { member: 'README.md', madeBy: 0x0014 } }, top + 'README.md'],
+        ['version needed 45', { attrs: { member: 'README.md', needed: 45 } }, top + 'README.md'],
+      ] as const) {
+        work = newWork();
+        got = run(work, reviewed, reshaped(label, shape));
+        check(got.status === 1 && got.stderr.includes('deskpost-' + version + '-win-x64.zip: holds ZIP data a release never writes') &&
+          !(got.stdout + got.stderr).includes(marker) && !/archive bytes: clean/.test(got.stdout) && !/READY/.test(got.stdout),
+          '1977: ' + label + ' refuses by the fixed label: ' + got.status + ' ' + got.stdout + got.stderr);
+      }
+    }
+
+    // Row 4: a previous-release folder that is a junction is resolved itself, so work inside its target refuses before
+    // writing, and work elsewhere goes on.
+    for (const folder of ['rel', 'pub']) {
+      const other = folder === 'rel' ? 'pub' : 'rel';
+      const aliased = path.join(root, 'previous-' + folder + '-alias'), target = path.join(root, 'old-' + folder);
+      fs.cpSync(path.join(previous, folder), target, { recursive: true });
+      fs.cpSync(path.join(previous, other), path.join(aliased, other), { recursive: true });
+      fs.symlinkSync(target, path.join(aliased, folder), 'junction');
+      const trial = path.join(target, 'trial');
+      put(trial, 'pub-commit.txt', 'Deskpost ' + version + '\n\nFixture release notes\n');
+      put(trial, 'pub-tag.txt', 'Deskpost ' + version + '\n');
+      const inputs = snapshot(target);
+      got = run(trial, reviewed, built, library, aliased);
+      check(got.status === 1 && got.stderr.includes("--work overlaps the previous release's " + folder + ' folder'),
+        '1977: work inside a junctioned previous ' + folder + ' is refused: ' + got.status + ' ' + got.stderr);
+      same(snapshot(target), inputs, '1977: the junctioned previous ' + folder + ' and the work notes are unchanged');
+      work = newWork();
+      got = run(work, reviewed, built, library, aliased);
+      check(/archive bytes: clean/.test(got.stdout), '1977: disjoint work beside a junctioned previous ' + folder + ' advances: ' + got.stderr);
+    }
+
+    // Row 7: every required manifest version field, one by one; a present field never stands in for a missing one.
+    const marketplace = git(source, 'show', reviewed + ':.claude-plugin/marketplace.json') + '\n';
+    for (const [label, file, text] of [
+      ['plugins[0].version', '.claude-plugin/marketplace.json', '{"metadata": {"version": "' + version + '"}, "plugins": [{"name": "deskpost"}]}\n'],
+      ['metadata.version', '.claude-plugin/marketplace.json', '{"metadata": {}, "plugins": [{"version": "' + version + '"}]}\n'],
+      ['packages[""].version', 'kernel/package-lock.json', '{"version": "' + version + '", "packages": {"": {}}}\n'],
+    ] as const) {
+      const before = git(source, 'show', reviewed + ':' + file) + '\n';
+      put(source, file, text);
+      git(source, 'commit', '-qam', 'a missing version field');
+      work = newWork();
+      got = run(work, git(source, 'rev-parse', 'HEAD'), built);
+      check(got.status === 1 && got.stderr.includes('manifest fields without a version: ' + file + ' ' + label) && wrote(work).length === 0,
+        '1977: a missing ' + label + ' is refused before writing: ' + got.status + ' ' + got.stderr);
+      git(source, 'checkout', '-q', '--detach', reviewed);
+      equal(fs.readFileSync(path.join(source, file), 'utf8'), file.endsWith('marketplace.json') ? marketplace : before, '1977: the fixture manifest is restored');
+    }
+
+    const { formatProofReceipt } = await import('../../../tools/test-built-release.ts');
+
+    // Row 7: the guide's Build and judge step is the proved command, and the rerun table names the same tool.
+    const guide = fs.readFileSync(path.join(PROGRAM_ROOT, 'docs/releasing.md'), 'utf8');
+    check(guide.includes('`node tools/build-release.ts --source-root <clone> --destination <scratch>/rel --target win-x64,linux-x64,linux-arm64 --json`'),
+      '1977: the guide builds with tools/build-release.ts');
+    const rerun = guide.split(/\r?\n/).find(line => line.startsWith('| Build and judge, and the release fixtures |')) ?? '';
+    check(rerun.includes('`tools/build-release.ts`') && !rerun.includes('Build-KernelRelease.ps1'), '1977: the rerun table names tools/build-release.ts: ' + rerun);
+    const buildStep = guide.slice(guide.indexOf('**Build and judge, before `release-prepare.ts`**'), guide.indexOf('3. The compiled self-test'));
+    check(buildStep.includes('node tools/test-built-release.ts --release <scratch>/rel --previous-release <pf>/v<prev>/rel --work <scratch>/fx-win') &&
+      buildStep.includes('deskpost-clean'), '1977: the guide gives the Windows proof command and the Linux route');
+
+    // Row 5: a private value seeded into each early or untrusted input reaches no output and no saved log; the refusal
+    // names the step and the field or row instead.
+    // Outside the tool's working copies of its inputs (pub/, src/, snap/, x/, fx/), which hold the inputs themselves
+    // (s230-r3 row 6 added snap/).
+    const shows = (got: { stdout: string; stderr: string }, work: string, marker: string) => {
+      if ((got.stdout + got.stderr).includes(marker)) return true;
+      const files = fs.existsSync(work) ? fs.readdirSync(work, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()) : [];
+      return files.filter(entry => !/^(pub|src|snap|x|fx|audit-\w+|proof-\w+)$/.test(path.relative(work, path.join(entry.parentPath, entry.name)).split(path.sep)[0]!))
+        .some(entry => fs.readFileSync(path.join(entry.parentPath, entry.name), 'latin1').includes(marker));
+    };
+    const privateCheckout = path.join(root, 'private-path-marker');
+    fs.mkdirSync(privateCheckout);
+    work = newWork();
+    got = run(work, reviewed, built, library, previous, privateCheckout);
+    check(got.status === 1 && /--checkout is not a Git checkout/.test(got.stderr) && !shows(got, work, 'private-path-marker'),
+      '1977: an early checkout path is not printed: ' + got.stderr);
+    const malformed = path.join(root, 'built-malformed');
+    makeRelease(malformed, reviewed);
+    fs.appendFileSync(path.join(malformed, 'SHA256SUMS'), 'zz private-sum-marker\n');
+    work = newWork();
+    got = run(work, reviewed, malformed);
+    check(got.status === 1 && /SHA256SUMS line 7 is malformed or repeated/.test(got.stderr) && !shows(got, work, 'private-sum-marker'),
+      '1977: a malformed checksum line is named by its row: ' + got.stderr);
+    const retupled = path.join(root, 'built-retupled');
+    makeRelease(retupled, reviewed, { tuple: { plugin_version: 'private-version-marker', platform: 'private-platform-marker' } });
+    work = newWork();
+    got = run(work, reviewed, retupled);
+    check(got.status === 1 && /release\.json plugin_version or platform is not 9\.9\.9 for win-x64/.test(got.stderr) &&
+      !shows(got, work, 'private-version-marker') && !shows(got, work, 'private-platform-marker'),
+      '1977: an unexpected release.json version and platform are named by field: ' + got.stderr);
+    const tokened = path.join(root, 'previous-tokened');
+    fs.cpSync(previous, tokened, { recursive: true });
+    git(path.join(tokened, 'pub'), 'remote', 'add', 'origin', path.join(root, 'missing-remote') + '?access_token=private-token-marker');
+    work = newWork();
+    got = spawnSync(process.execPath, [path.join(PROGRAM_ROOT, 'tools/release-prepare.ts'), '--version', version, '--previous', tokened,
+      '--checkout', source, '--commit', reviewed, '--work', work, '--library', library], { cwd: root, env, encoding: 'utf8', timeout: 300_000 });
+    check(got.status === 1 && /git clone failed \(exit \d+\)/.test(got.stderr) && !shows(got, work, 'private-token-marker'),
+      '1977: a failed clone echoing an access_token query is not printed: ' + got.status + ' ' + got.stderr);
+
+    // Row 3: each scanner's marker alone, in either note, refuses before anything is staged, and is not printed.
+    for (const note of ['pub-commit.txt', 'pub-tag.txt']) {
+      for (const [scan, marker] of [['identity', 'fixture-private-term'], ['deployment', 'fixture-collection-id'],
+        ['structural', 'https://private-fixture-host.test' + '/mcp'], ['gitleaks', 'FIXTURE-GITLEAKS-' + 'MARKER']] as const) {
+        work = newWork();
+        fs.appendFileSync(path.join(work, note), 'Planted: ' + marker + '\n');
+        got = run(work, reviewed, built);
+        check(got.status === 1 && got.stderr.includes(scan === 'gitleaks' ? 'gitleaks over the release notes' : note + ': ') &&
+          !fs.existsSync(path.join(work, 'pub')) && !(got.stdout + got.stderr).includes(marker) && !/READY/.test(got.stdout),
+          '1977: a ' + scan + ' marker in ' + note + ' refuses before staging: ' + got.status + ' ' + got.stderr);
+      }
+    }
+
+    // Row 3: the Library's settings, not the clone's, name the deployment values; empty or unresolved ones refuse.
+    for (const [label, settings, reason] of [
+      ['empty Library settings', emptyLibrary, /give no deployment values/],
+      ['no Library settings for the checkout', null, /give no deployment values/],
+      ['a Library that does not exist', path.join(root, 'no-library'), /--library does not exist/],
+    ] as const) {
+      work = newWork();
+      got = run(work, reviewed, built, settings);
+      check(got.status === 1 && reason.test(got.stderr) && !fs.existsSync(path.join(work, 'pub')),
+        '1977: ' + label + ' refuses before staging: ' + got.status + ' ' + got.stderr);
+    }
+    put(source, 'docs/collection.md', 'Collection fixture-collection-id\n');
+    git(source, 'add', '.');
+    git(source, 'commit', '-qm', 'a configured value');
+    work = newWork();
+    got = run(work, git(source, 'rev-parse', 'HEAD'), built);
+    check(got.status === 1 && /deployment scan: 1 staged file\(s\) hold deployment values or private endpoints, first staged file \d+ of \d+$/m.test(got.stderr) &&
+      !got.stderr.includes('fixture-collection-id'), '1977: a configured-only collection identifier in a staged blob is caught: ' + got.stderr);
+    git(source, 'checkout', '-q', '--detach', reviewed);
+
+    // s230-r3 row 1: every staged pathname is scanned as well as its bytes, with the loaded values and the identity terms.
+    for (const [label, file, reason] of [
+      ['a configured-only value', 'docs/fixture-collection-id.md', /deployment scan: 1 staged file\(s\) hold/],
+      ['an identity term', 'docs/fixture-private-term.md', /identity scan: 1 staged file\(s\) hold/],
+    ] as const) {
+      put(source, file, 'A clean fixture page.\n');
+      git(source, 'add', '.');
+      git(source, 'commit', '-qm', 'a private path');
+      work = newWork();
+      got = run(work, git(source, 'rev-parse', 'HEAD'), built);
+      check(got.status === 1 && reason.test(got.stderr) && !/READY/.test(got.stdout),
+        '1977: a staged path holding ' + label + ' refuses: ' + got.status + ' ' + got.stderr);
+      git(source, 'checkout', '-q', '--detach', reviewed);
+    }
+    // s230-r3 row 1: the public author is scanned with the --library values, never the running folder's Library or the
+    // clone's own settings (the clone names clone-collection-id).
+    const authored = path.join(root, 'previous-authored');
+    fs.cpSync(previous, authored, { recursive: true });
+    put(path.join(authored, 'pub'), 'README.md', 'Deskpost 9.9.8, authored\n');
+    {
+      const authorEnv = { ...env, GIT_AUTHOR_NAME: 'Fixture fixture-collection-id', GIT_COMMITTER_NAME: 'Fixture fixture-collection-id' };
+      for (const args of [['add', '.'], ['commit', '-qm', 'Deskpost 9.9.8, authored']]) {
+        equal(spawnSync('git', args, { cwd: path.join(authored, 'pub'), env: authorEnv, encoding: 'utf8' }).status, 0, '1977: fixture git ' + args[0]);
+      }
+    }
+    work = newWork();
+    got = run(work, reviewed, built, library, authored);
+    check(got.status === 1 && /public commit identity/.test(got.stderr) && !got.stderr.includes('fixture-collection-id') && !/READY/.test(got.stdout),
+      '1977: a public author holding a configured-only value refuses with --library set: ' + got.status + ' ' + got.stderr);
+
+    // s230-r3 row 2: the public commit is made without commit-time machinery. A template's commit-msg hook in the clone
+    // appends a line; the published message is still exactly pub-commit.txt's bytes, and the commit reads back whole.
+    const template = path.join(root, 'template');
+    put(template, 'hooks/commit-msg', "#!/bin/sh\nprintf 'Appended-by-a-hook\\n' >> \"$1\"\n");
+    fs.chmodSync(path.join(template, 'hooks/commit-msg'), 0o755);
+    work = newWork();
+    got = run(work, reviewed, built, library, previous, source, { GIT_TEMPLATE_DIR: template });
+    {
+      const pub = path.join(work, 'pub');
+      const raw = fs.existsSync(pub) ? spawnSync('git', ['cat-file', 'commit', 'HEAD'], { cwd: pub, env }).stdout as Buffer : Buffer.alloc(0);
+      const headers = raw.subarray(0, raw.indexOf('\n\n')).toString('utf8').split('\n');
+      check(fs.existsSync(path.join(pub, '.git/hooks/commit-msg')), '1977: the clone holds the template commit-msg hook');
+      check(raw.subarray(raw.indexOf('\n\n') + 2).equals(fs.readFileSync(path.join(work, 'pub-commit.txt'))),
+        '1977: a commit-msg hook leaves the public message exactly pub-commit.txt: ' + JSON.stringify(raw.toString('utf8')));
+      check(/archive bytes: clean/.test(got.stdout), '1977: the hooked clone still reaches the byte audit: ' + got.stderr);
+      // s230-r4 row 2: the committed tree is the reviewed public tree, written out from the source rather than from the clone.
+      same(fs.existsSync(pub) ? git(pub, 'ls-tree', '-r', '--full-tree', 'HEAD').split('\n') : [],
+        git(source, 'ls-tree', '-r', '--full-tree', reviewed, '--', ...publicFiles).split('\n'), '1977: the public commit holds the reviewed tree');
+      same(headers.filter(line => line.startsWith('parent ')), ['parent ' + git(path.join(previous, 'pub'), 'rev-parse', 'HEAD')],
+        '1977: the public commit has prior main as its one parent');
+      check(headers.some(line => line.startsWith('author Fixture Author <author@example.invalid> ')) &&
+        headers.some(line => line.startsWith('committer Fixture Author <author@example.invalid> ')), '1977: the public author and committer: ' + headers.join(' | '));
+      equal(git(pub, 'rev-parse', 'refs/heads/main'), git(pub, 'rev-parse', 'HEAD'), '1977: main names the public commit');
+    }
+    // s230-r3 row 2: the read-back itself refuses a commit whose message, author, parent or tree is not what was scanned.
+    const { verifyPublicCommit } = await import('../../../tools/release-prepare.ts') as { verifyPublicCommit?: (pub: string, commit: string,
+      want: { tree: string; parent: string; name: string; email: string; message: Buffer }) => void };
+    {
+      const repo = path.join(root, 'readback');
+      fs.mkdirSync(repo);
+      git(repo, 'init', '-q', '-b', 'main');
+      put(repo, 'README.md', 'first\n');
+      git(repo, 'add', '.');
+      git(repo, 'commit', '-qm', 'first');
+      const parent = git(repo, 'rev-parse', 'HEAD');
+      put(repo, 'README.md', 'second\n');
+      git(repo, 'add', '.');
+      git(repo, 'commit', '-q', '--cleanup=verbatim', '-m', 'The scanned note.\nAppended-by-a-hook\n');
+      const made = git(repo, 'rev-parse', 'HEAD'), tree = git(repo, 'rev-parse', 'HEAD^{tree}');
+      const want = { tree, parent, name: 'Fixture Author', email: 'author@example.invalid', message: Buffer.from('The scanned note.\nAppended-by-a-hook\n') };
+      const verdict = (change: Partial<typeof want>) => {
+        try { verifyPublicCommit!(repo, made, { ...want, ...change }); return 'kept'; } catch (error) { return String(error); }
+      };
+      equal(verdict({}), 'kept', '1977: the read-back keeps a commit that matches');
+      for (const [label, change, field] of [
+        ['a changed message', { message: Buffer.from('The scanned note.\n') }, 'message'],
+        ['another author', { name: 'Another Author' }, 'author'],
+        ['another parent', { parent: made }, 'parent'],
+        ['another tree', { tree: git(repo, 'rev-parse', parent + '^{tree}') }, 'tree'],
+      ] as const) {
+        const said = verdict(change);
+        check(said.includes('read back differently') && said.includes(field), '1977: the read-back refuses ' + label + ': ' + said);
+      }
+    }
+
+    // s230-r3 row 4: a marker seeded into each unscanned name reaches no line and no file the tool writes under --work,
+    // outside its working copies of the inputs; each refusal still names its step.
+    const writtenOutside = (work: string) => fs.existsSync(work) ? fs.readdirSync(work, { recursive: true, withFileTypes: true })
+      .filter(entry => entry.isFile())
+      .map(entry => path.relative(work, path.join(entry.parentPath, entry.name)).split(path.sep).join('/'))
+      .filter(file => !/^(pub|src|snap|x|fx|audit-\w+|proof-\w+)\//.test(file)) : [];
+    const leaked = (got: { stdout: string; stderr: string }, work: string, marker: string) =>
+      (got.stdout + got.stderr).includes(marker) || writtenOutside(work).some(file => fs.readFileSync(path.join(work, file), 'latin1').includes(marker));
+    // The prior public subject.
+    const subjected = path.join(root, 'previous-subject');
+    fs.cpSync(previous, subjected, { recursive: true });
+    put(path.join(subjected, 'pub'), 'README.md', 'Deskpost 9.9.8, subject\n');
+    git(path.join(subjected, 'pub'), 'commit', '-qam', 'Deskpost 9.9.8 prior-subject-marker');
+    work = newWork();
+    got = run(work, reviewed, built, library, subjected);
+    check(/archive bytes: clean/.test(got.stdout) && /public main: [0-9a-f]{12} /.test(got.stdout) && !leaked(got, work, 'prior-subject-marker'),
+      '1977: the prior public subject is not printed: ' + got.stdout + got.stderr);
+    // Stand in for WSL while using the same binary stdin receiver as the real launch.
+    const wslParent = "/tmp/deskpost-proof.reader's files";
+    const wslDisk = path.join(root, 'wsl-disk'), wslObserved = path.join(root, 'wsl-observed.json');
+    const wslLauncher = path.join(root, 'wsl-launcher.mjs');
+    fs.writeFileSync(wslLauncher, [
+      "import assert from 'node:assert/strict';",
+      "import fs from 'node:fs';",
+      "import path from 'node:path';",
+      "import { createHash } from 'node:crypto';",
+      "import { spawnSync } from 'node:child_process';",
+      'const parent = ' + JSON.stringify(wslParent) + ', disk = ' + JSON.stringify(wslDisk) + ';',
+      'const argv = process.argv.slice(2);',
+      'const [d, distro, cd, cwd, exec, command, ...args] = argv;',
+      "assert.deepEqual([d, distro, cd, exec], ['-d', 'fixture-distro', '--cd', '--exec']);",
+      "const mode = process.env.SEAM_WSL_CASE;",
+      "if (command === 'true') {",
+      "  assert.ok(cwd === '/' || cwd === parent);",
+      "  process.exit((cwd === '/' && mode === 'missing-distro') || (cwd === parent && mode === 'bad-path') ? 1 : 0);",
+      "}",
+      "if (command === 'mktemp') { assert.equal(cwd, '/'); fs.mkdirSync(disk); console.log(parent); process.exit(0); }",
+      "if (command === 'rm') {",
+      "  assert.equal(cwd, '/'); assert.deepEqual(args, ['-rf', '--', parent]);",
+      "  fs.rmSync(disk, { recursive: true }); process.exit(0);",
+      "}",
+      "assert.equal(cwd, parent); assert.equal(command, 'node');",
+      "if (args[0] === '--version' && mode === 'missing-node') process.exit(127);",
+      "let input;",
+      "if (args[0] === '-e') {",
+      "  input = fs.readFileSync(0);",
+      "  if (mode === 'corrupt-transfer') input[input.length - 1] ^= 1;",
+      "} else if (args[0] !== '--version') {",
+      "  const files = fs.readdirSync(disk, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).map(entry => {",
+      "    const file = path.join(entry.parentPath, entry.name);",
+      "    return path.relative(disk, file).split(path.sep).join('/') + ' ' + createHash('sha256').update(fs.readFileSync(file)).digest('hex');",
+      "  }).sort();",
+      "  fs.writeFileSync(" + JSON.stringify(wslObserved) + ", JSON.stringify({ argv, files }));",
+      "  assert.equal(args[0], parent + '/tools/test-built-release.ts');",
+      "  args[0] = path.join(disk, 'tools/test-built-release.ts');",
+      "}",
+      "const child = spawnSync(process.execPath, args, { cwd: disk, input, stdio: ['pipe', 'inherit', 'inherit'] });",
+      "process.exitCode = child.status ?? 1;",
+    ].join('\n'));
+    // A staged path that differs, through a test seam that restages one path with another blob.
+    const seamRunner = path.join(root, 'seam-runner.mjs');
+    fs.writeFileSync(seamRunner, [
+      "import { execFileSync, spawnSync } from 'node:child_process';",
+      'import { main } from ' + JSON.stringify(pathToFileURL(path.join(PROGRAM_ROOT, 'tools/release-prepare.ts')).href) + ';',
+      'const [mode, ...args] = process.argv.slice(2);',
+      'const seams = {};',
+      "if (process.env.SEAM_WSL_CASE) {",
+      "  seams.wslDistro = 'fixture-distro';",
+      "  seams.windowsLaunch = (argv, options) => {",
+      "    if (process.env.SEAM_WSL_CASE === 'partial') return;",
+      "    if (process.env.SEAM_SWAP_PREVIOUS) {",
+      "      const sums = join(args[args.indexOf('--previous') + 1], 'rel', 'SHA256SUMS');",
+      "      const held = readFileSync(sums, 'utf8');",
+      "      writeFileSync(sums, held.replace('deskpost-9.9.8-', 'deskpost-9.9.7-'));",
+      "      const copy = join(argv[argv.indexOf('--previous-release') + 1], 'SHA256SUMS');",
+      "      if (readFileSync(copy, 'utf8') !== held) throw Error('Windows did not get the held previous checksum roster');",
+      "    }",
+      "    return spawnSync(process.execPath, argv, { ...options, env: { ...options.env, SEAM_WINDOWS: '1' } });",
+      "  };",
+      "  seams.wslLaunch = (argv, options) => spawnSync(process.execPath, [" + JSON.stringify(wslLauncher) + ", ...argv], options);",
+      "}",
+      "if (mode === 'differ') seams.afterStage = pub => {",
+      "  const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: pub, input: 'another blob\\n', encoding: 'utf8' }).trim();",
+      "  execFileSync('git', ['update-index', '--cacheinfo', '100644,' + blob + ',docs/differ-path-marker.md'], { cwd: pub });",
+      '};',
+      // s230-r3 row 6: a release file swapped after the audit and restored after the scans, or changed while it is copied.
+      "import { appendFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';",
+      "import { join } from 'node:path';",
+      'let saved, swappedFile;',
+      "if (mode === 'swap') {",
+      "  seams.afterAudit = rel => { saved = readFileSync(join(rel, 'install.sh'));",
+      "    writeFileSync(join(rel, 'install.sh'), 'Planted: fixture-collection-id FIXTURE-GITLEAKS-' + 'MARKER\\n');", // gitleaks:allow (a value this test plants)
+      "    writeFileSync(join(rel, '..', 'swap-ran.txt'), readFileSync(join(rel, 'install.sh'))); };",
+      "  seams.afterScans = rel => {",
+      "    swappedFile = join(rel, 'install.sh');",
+      "    writeFileSync(swappedFile, process.env.SEAM_WSL_CASE ? 'changed after scans\\n' : saved);",
+      "  };",
+      '}',
+      "if (mode === 'copy') seams.duringCopy = (name, rel) => { if (name === 'install.sh') appendFileSync(join(rel, name), '# changed\\n'); };",
+      // s230-r4 row 2: one index entry added or changed after the staged scans, before the tree is written.
+      // s230-r4 row 3: clean archives put in snap/ after the checksum checks, the kept ones restored after the audit or the scans.
+      "if (mode === 'snap-scan' || mode === 'snap-audit') {",
+      "  const kept = new Map();",
+      "  seams.afterChecksums = snap => { writeFileSync(join(snap, '..', '..', mode + '-ran.txt'), 'ran');",
+      "    for (const name of readdirSync(snap)) if (name.endsWith('.zip')) { kept.set(name, readFileSync(join(snap, name)));",
+      "      writeFileSync(join(snap, name), readFileSync(join(process.env.SEAM_CLEAN, name))); } };",
+      "  const restore = (source, snap) => { for (const [name, bytes] of kept) writeFileSync(join(snap, name), bytes); };",
+      "  if (mode === 'snap-scan') seams.afterScans = restore; else seams.afterAudit = restore;",
+      "}",
+      "if (mode === 'index-add' || mode === 'index-change') seams.beforeWriteTree = pub => {",
+      "  const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: pub, input: 'an unscanned blob\\n', encoding: 'utf8' }).trim();",
+      "  execFileSync('git', ['update-index', '--add', '--cacheinfo', '100644,' + blob + ',' + (mode === 'index-add' ? 'docs/unscanned.md' : 'docs/guide.md')], { cwd: pub });",
+      "};",
+      'try { process.exitCode = main(args, seams); }',
+      'finally { if (swappedFile) writeFileSync(swappedFile, saved); }',
+    ].join('\n'));
+    const seamRun = (mode: string, work: string, commit: string, built: string, extraEnv: NodeJS.ProcessEnv = {}) => spawnSync(process.execPath, [seamRunner, mode,
+      '--dry-run', '--version', version, '--previous', previous, '--checkout', source, '--commit', commit, '--work', work,
+      '--built-release', built, '--library', library], { cwd: root, env: { ...env, ...extraEnv }, encoding: 'utf8', timeout: 300_000 });
+    put(source, 'docs/differ-path-marker.md', 'A clean fixture page.\n');
+    git(source, 'add', '.');
+    git(source, 'commit', '-qm', 'a path that will differ');
+    work = newWork();
+    got = seamRun('differ', work, git(source, 'rev-parse', 'HEAD'), built);
+    check(got.status === 1 && /1 staged blob\(s\) differ from [0-9a-f]{40}, first: staged file \d+ of \d+$/m.test(got.stderr) &&
+      !leaked(got, work, 'differ-path-marker'), '1977: a differing staged path is named by its place: ' + got.status + ' ' + got.stderr);
+    git(source, 'checkout', '-q', '--detach', reviewed);
+    // A staged path whose bytes hold a hit.
+    put(source, 'docs/hit-path-marker.md', 'Planted: fixture-private-term\n');
+    git(source, 'add', '.');
+    git(source, 'commit', '-qm', 'a path holding a hit');
+    work = newWork();
+    got = run(work, git(source, 'rev-parse', 'HEAD'), built);
+    check(got.status === 1 && /identity scan: 1 staged file\(s\) hold identity terms, first staged file \d+ of \d+$/m.test(got.stderr) &&
+      !leaked(got, work, 'hit-path-marker'), '1977: a staged path holding a hit is named by its place: ' + got.status + ' ' + got.stderr);
+    git(source, 'checkout', '-q', '--detach', reviewed);
+    // The runner's import closure as release preparation derives it from the files, here from this checkout's runner.
+    const proofSources = (await import(pathToFileURL(path.join(PROGRAM_ROOT, 'tools/release-prepare.ts')).href) as
+      { runnerSources: (checkout: string) => string[] }).runnerSources(PROGRAM_ROOT);
+    check(proofSources[0] === 'tools/test-built-release.ts' && proofSources.includes('kernel/src/releaseaudit.ts'),
+      '1977: the runner import closure starts at the runner and reaches its kernel imports: ' + proofSources.join(', '));
+    for (const file of proofSources.slice(1)) {
+      put(source, file, fs.readFileSync(path.join(PROGRAM_ROOT, file), 'utf8').replace(/\r\n/g, '\n').trim() + '\n');
+    }
+    // The fixture runner's output: scanned before it is saved, and never saved when it holds a private value.
+    // Split in the source: the committed runner is staged under --work, so only its output may join the marker.
+    put(source, 'tools/test-built-release.ts', "console.log('runner-output-' + 'marker ' + 'fixture-private-' + 'term');\nconsole.log('1 PROOFS PASSED');\n");
+    git(source, 'add', '.');
+    git(source, 'commit', '-qm', 'a fixture runner');
+    const runnerCommit = git(source, 'rev-parse', 'HEAD'), runnerBuilt = path.join(root, 'built-runner');
+    makeRelease(runnerBuilt, runnerCommit, { extra: proofSources });
+    work = newWork();
+    got = seamRun('wsl', work, runnerCommit, runnerBuilt, { SEAM_WSL_CASE: 'pass' });
+    check(got.status === 1 && /proof built-release: failed \(the fixture runner's output held private values, so no log was saved\)/.test(got.stdout) &&
+      !fs.existsSync(path.join(work, 'built-release-linux.log')) && !fs.existsSync(path.join(work, 'built-release-windows.log')) &&
+      !leaked(got, work, 'runner-output-marker') && !leaked(got, work, 'fixture-private-term'),
+      "1977: the fixture runner's private output is neither printed nor saved: " + got.status + ' ' + got.stdout + got.stderr);
+
+    // Swap the source during the scans and again just before WSL dispatch. The receiver must get the held bytes.
+    const linuxReceipt = formatProofReceipt('Linux', '9.9.8', version);
+    const windowsReceipt = formatProofReceipt('Windows', '9.9.8', version);
+    put(source, 'tools/test-built-release.ts', [
+      "import assert from 'node:assert/strict';",
+      "import { readZipEntries } from '../kernel/src/releaseaudit.ts';",
+      "assert.equal(typeof readZipEntries, 'function');",
+      "console.log('release folder ' + process.argv[process.argv.indexOf('--release') + 1]);",
+      "console.log(process.env.SEAM_WINDOWS ? " + JSON.stringify(windowsReceipt) + " : " + JSON.stringify(linuxReceipt) + ");",
+    ].join('\n') + '\n');
+    git(source, 'add', '.');
+    git(source, 'commit', '-qm', 'a fixture runner that names its release');
+    const namingCommit = git(source, 'rev-parse', 'HEAD'), namingBuilt = path.join(root, 'built-naming');
+    makeRelease(namingBuilt, namingCommit, { extra: proofSources });
+    const namingBefore = snapshot(namingBuilt);
+    const runnerFile = 'tools/test-built-release.ts';
+    const runnerPath = path.join(source, runnerFile);
+    const committedRunner = fs.readFileSync(runnerPath);
+    const sourceHashes = proofSources.map(file =>
+      file + ' ' + createHash('sha256').update(fs.readFileSync(path.join(source, file))).digest('hex'));
+    const previousRel = path.join(previous, 'rel'), previousBefore = snapshot(previousRel);
+    const previousSums = path.join(previousRel, 'SHA256SUMS'), savedSums = fs.readFileSync(previousSums);
+    work = newWork();
+    git(source, 'update-index', '--skip-worktree', runnerFile);
+    try {
+      fs.writeFileSync(runnerPath, "console.log(process.env.SEAM_WINDOWS ? " +
+        JSON.stringify(windowsReceipt) + " : " + JSON.stringify(linuxReceipt) + ");\n");
+      equal(git(source, 'status', '--porcelain', '--untracked-files=all'), '', '1977: the passing checkout runner edit is hidden');
+      got = seamRun('swap', work, namingCommit, namingBuilt, { SEAM_WSL_CASE: 'pass', SEAM_SWAP_PREVIOUS: '1' });
+      check(fs.readFileSync(previousSums, 'utf8').includes('deskpost-9.9.7-win-x64.zip'),
+        '1977: Windows changed the previous release on disk before the Linux transfer and version check');
+    } finally {
+      fs.writeFileSync(runnerPath, committedRunner);
+      git(source, 'update-index', '--no-skip-worktree', runnerFile);
+      fs.writeFileSync(previousSums, savedSums);
+    }
+    const proofLog = fs.existsSync(path.join(work, 'built-release-linux.log')) ? fs.readFileSync(path.join(work, 'built-release-linux.log'), 'utf8') : '';
+    check(/identity and deployment \(archives\): clean/.test(got.stdout) && /gitleaks \(archives and loose files\): clean/.test(got.stdout) &&
+      /proof built-release: passed/.test(got.stdout), '1977: a file swapped after the audit reaches no scan and the proofs pass: ' + got.stdout + got.stderr);
+    check(proofLog.includes('release folder ' + wslParent + '/proof\n'), '1977: Linux runs the committed runner with a fresh proof copy');
+    const windowsLog = fs.readFileSync(path.join(work, 'built-release-windows.log'), 'utf8');
+    check(windowsLog.includes('release folder ' + path.join(work, 'proof-')),
+      '1977: Windows runs the committed runner with a fresh proof copy');
+    const observed = fs.existsSync(wslObserved) ? JSON.parse(fs.readFileSync(wslObserved, 'utf8')) : { argv: [], files: [] };
+    same(observed.argv, ['-d', 'fixture-distro', '--cd', wslParent, '--exec', 'node', wslParent + '/tools/test-built-release.ts',
+      '--release', wslParent + '/proof', '--previous-release', wslParent + '/previous', '--work', wslParent + '/fx'],
+    '1977: the WSL command and all five Linux paths survive as separate arguments');
+    same(observed.files, [
+      ...sourceHashes,
+      ...namingBefore.map(file => 'proof/' + file),
+      ...previousBefore.map(file => 'previous/' + file),
+    ].sort(), '1977: the runner, dependencies and both releases arrive with their original hashes');
+    check(!fs.existsSync(wslDisk), '1977: the disposable Linux directory is removed after the proof');
+    check(fs.existsSync(path.join(root, 'swap-ran.txt')) && fs.readFileSync(path.join(root, 'swap-ran.txt'), 'utf8').includes('fixture-collection-id'),
+      '1977: the swap seam replaced install.sh between the audit and the scans');
+    same(fs.existsSync(path.join(work, 'snap')) ? snapshot(path.join(work, 'snap')) : [], namingBefore, '1977: the audited copy holds the audited bytes');
+    same(snapshot(namingBuilt), namingBefore, '1977: the swapped release file was restored');
+    if (process.platform === 'linux') {
+      work = newWork();
+      got = seamRun('swap', work, namingCommit, namingBuilt);
+      const log = path.join(work, 'built-release-linux.log');
+      check(/proof built-release: partial \(the Windows proof is still needed/.test(got.stdout) && fs.existsSync(log) &&
+        /^release folder .*[\\/]work\d+[\\/]proof-\w+$/m.test(fs.readFileSync(log, 'utf8')),
+      '1977: native Linux runs the runner directly with a fresh local proof copy');
+    }
+
+    work = newWork();
+    got = seamRun('wsl', work, namingCommit, namingBuilt, { SEAM_WSL_CASE: 'partial' });
+    const partialLog = path.join(work, 'built-release-linux.log');
+    check(got.status === 1 && /proof built-release: partial/.test(got.stdout) && !/READY/.test(got.stdout) &&
+      fs.existsSync(partialLog) && fs.readFileSync(partialLog, 'utf8').endsWith(linuxReceipt + '\n'),
+    '1977: the Linux receipt alone stays partial: ' + got.stdout + got.stderr);
+
+    const remedy = 'prepare R on Linux in deskpost-clean on the Windows release PC with Linux-native paths';
+    for (const [mode, reason] of [
+      ['missing-distro', 'the deskpost-clean distro is missing or could not start'],
+      ['bad-path', 'the disposable Linux proof directory could not be entered'],
+      ['missing-node', 'Linux node is missing from PATH or could not run'],
+      ['corrupt-transfer', 'the Linux proof transfer failed its byte or SHA-256 checks'],
+    ]) {
+      work = newWork();
+      fs.rmSync(wslObserved, { force: true });
+      got = seamRun('wsl', work, namingCommit, namingBuilt, { SEAM_WSL_CASE: mode });
+      check(got.status === 1 && got.stdout.includes('proof built-release: missing (' + reason + '; ' + remedy + ')') &&
+        got.stderr.includes('release-prepare: not ready:') && !/READY/.test(got.stdout) &&
+        !fs.existsSync(wslObserved) && !fs.existsSync(wslDisk) && !fs.existsSync(path.join(work, 'built-release-linux.log')),
+      '1977: ' + mode + ' prevents dispatch and READY: ' + got.stdout + got.stderr);
+    }
+    git(source, 'checkout', '-q', '--detach', reviewed);
+    // A source file changed while it is copied refuses.
+    const copied = path.join(root, 'built-copied');
+    fs.cpSync(built, copied, { recursive: true });
+    work = newWork();
+    got = seamRun('copy', work, reviewed, copied);
+    check(got.status === 1 && /install\.sh changed while it was copied for its audit/.test(got.stderr) && !/archive bytes: clean/.test(got.stdout),
+      '1977: a release file changed during its copy refuses: ' + got.status + ' ' + got.stderr);
+
+    // s230-r4 row 3: every check reads the kept bytes, never snap/. Kept bytes holding a configured value in a build-written
+    // member are refused by the scans even when snap/ holds a clean copy from the checksum checks to the end of the scans.
+    {
+      const marked = path.join(root, 'built-marked-binary');
+      makeRelease(marked, reviewed, { binary: ' fixture-collection-id' });
+      work = newWork();
+      got = seamRun('snap-scan', work, reviewed, marked, { SEAM_CLEAN: built });
+      check(fs.existsSync(path.join(root, 'snap-scan-ran.txt')), '1977: the snap-scan seam ran');
+      check(got.status === 1 && /identity terms or deployment values in \d+ archive member/.test(got.stderr) &&
+        !/identity and deployment \(archives\): clean/.test(got.stdout) && !/READY/.test(got.stdout),
+        '1977: the scans read the kept bytes, not a clean snap/: ' + got.status + ' ' + got.stdout + got.stderr);
+      // Kept bytes holding a foreign README.md are refused by the byte audit even when snap/ holds a clean copy through it.
+      const foreign = path.join(root, 'built-foreign-readme');
+      makeRelease(foreign, reviewed, { content: { 'README.md': 'foreign bytes\n' } });
+      work = newWork();
+      got = seamRun('snap-audit', work, reviewed, foreign, { SEAM_CLEAN: built });
+      check(fs.existsSync(path.join(root, 'snap-audit-ran.txt')), '1977: the snap-audit seam ran');
+      check(got.status === 1 && /the archive bytes differ from/.test(got.stderr) && !/archive bytes: clean/.test(got.stdout) && !/READY/.test(got.stdout),
+        '1977: the byte audit reads the kept bytes, not a clean snap/: ' + got.status + ' ' + got.stdout + got.stderr);
+    }
+
+    // s230-r4 row 4: no raw input in any diagnostic. A missing member's path, a symbolic link's path in the reviewed commit
+    // and an invalid DESKPOST_GITLEAKS path each reach no output, and each refusal still names its step.
+    put(source, 'docs/missing-member-marker.md', 'A clean fixture page.\n');
+    git(source, 'add', '.');
+    git(source, 'commit', '-qm', 'a public file the release leaves out');
+    const leftOut = git(source, 'rev-parse', 'HEAD'), leftOutBuilt = path.join(root, 'built-left-out');
+    makeRelease(leftOutBuilt, leftOut);
+    work = newWork();
+    got = run(work, leftOut, leftOutBuilt);
+    check(got.status === 1 && /archive members differ from the reviewed release: 1 missing, /.test(got.stderr) &&
+      !leaked(got, work, 'missing-member-marker') && !/READY/.test(got.stdout),
+      "1977: a missing member's path is not printed: " + got.status + ' ' + got.stderr);
+    git(source, 'checkout', '-q', '--detach', reviewed);
+    {
+      const link = 'docs/link-path-marker';
+      put(source, link, 'guide.md');
+      const target = git(source, 'hash-object', '-w', link);
+      git(source, 'update-index', '--add', '--cacheinfo', '120000,' + target + ',' + link);
+      git(source, 'commit', '-qm', 'a symbolic link in the public tree');
+      fs.rmSync(path.join(source, link));
+      git(source, 'checkout', '--', link);
+      equal(git(source, 'status', '--porcelain', '--untracked-files=all'), '', '1977: the linked fixture checkout is clean');
+      work = newWork();
+      got = run(work, git(source, 'rev-parse', 'HEAD'), built);
+      check(got.status === 1 && got.stderr.includes("the reviewed commit's public tree holds a symbolic link, a submodule or an invalid allowlist entry") &&
+        !leaked(got, work, 'link-path-marker'), "1977: a symbolic link's path is not printed: " + got.status + ' ' + got.stderr);
+      git(source, 'checkout', '-q', '--detach', reviewed);
+    }
+    {
+      // No scanner on PATH, so the run stops at the gitleaks step after the warning.
+      const noPath = path.join(root, 'no-path');
+      fs.mkdirSync(noPath, { recursive: true });
+      const bare = Object.fromEntries(Object.entries(env).filter(([key]) => key.toUpperCase() !== 'PATH'));
+      work = newWork();
+      got = spawnSync(process.execPath, [path.join(PROGRAM_ROOT, 'tools/release-prepare.ts'), '--dry-run', '--version', version,
+        '--previous', previous, '--checkout', source, '--commit', reviewed, '--work', work, '--built-release', built, '--library', library], {
+        cwd: root, encoding: 'utf8', timeout: 300_000,
+        env: { ...bare, PATH: noPath, DESKPOST_GITLEAKS: path.join(root, 'scanner-path-marker', 'not-gitleaks' + exe) } });
+      check(got.status === 1 && got.stderr.includes('ignored DESKPOST_GITLEAKS: expected an existing file named gitleaks or gitleaks.exe') &&
+        /gitleaks is not installed/.test(got.stderr) && !leaked(got, work, 'scanner-path-marker'),
+        '1977: an invalid DESKPOST_GITLEAKS path is not printed: ' + got.status + ' ' + got.stdout + got.stderr);
+    }
+
+    // s230-r4 row 2: an index entry added or changed after the staged scans refuses before any commit, and public main stays
+    // at prior main.
+    for (const mode of ['index-add', 'index-change']) {
+      work = newWork();
+      got = seamRun(mode, work, reviewed, built);
+      const main = fs.existsSync(path.join(work, 'pub')) ? git(path.join(work, 'pub'), 'rev-parse', 'refs/heads/main') : '';
+      check(got.status === 1 && got.stderr.includes('the public tree differs from the reviewed tree') && !/public commit [0-9a-f]{40}/.test(got.stdout) &&
+        !/READY/.test(got.stdout), '1977: ' + mode + ' after the staged scans refuses: ' + got.status + ' ' + got.stdout + got.stderr);
+      equal(main, git(path.join(previous, 'pub'), 'rev-parse', 'HEAD'), '1977: after ' + mode + ' public main is still prior main');
+    }
+
+    // Row 3: a staged-only PowerShell file carrying a term, in each encoding and at each byte alignment.
+    const text = 'Write-Output "Zoë-fixture-term"\n';
+    const utf16be = (bytes: Buffer) => Buffer.from(bytes).swap16();
+    for (const [encoding, bytes] of [
+      ['UTF-8', Buffer.from(text, 'utf8')], ['UTF-8 with a BOM', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(text, 'utf8')])],
+      ['Latin-1', Buffer.from(text, 'latin1')],
+      ['UTF-16LE', Buffer.from(text, 'utf16le')], ['UTF-16LE with a BOM', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')])],
+      ['UTF-16BE', utf16be(Buffer.from(text, 'utf16le'))], ['UTF-16BE with a BOM', Buffer.concat([Buffer.from([0xfe, 0xff]), utf16be(Buffer.from(text, 'utf16le'))])],
+    ] as const) {
+      for (const offset of [0, 1]) {
+        fs.mkdirSync(path.join(source, 'tools'), { recursive: true });
+        fs.writeFileSync(path.join(source, 'tools/fixture.ps1'), offset ? Buffer.concat([Buffer.from(' '), bytes]) : bytes);
+        git(source, 'add', 'tools/fixture.ps1');
+        git(source, 'commit', '-qm', 'a staged-only script');
+        work = newWork();
+        got = run(work, git(source, 'rev-parse', 'HEAD'), built);
+        check(got.status === 1 && /identity scan: 1 staged file\(s\) hold identity terms, first staged file \d+ of \d+$/m.test(got.stderr) && !got.stderr.includes('fixture.ps1'),
+          '1977: tools/fixture.ps1 in ' + encoding + ' at offset ' + offset + ' is caught: ' + got.status + ' ' + got.stderr);
+        git(source, 'checkout', '-q', '--detach', reviewed);
+      }
+    }
+
+    // Row 3 (s230-r2), widened by s230-r3 row 3: the release matcher over UTF-8 Café and a configured-only value, in
+    // build-written bytes, in a member name alone, in a loose installer and in SHA256SUMS; a clean archive and a clean
+    // loose file hold nothing.
+    type Terms = { deny: string[]; allow: string[]; values: string[] };
+    const { releaseHits, scanRelease } = await import('../../../tools/release-prepare.ts') as {
+      releaseHits?: (rel: string, archives: string[], loose: string[], terms: Terms) => string[];
+      scanRelease?: (files: Map<string, Buffer>, archives: string[], loose: string[], x: string, terms: Terms, scanner: string) => number };
+    const assets = path.join(root, 'assets'), assetStage = path.join(root, 'asset-stage');
+    fs.mkdirSync(assets);
+    const zips = [['generated', 'release.json', '{"name": "Café-fixture"}\n'], ['named', 'docs/Café-fixture.md', 'clean\n'],
+      ['valued', 'release.json', '{"collection": "fixture-collection-id"}\n'], ['valuenamed', 'docs/fixture-collection-id.md', 'clean\n'],
+      ['clean', 'docs/guide.md', 'clean\n']] as const;
+    for (const [zip, member, contents] of zips) {
+      put(path.join(assetStage, zip), member, contents);
+      // s230-r5 row 2: no target in the name, so the executable is bin/library, not a member here: each member is 0o100644.
+      writeReleaseZip(path.join(assets, zip + '.zip'), zip, path.join(assetStage, zip), [member], 'bin/library');
+    }
+    fs.writeFileSync(path.join(assets, 'install.sh'), 'echo Café-fixture\n');
+    fs.writeFileSync(path.join(assets, 'install.ps1'), 'Write-Output fixture-collection-id\n');
+    fs.writeFileSync(path.join(assets, 'SHA256SUMS'), '0'.repeat(64) + '  fixture-collection-id.zip\n');
+    fs.writeFileSync(path.join(assets, 'llms-install.md'), 'clean\n');
+    const terms: Terms = { deny: ['Café-fixture'], allow: [], values: ['fixture-collection-id'] };
+    let matched: string[] = [];
+    try { matched = releaseHits!(assets, zips.map(([zip]) => zip + '.zip'), ['install.sh', 'install.ps1', 'SHA256SUMS', 'llms-install.md'], terms); }
+    catch (error) { matched = ['threw: ' + String(error)]; }
+    // s230-r3 row 4: a member is named by its archive and place, never by its name.
+    same(matched, ['generated.zip member 1', 'named.zip member 1', 'valued.zip member 1', 'valuenamed.zip member 1',
+      'install.sh', 'install.ps1', 'SHA256SUMS'],
+      '1977: the release matcher finds each term and value in generated bytes, a member name, a loose installer and SHA256SUMS, and nothing else');
+    // s230-r3 row 3: the scans refuse before anything is extracted, and gitleaks reads the loose files beside the members.
+    const scanned = (rel: string, archives: string[], loose: string[], x: string) => {
+      const saved = process.env['NODE_OPTIONS'];
+      process.env['NODE_OPTIONS'] = env['NODE_OPTIONS'];
+      // s230-r4 row 3: the scans take the release's bytes, read here once, never a folder.
+      const files = new Map(fs.readdirSync(rel).map(name => [name, fs.readFileSync(path.join(rel, name))] as const));
+      try { return String(scanRelease!(files, archives, loose, x, terms, scanner)); } catch (error) { return String(error); }
+      finally { if (saved === undefined) delete process.env['NODE_OPTIONS']; else process.env['NODE_OPTIONS'] = saved; }
+    };
+    let said = scanned(assets, ['valued.zip'], ['llms-install.md'], path.join(root, 'x-valued'));
+    check(/identity terms or deployment values in 1 archive member/.test(said) && !fs.existsSync(path.join(root, 'x-valued')),
+      '1977: a configured value in a generated member refuses before extraction: ' + said);
+    const looseAssets = path.join(root, 'loose-assets');
+    fs.mkdirSync(looseAssets);
+    fs.copyFileSync(path.join(assets, 'clean.zip'), path.join(looseAssets, 'clean.zip'));
+    fs.writeFileSync(path.join(looseAssets, 'SHA256SUMS'), '0'.repeat(64) + '  clean.zip\n');
+    fs.writeFileSync(path.join(looseAssets, 'llms-install.md'), 'clean\n');
+    said = scanned(looseAssets, ['clean.zip'], ['llms-install.md', 'SHA256SUMS'], path.join(root, 'x-clean'));
+    equal(said, '1', '1977: a clean release passes every scan, its one member extracted');
+    fs.writeFileSync(path.join(looseAssets, 'llms-install.md'), 'Planted: FIXTURE-GITLEAKS-' + 'MARKER\n');
+    said = scanned(looseAssets, ['clean.zip'], ['llms-install.md', 'SHA256SUMS'], path.join(root, 'x-leak'));
+    check(/gitleaks over the extracted archives and the loose files/.test(said), '1977: a gitleaks marker in llms-install.md refuses: ' + said);
+
+    // Row 6: the production finalizer, in a disposable repository, binds both refs to the audited files and the scanned
+    // note, and makes neither ref unless every check passes.
+    type Finalize = (o: { pub: string; rel: string; tag: string; audited: Map<string, string>; publicCommit: string;
+      tagNote: Buffer; identity: NodeJS.ProcessEnv; afterTransaction?: (pub: string) => void }) => string;
+    const { finalizeRelease } = await import('../../../tools/release-prepare.ts') as { finalizeRelease?: Finalize };
+    const finalize: Finalize = o => {
+      if (typeof finalizeRelease !== 'function') throw new Error('release-prepare.ts exports no finalizeRelease');
+      return finalizeRelease(o);
+    };
+    const tagName = 'v' + version, tagNote = Buffer.from('Deskpost ' + version + '\n\nThe scanned tag note.\n');
+    const audited = new Map(fs.readdirSync(built).sort()
+      .map(name => [name, createHash('sha256').update(fs.readFileSync(path.join(built, name))).digest('hex')] as const));
+    equal(audited.size, 10, '1977: the audited release holds ten files');
+    let finals = 0;
+    const finalCase = (change: (rel: string) => void) => {
+      const base = path.join(root, 'final' + ++finals), pub = path.join(base, 'pub'), rel = path.join(base, 'rel');
+      fs.mkdirSync(pub, { recursive: true });
+      git(pub, 'init', '-q', '-b', 'main');
+      put(pub, 'README.md', 'Deskpost ' + version + '\n');
+      git(pub, 'add', '.');
+      git(pub, 'commit', '-qm', 'Deskpost ' + version);
+      fs.cpSync(built, rel, { recursive: true });
+      change(rel);
+      return { pub, rel, head: git(pub, 'rev-parse', 'HEAD') };
+    };
+    const refs = (pub: string) => git(pub, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags', 'refs/releases');
+    for (const [label, change, reason, wrongCommit] of [
+      ['the one-file case', (rel: string) => { for (const name of fs.readdirSync(rel)) if (name !== 'SHA256SUMS') fs.rmSync(path.join(rel, name)); },
+        /the release folder changed after its audit/, false],
+      ['a byte change', (rel: string) => fs.appendFileSync(path.join(rel, 'install.sh'), '# changed\n'), /install\.sh changed after its audit/, false],
+      ['an addition', (rel: string) => fs.writeFileSync(path.join(rel, 'extra.txt'), 'extra\n'), /the release folder changed after its audit/, false],
+      ['a removal', (rel: string) => fs.rmSync(path.join(rel, 'llms-install.md')), /the release folder changed after its audit/, false],
+      ['a failed validation', () => {}, /public main is not the public commit/, true],
+    ] as const) {
+      const { pub, rel, head } = finalCase(change);
+      let threw = '';
+      try { finalize({ pub, rel, tag: tagName, audited, publicCommit: wrongCommit ? '1'.repeat(40) : head, tagNote, identity: env }); }
+      catch (error) { threw = String(error); }
+      check(reason.test(threw), '1977: the finalizer refuses ' + label + ': ' + threw);
+      equal(refs(pub), '', '1977: ' + label + ' leaves neither a tag nor a release ref');
+    }
+    // s230-r3 row 5: an existing ref of either kind refuses before the transaction, by name, and leaves only itself.
+    for (const existing of ['refs/releases/' + tagName, 'refs/tags/' + tagName]) {
+      const { pub, rel, head } = finalCase(() => {});
+      git(pub, 'update-ref', existing, head);
+      let threw = '';
+      try { finalize({ pub, rel, tag: tagName, audited, publicCommit: head, tagNote, identity: env }); } catch (error) { threw = String(error); }
+      check(threw.includes(existing + ' already exist(s); nothing was made'), '1977: an existing ' + existing + ' refuses before the transaction: ' + threw);
+      equal(refs(pub), existing + ' ' + head, '1977: on a conflict at ' + existing + ' the existing ref survives and nothing else is made');
+    }
+    // s230-r3 row 5: a failure after the transaction is the named state, never a plain refusal: both refs, and the commands
+    // that remove them.
+    const { failureLine } = await import('../../../tools/release-prepare.ts') as { failureLine?: (error: unknown) => string };
+    for (const [label, seam] of [
+      ['a read-back that throws', () => { throw new Error('a fixture failure after the transaction'); }],
+      ['a ref gone before the read-back', (pub: string) => { git(pub, 'update-ref', '-d', 'refs/releases/' + tagName); }],
+    ] as const) {
+      const { pub, rel, head } = finalCase(() => {});
+      let line = '', made = '';
+      try { made = finalize({ pub, rel, tag: tagName, audited, publicCommit: head, tagNote, identity: env, afterTransaction: seam }); }
+      catch (error) { line = typeof failureLine === 'function' ? failureLine(error) : 'no failureLine: ' + String(error); }
+      check(made === '' && line.startsWith('release-prepare: refs made, read-back failed: refs/tags/' + tagName + ' and refs/releases/' + tagName) &&
+        line.includes('git update-ref -d refs/tags/' + tagName) && line.includes('git update-ref -d refs/releases/' + tagName) &&
+        !line.includes('refused') && !line.includes('READY'), '1977: ' + label + ' prints the refs-made line: ' + (line || 'returned ' + made));
+      check(refs(pub).includes('refs/tags/' + tagName), '1977: after ' + label + ' the tag the line names exists');
+    }
+    {
+      const { pub, rel, head } = finalCase(() => {});
+      let made = '', threw = '';
+      try { made = finalize({ pub, rel, tag: tagName, audited, publicCommit: head, tagNote, identity: env }); } catch (error) { threw = String(error); }
+      equal(threw, '', '1977: clean input finalizes');
+      equal(git(pub, 'rev-parse', 'refs/releases/' + tagName), made, '1977: refs/releases names the made release commit');
+      equal(git(pub, 'rev-parse', tagName + '^{commit}'), head, '1977: the tag names the public commit');
+      equal(git(pub, 'cat-file', '-t', 'refs/tags/' + tagName), 'tag', '1977: the tag is annotated');
+      const tagBytes = spawnSync('git', ['cat-file', 'tag', 'refs/tags/' + tagName], { cwd: pub, env }).stdout as Buffer;
+      check(tagBytes.subarray(tagBytes.indexOf('\n\n') + 2).equals(tagNote), '1977: the tag carries exactly the scanned note');
+      equal(git(pub, 'rev-list', '--parents', '-n', '1', 'refs/releases/' + tagName), made, '1977: the release commit has no parent');
+      const tree = git(pub, 'ls-tree', '-r', 'refs/releases/' + tagName).split('\n').filter(Boolean);
+      same(tree.map(line => line.slice(line.indexOf('\t') + 1)).sort(), [...audited.keys()], '1977: the release ref holds the ten audited files');
+      for (const name of audited.keys()) {
+        const blob = spawnSync('git', ['cat-file', 'blob', 'refs/releases/' + tagName + ':' + name], { cwd: pub, env }).stdout as Buffer;
+        equal(createHash('sha256').update(blob).digest('hex'), audited.get(name), '1977: the release ref holds the audited ' + name);
+      }
+    }
+
+    // The clean fixture reaches the byte audit, then names the missing proofs and is not ready.
+    work = newWork();
+    got = run(work, reviewed, built);
+    const out = got.stdout;
+    const at = (text: RegExp) => out.search(text);
+    check(got.status === 1, '1977: a missing proof exits nonzero: ' + got.status + ' ' + got.stderr);
+    check(at(/staged \d+ public file\(s\), every blob and mode equal to/) >= 0 && at(/identity scan: /) > at(/staged \d+ public/) &&
+      at(/gitleaks \(staged\): clean/) > at(/identity scan: /) && at(/archive bytes: clean/) > at(/gitleaks \(staged\)/),
+      '1977: the clean fixture stages, scans and reaches the byte audit in order: ' + out + got.stderr);
+    check(/deployment values: 3 configured value\(s\) from the Library settings/.test(out) &&
+      /release notes: pub-commit\.txt and pub-tag\.txt clean/.test(out), '1977: clean configured input scans both notes: ' + out);
+    check(out.includes('proof archive-identity: missing (pass --build-receipt with --built-release)') && /proof built-release: missing/.test(out),
+      '1977: the missing proofs are named: ' + out);
+    check(/not ready: 2 required proof\(s\) missing or partial: archive-identity, built-release/.test(got.stderr),
+      '1977: the refusal names the proofs: ' + got.stderr);
+    check(!/READY/.test(out) && !out.includes('fixture-private-term') && !got.stderr.includes('fixture-private-term'),
+      '1977: no READY line and no denylisted term printed');
+    const pub = path.join(work, 'pub');
+    // Row 1: the reviewed commit's tree under its own allowlist, whatever the working files show.
+    const index = new Map((fs.existsSync(pub) ? git(pub, 'ls-files', '-s') : '').split('\n').filter(Boolean)
+      .map(line => [line.slice(line.indexOf('\t') + 1), line.split(' ')[1]!]));
+    check(!index.has('docs/README.md'), '1977: the index omits the README the commit excludes: ' + [...index.keys()].join(', '));
+    equal(index.get('tools/README.md'), git(source, 'rev-parse', reviewed + ':tools/README.md'),
+      "1977: the index holds the hidden README's reviewed blob");
+    same([...index.keys()].sort(), publicFiles, '1977: the index holds exactly the public tree of the reviewed commit');
+    const modes = fs.existsSync(pub) ? git(pub, 'ls-tree', 'HEAD', '--', ...executables) : '';
+    same(modes.split('\n').filter(Boolean).map(line => line.split(' ')[0] + ' ' + line.slice(line.indexOf('\t') + 1)),
+      executables.map(file => '100755 ' + file), '1977: the public commit keeps 100755 over identical 100644 blobs in the prior tree');
+    equal(spawnSync('git', ['-C', pub, 'tag', '-l'], { env, encoding: 'utf8' }).stdout.trim(), '', '1977: the dry run made no tag');
+    equal(spawnSync('git', ['-C', pub, 'for-each-ref', 'refs/releases'], { env, encoding: 'utf8' }).stdout.trim(), '',
+      '1977: the dry run made no release ref');
+
+    same([snapshot(previous), snapshot(built), snapshot(wrongBuilt)], before, '1977: the inputs are unchanged');
+    equal(git(source, 'status', '--porcelain', '--untracked-files=all'), '', '1977: the checkout is still clean');
+    equal(git(source, 'rev-parse', 'HEAD'), reviewed, '1977: the checkout is still at the reviewed commit');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// --- 1978. Both built-release receipts are required, and private runner output stays out of the logs. ---
+async function section1978(): Promise<void> {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const { throws } = await import('node:assert/strict');
+  const { repositoryNeutralEnv } = await import('../../src/gitenv.ts');
+  const { parseBuiltReleaseReceipt, runBuiltReleaseProof } = await import('../../../tools/release-prepare.ts');
+  const { formatProofReceipt, requireComplete } = await import('../../../tools/test-built-release.ts');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-receipts-'));
+  try {
+    const previous = '9.9.8', candidate = '9.9.9';
+    const roster = ['isolated-install', 'discovered-upgrade', 'older-doctor', 'references-after-removal', 'conflicting-stamp'];
+    requireComplete(roster, 'Windows');
+    throws(() => requireComplete(roster.slice(0, -1), 'Windows'), /incomplete Windows proof/);
+    const windowsReceipt = formatProofReceipt('Windows', previous, candidate);
+    const linuxReceipt = formatProofReceipt('Linux', previous, candidate);
+    same(parseBuiltReleaseReceipt('Windows', windowsReceipt + '\r\n \r\n'), [previous, candidate], '1978: Windows printer and parser agree');
+    same(parseBuiltReleaseReceipt('Linux', linuxReceipt + '\n'), [previous, candidate], '1978: Linux printer and parser agree');
+    equal(parseBuiltReleaseReceipt('Windows', linuxReceipt), null, '1978: parser rejects the other platform');
+
+    fs.mkdirSync(path.join(root, 'tools'));
+    fs.writeFileSync(path.join(root, 'tools/test-built-release.ts'), '// Stand-in launches are supplied by the seams.\n');
+    const git = (...args: string[]) => {
+      const got = spawnSync('git', args, { cwd: root, env: repositoryNeutralEnv(), encoding: 'utf8' });
+      equal(got.status, 0, '1978: fixture git ' + args[0] + ': ' + got.stderr);
+      return got.stdout.trim();
+    };
+    git('init', '-q');
+    git('add', 'tools/test-built-release.ts');
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '-qm', 'Fixture runner');
+    const commit = git('rev-parse', 'HEAD');
+    const previousRel = path.join(root, 'previous');
+    fs.mkdirSync(previousRel);
+    fs.writeFileSync(path.join(previousRel, 'SHA256SUMS'), '0'.repeat(64) + '  deskpost-' + previous + '-win-x64.zip\n');
+    const marker = 'fixture-proof-private-value'; // gitleaks:allow (a value this test plants)
+    const privatePath = 'C:\\fixture-private\\proof-home'; // gitleaks:allow (a value this test plants)
+    const quotedTerm = 'fixture "quoted" private'; // gitleaks:allow (a value this test plants)
+    const tabbedTerm = 'fixture\ttabbed private'; // gitleaks:allow (a value this test plants)
+    type StandIn = { output: string; status?: number; launchError?: boolean; warning?: string };
+    const win = { output: windowsReceipt }, lin = { output: linuxReceipt };
+    type Options = import('node:child_process').SpawnSyncOptionsWithStringEncoding;
+    const launch = (run: StandIn, options: Options) => spawnSync(
+      run.launchError ? path.join(root, 'missing-node') : process.execPath,
+      ['-e', 'console.log(process.argv[1]); if (process.argv[3]) console.error(process.argv[3]); process.exitCode = Number(process.argv[2]);',
+        run.output, String(run.status ?? 0), run.warning ?? ''],
+      options);
+    const judge = (windows: StandIn | undefined, linux: StandIn | undefined) => {
+      const work = fs.mkdtempSync(path.join(root, 'work-'));
+      const proof = runBuiltReleaseProof(root, commit, new Map([['install.ps1', Buffer.from('fixture')]]), previousRel, work,
+        { deny: [marker, privatePath, quotedTerm, tabbedTerm], allow: [], values: [] }, candidate, {
+          windowsLaunch: (_args, options) => windows && launch(windows, options),
+          wslLaunch: (args, options) => {
+            const command = args[5];
+            if (command === 'node' && args[6]?.endsWith('/tools/test-built-release.ts') && linux) return launch(linux, options);
+            const stdout = command === 'mktemp' ? '/tmp/deskpost-proof.fixture\n' : '';
+            return { pid: 0, status: linux ? 0 : 1, signal: null, output: [null, stdout, ''], stdout, stderr: '' };
+          },
+        });
+      return { ...proof, logs: fs.readdirSync(work).filter(name => name.endsWith('.log')).sort() };
+    };
+    const passed = judge(win, lin);
+    equal(passed.status, 'passed', '1978: both complete receipts pass');
+    same(passed.logs, ['built-release-linux.log', 'built-release-windows.log'], '1978: output is recorded by platform');
+    // An ordinary Node warning on standard error does not invalidate the receipt.
+    const warned = judge({ ...win, warning: '(node:1) ExperimentalWarning: a fixture warning' }, lin);
+    equal(warned.status, 'passed', '1978: a warning on standard error does not hide a complete receipt');
+    equal(judge({ ...win, warning: 'Windows execution: NOT RUN' }, lin).status, 'partial', '1978: stderr says Windows was not run');
+    equal(judge(win, { ...lin, warning: linuxReceipt }).status, 'partial', '1978: stderr repeats a receipt');
+    const linuxOnly = judge(undefined, lin);
+    equal(linuxOnly.status, 'partial', '1978: Windows is absent');
+    check(linuxOnly.detail.includes('Windows proof is still needed') && linuxOnly.detail.includes('Windows with deskpost-clean'),
+      '1978: the Linux-only detail names the complete route');
+    equal(judge(win, undefined).status, 'missing', '1978: Linux is absent');
+    equal(judge({ ...win, status: 1 }, lin).status, 'failed', '1978: Windows exited nonzero');
+    equal(judge(win, { ...lin, status: 1 }).status, 'failed', '1978: Linux exited nonzero');
+    equal(judge({ ...win, launchError: true }, lin).status, 'failed', '1978: Windows launch failed');
+    equal(judge(win, { ...lin, launchError: true }).status, 'failed', '1978: Linux launch failed');
+
+    for (const [label, output] of [
+      ['truncated', windowsReceipt.slice(0, -3)],
+      ['generic success', '5 PROOFS PASSED'],
+      ['explicit skip before receipt', 'Windows execution: NOT RUN\n' + windowsReceipt],
+      ['failed verdict before receipt', 'Windows execution: FAILED\n' + windowsReceipt],
+      ['skipped verdict before receipt', 'Windows execution: SKIPPED\n' + windowsReceipt],
+      ['repeated receipt', windowsReceipt + '\n' + windowsReceipt],
+      ['generic success before receipt', '5 PROOFS PASSED\n' + windowsReceipt],
+      ['wrong platform', linuxReceipt],
+      ['missing case', windowsReceipt.replace('older-doctor, ', '')],
+      ['trailing text', windowsReceipt + '\nmore output'],
+      ['wrong count', windowsReceipt.replace('(5)', '(4)')],
+    ] as const) {
+      equal(parseBuiltReleaseReceipt('Windows', output), null, '1978: parser rejects ' + label);
+      equal(judge({ output }, lin).status, 'partial', '1978: preparation rejects ' + label);
+    }
+    equal(judge(win, { output: formatProofReceipt('Linux', '9.9.7', candidate) }).status, 'partial',
+      '1978: the platforms disagree about the previous release');
+    equal(judge(win, { output: formatProofReceipt('Linux', previous, '9.9.10') }).status, 'partial',
+      '1978: the platforms disagree about the candidate');
+    equal(judge({ output: formatProofReceipt('Windows', previous, '9.9.10') },
+      { output: formatProofReceipt('Linux', previous, '9.9.10') }).status, 'partial',
+    '1978: both receipts must name the supplied candidate');
+
+    for (const [windows, linux] of [[{ output: marker + '\n' + windowsReceipt }, lin],
+      [win, { output: marker + '\n' + linuxReceipt }],
+      [{ ...win, warning: JSON.stringify({ cwd: privatePath }) }, lin],
+      [win, { ...lin, warning: JSON.stringify({ note: quotedTerm }) }],
+      [{ ...win, warning: JSON.stringify({ note: tabbedTerm }) }, lin],
+      // Plain text with a single `\f` separator and a doubled later one: the JSON reading turns `\f` into a form feed
+      // and misses it, so only the collapsed reading catches it.
+      [{ output: privatePath.replace('\\proof-home', '\\\\proof-home') + '\n' + windowsReceipt }, lin]] as const) {
+      const result = judge(windows, linux);
+      equal(result.status, 'failed', '1978: private output fails the proof');
+      same(result.logs, [], '1978: private output in either child leaves no logs');
+      equal(result.detail, "the fixture runner's output held private values, so no log was saved",
+        '1978: the detail is the fixed text and repeats no private output');
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// --- 1979. Archive identity rebuilds the reviewed commit and compares the held executables. ---
+async function section1979(): Promise<void> {
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const { pathToFileURL } = await import('node:url');
+  const { execFileSync, spawnSync } = await import('node:child_process');
+  const { repositoryNeutralEnv } = await import('../../src/gitenv.ts');
+  const { writeReleaseZip } = await import('../../../tools/build-release.ts');
+  const { formatProofReceipt } = await import('../../../tools/test-built-release.ts');
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'archive-identity-')));
+  const source = path.join(root, 'source'), previous = path.join(root, 'previous'), built = path.join(root, 'built');
+  const fixtureHome = path.join(root, 'home'), scanner = path.join(root, 'gitleaks');
+  const preload = path.join(root, 'preload.mjs'), compiler = path.join(root, 'compiler.mjs'), runner = path.join(root, 'prepare.mjs');
+  const version = '9.9.9', targets = ['win-x64', 'linux-x64', 'linux-arm64'];
+  const archive = 'deskpost-' + version + '-win-x64.zip';
+  const receiptFile = path.join(root, 'receipt.json');
+  const marker = 'fixture-hidden-rebuild-output'; // gitleaks:allow (a value this test plants)
+  const env = { ...repositoryNeutralEnv(), HOME: fixtureHome, USERPROFILE: fixtureHome, DESKPOST_GITLEAKS: scanner,
+    NODE_OPTIONS: '--import=' + pathToFileURL(preload).href, ARCHIVE_FIXTURE_MODE: '' };
+  const git = (cwd: string, ...args: string[]) => {
+    const config = ['-c', 'core.autocrlf=false', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgSign=false'];
+    return execFileSync('git', [...config, ...args], { cwd, env: repositoryNeutralEnv(env), encoding: 'utf8' }).trim();
+  };
+  const put = (base: string, name: string, contents: string) => {
+    const file = path.join(base, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, contents);
+  };
+  try {
+    put(root, 'gitleaks', '');
+    put(fixtureHome, '.library/identity-denylist.txt', marker + '\n');
+    put(root, 'settings/.claude/.library-project', 'fixture-deployment-value\n'); // gitleaks:allow (a value this test plants)
+    put(root, 'compiler.mjs', [
+      "import fs from 'node:fs';",
+      "const args = process.argv.slice(2), mode = process.env.ARCHIVE_FIXTURE_MODE;",
+      "if (args[0] === '--print') { console.log(process.execPath); process.exit(0); }",
+      "if (args[0] === '--version') { console.log('1.4.4'); process.exit(0); }",
+      "if (args[0] !== 'build' || !args.includes('--compile')) process.exit(2);",
+      "const target = args.find(arg => arg.startsWith('--target='));",
+      "const out = args[args.indexOf('--outfile') + 1];",
+      "if (mode === 'omit' && target.endsWith('linux-arm64')) process.exit(0);",
+      "fs.writeFileSync(out, 'bin' + (mode === 'differ' && target.endsWith('linux-arm64') ? 'B' : 'A') + target);",
+      "const time = new Date(mode === 'match' ? '2001-01-01T12:00:00Z' : '2000-01-01T12:00:00Z');",
+      "fs.utimesSync(out, time, time);",
+    ].join('\n'));
+    // Route Bun to the compiler script and stand in for executing the host fixture binary on Windows or Linux.
+    put(root, 'preload.mjs', [
+      "import child from 'node:child_process';",
+      "import { syncBuiltinESMExports } from 'node:module';",
+      "import { realpathSync } from 'node:fs';",
+      "import { basename } from 'node:path';",
+      "const spawn = child.spawnSync, node = realpathSync.native(process.execPath);",
+      "const done = stdout => ({ pid: 0, status: 0, signal: null, output: [null, stdout, ''], stdout, stderr: '' });",
+      "child.spawnSync = (command, args, options) => {",
+      "  if (command === process.env.DESKPOST_GITLEAKS) return done(args[0] === 'version' ? '8.30.2' : 'no leaks found');",
+      "  if (command === 'bun' || (command === node && ['--version', 'build'].includes(args[0])))",
+      "    return spawn(node, [" + JSON.stringify(compiler) + ", ...args], options);",
+      "  if (/^library(\\.exe)?$/.test(basename(command)) && args[0] === '--version')",
+      "    return done(JSON.stringify({ compiled: true, binary_version: '9.9.9', plugin_version: '9.9.9', program_root: options.cwd }));",
+      "  return spawn(command, args, options);",
+      "};",
+      "syncBuiltinESMExports();",
+    ].join('\n'));
+    for (const file of ['.codex-plugin/plugin.json', '.claude-plugin/plugin.json', 'kernel/package.json']) {
+      put(source, file, JSON.stringify({ version }) + '\n');
+    }
+    put(source, 'kernel/package-lock.json', JSON.stringify({ version, packages: { '': { version } } }) + '\n');
+    put(source, '.claude-plugin/marketplace.json', JSON.stringify({ metadata: { version }, plugins: [{ version }] }) + '\n');
+    for (const file of ['.codex-plugin/hooks.json', '.claude-plugin/hooks/hooks.json']) put(source, file, '{"hooks":{}}\n');
+    put(source, '.claude/adapters/Validated-BookReader.ps1', '# Fixture adapter contents\n');
+    put(source, 'tools/test-built-release.ts', '// Platform launch seams return the receipts.\n');
+    put(source, 'tools/public-tree.json', JSON.stringify({
+      directories: ['.claude/adapters', '.claude-plugin', '.codex-plugin', 'kernel', 'tools'],
+      files: ['install.ps1', 'install.sh', 'llms-install.md'], deny: [],
+    }) + '\n');
+    for (const file of ['install.ps1', 'install.sh']) put(source, file, 'fixture installer\n');
+    put(source, 'llms-install.md', '**Deskpost ' + version + '.** releases/download/v' + version + '\n');
+    put(previous, 'pub/README.md', 'Previous fixture\n');
+    put(previous, 'rel/SHA256SUMS', '0'.repeat(64) + '  deskpost-9.9.8-win-x64.zip\n');
+    for (const repo of [source, path.join(previous, 'pub')]) {
+      git(repo, 'init', '-q', '-b', 'main');
+      git(repo, 'add', '.');
+      git(repo, 'commit', '-qm', 'Fixture release');
+    }
+    const commit = git(source, 'rev-parse', 'HEAD');
+    const launch = (script: string, args: string[], mode = '') =>
+      spawnSync(process.execPath, [script, ...args], { cwd: root, env: { ...env, ARCHIVE_FIXTURE_MODE: mode }, encoding: 'utf8' });
+    const build = launch(path.join(PROGRAM_ROOT, 'tools/build-release.ts'),
+      ['--source-root', source, '--destination', built, '--bun', fs.realpathSync.native(process.execPath), '--target', targets.join(','), '--json']);
+    if (build.status !== 0) throw Error('1979: fixture build failed: ' + build.stderr);
+    const receipt = JSON.parse(build.stdout);
+    equal(receipt.source_commit, commit, '1979: the build receipt names the source commit');
+    same(receipt.targets, targets, '1979: the build receipt lists all targets');
+    same(receipt.toolchain, { node: process.version, bun: '1.4.4' }, '1979: the build records the toolchain');
+    equal(fs.readdirSync(built).length, 10, '1979: the receipt is separate from the ten release files');
+    const empty = path.join(root, 'empty.zip');
+    writeReleaseZip(empty, archive.slice(0, -4), root, [], 'bin/library.exe');
+    put(root, 'prepare.mjs', [
+      "import fs from 'node:fs';",
+      "import path from 'node:path';",
+      "import { spawnSync } from 'node:child_process';",
+      "import { createHash } from 'node:crypto';",
+      "import { main, runArchiveIdentityProof } from " +
+        JSON.stringify(pathToFileURL(path.join(PROGRAM_ROOT, 'tools/release-prepare.ts')).href) + ";",
+      "const [mode, ...args] = process.argv.slice(2);",
+      "const arg = name => args[args.indexOf(name) + 1];",
+      "const done = stdout => ({ pid: 0, status: 0, signal: null, output: [null, stdout, ''], stdout, stderr: '' });",
+      "const archive = " + JSON.stringify(archive) + ", empty = " + JSON.stringify(empty) + ";",
+      "const seams = {",
+      "  rebuild: (argv, options) => {",
+      "    const ran = spawnSync(process.execPath, argv, options);",
+      "    if (mode === 'missing-rebuilt' && ran.status === 0)",
+      "      fs.copyFileSync(empty, path.join(argv[argv.indexOf('--destination') + 1], archive));",
+      "    if (mode === 'private') ran.stderr += " + JSON.stringify(marker) + ";",
+      "    return ran;",
+      "  },",
+      "  windowsLaunch: () => done(" + JSON.stringify(formatProofReceipt('Windows', '9.9.8', version)) + "),",
+      "  wslLaunch: argv => done(argv[5] === 'mktemp' ? '/tmp/deskpost-proof.fixture\\n' :",
+      "    argv[6]?.endsWith('/tools/test-built-release.ts') ? " + JSON.stringify(formatProofReceipt('Linux', '9.9.8', version)) + " : ''),",
+      "};",
+      "if (mode === 'missing-judged' || mode === 'missing-rebuilt') {",
+      "  const release = arg('--built-release'), receiptFile = arg('--build-receipt');",
+      "  const files = new Map(fs.readdirSync(release).map(name => [name, fs.readFileSync(path.join(release, name))]));",
+      "  if (mode === 'missing-judged') {",
+      "    const bytes = fs.readFileSync(empty), receipt = JSON.parse(fs.readFileSync(receiptFile, 'utf8'));",
+      "    files.set(archive, bytes);",
+      "    receipt.archives.find(row => row.archive === archive).sha256 = createHash('sha256').update(bytes).digest('hex');",
+      "    fs.writeFileSync(receiptFile, JSON.stringify(receipt));",
+      "  }",
+      "  console.log(JSON.stringify(runArchiveIdentityProof({ repo: arg('--checkout'), commit: arg('--commit'),",
+      "    work: arg('--work'), version: arg('--version'), receipt: { file: arg('--build-receipt') } },",
+      "    files, { deny: [], allow: [], values: [] }, seams.rebuild)));",
+      "} else {",
+      "  if (mode === 'match') seams.afterScans = (rel, snap) => {",
+      "    fs.copyFileSync(empty, path.join(rel, archive));",
+      "    fs.copyFileSync(empty, path.join(snap, archive));",
+      "  };",
+      "  process.exitCode = main(args, seams);",
+      "}",
+    ].join('\n'));
+    const run = (mode: string, saved: unknown) => {
+      const work = fs.mkdtempSync(path.join(root, 'work-'));
+      put(work, 'pub-commit.txt', 'Fixture release notes\n');
+      if (saved !== undefined) fs.writeFileSync(receiptFile, JSON.stringify(saved));
+      const got = launch(runner, [mode, '--dry-run', '--version', version, '--previous', previous, '--checkout', source, '--commit',
+        commit, '--work', work, '--built-release', built, '--library', path.join(root, 'settings'),
+        ...(saved === undefined ? [] : ['--build-receipt', receiptFile])], mode);
+      return { ...got, work };
+    };
+    for (const [mode, detail] of [
+      ['missing-judged', 'win-x64 executable is missing from the judged archive'],
+      ['missing-rebuilt', 'win-x64 executable is missing from the rebuilt archive'],
+    ] as const) {
+      const got = run(mode, receipt);
+      if (got.status !== 0) throw Error('1979: direct proof failed to run: ' + got.stderr);
+      same(JSON.parse(got.stdout), { name: 'archive-identity', status: 'failed', detail }, '1979: ' + mode);
+    }
+    for (const [mode, saved, status, detail] of [
+      ['missing', undefined, 'missing', 'pass --build-receipt with --built-release'],
+      ['legacy', { ...receipt, toolchain: undefined }, 'missing', 'the build receipt has no complete Node and Bun toolchain'],
+      ['node', { ...receipt, toolchain: { ...receipt.toolchain, node: 'v24.0.0-fixture' } }, 'missing',
+        'the current Node version differs from the build receipt'],
+      ['bun', { ...receipt, toolchain: { ...receipt.toolchain, bun: '1.4.5' } }, 'missing',
+        'the current Bun version differs from the build receipt'],
+      ['other-build', { ...receipt, archives: [{ ...receipt.archives[0], sha256: '0'.repeat(64) }, ...receipt.archives.slice(1)] },
+        'missing', 'the build receipt does not describe the judged archives'],
+      ['missing-archive-row', { ...receipt, archives: receipt.archives.slice(1) },
+        'missing', 'the build receipt does not describe the judged archives'],
+      ['differ', receipt, 'failed', 'linux-arm64 executable, first difference at byte 3'],
+      ['omit', receipt, 'failed', 'the rebuild did not complete with a usable build receipt'],
+      ['private', receipt, 'failed', 'the rebuild did not complete with a usable build receipt'],
+    ] as const) {
+      const got = run(mode, saved);
+      check(got.status === 1 && got.stdout.includes('proof archive-identity: ' + status + ' (' + detail + ')') &&
+        got.stdout.includes('proof built-release: passed') && !/READY|dry run complete/.test(got.stdout) &&
+        got.stderr.includes('not ready: 1 required proof(s) missing or partial: archive-identity'),
+      '1979: ' + mode + ' vetoes preparation: ' + got.stdout + got.stderr);
+      if (status === 'missing') check(!fs.existsSync(path.join(got.work, 'rebuild')), '1979: ' + mode + ' leaves no rebuild');
+      check(!(got.stdout + got.stderr).includes(marker), '1979: rebuild output stays private');
+    }
+    const match = run('match', receipt);
+    check(match.status === 0 && match.stdout.includes('proof archive-identity: passed (matched the judged executables for ' +
+      targets.join(', ') + ')') && match.stdout.includes('proof built-release: passed'), '1979: both proofs pass: ' + match.stdout + match.stderr);
+    equal(match.stdout.trimEnd().split(/\r?\n/).at(-1), 'dry run complete: every check passed; no tag or release ref was made',
+      '1979: exact completion line');
+    equal(git(path.join(match.work, 'pub'), 'for-each-ref', 'refs/tags', 'refs/releases'), '', '1979: dry run creates no release refs');
+    equal(git(path.join(match.work, 'rebuild/src'), 'rev-parse', 'HEAD'), commit, '1979: rebuild uses the reviewed commit');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 }

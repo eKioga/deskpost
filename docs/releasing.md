@@ -18,7 +18,7 @@ How a reviewed release candidate goes to the public download, and the exact comm
    silent about one is fixed before the bump. It also moves the README's `Status:` line to the release's minor
    version.
    This commit and the release-notes text form the candidate. Before any proof, read every
-   line changed since the last release the way `prepare.ps1`'s staged scan will: first `git rev-parse --verify v<prev>`
+   line changed since the last release the way `release-prepare.ts`'s staged scan will: first `git rev-parse --verify v<prev>`
    must name the last release's tag; then, in Bash with `set -o pipefail`, `git diff v<prev> HEAD | gitleaks stdin
    --no-banner --no-color --redact` must exit 0 and print `no leaks found`. A diff that cannot run feeds gitleaks nothing
    and still prints `no leaks found`, so the tag check and the pipe's own exit come first (library-auditor S1,
@@ -36,22 +36,29 @@ How a reviewed release candidate goes to the public download, and the exact comm
 2. **Prepare that candidate, locally, in a publish folder** outside the checkout (`<publish>`),
    under a release-preparation Kickoff. A changed candidate voids only the proofs whose inputs changed, and needs
    review of its new commits only ("What a changed candidate voids", below).
-   A failed review or route check means a Report and deskpost-dev prepares after its weekly usage reset.
-   The folder holds the publish script, its
-   archive audit, `pub-commit.txt` (the release notes, which become the public commit's text) and `pub-tag.txt`. The
-   script:
-   - clones the public repository, `Kioga/deskpost`, with `-c core.autocrlf=false`;
-   - copies the allowlisted files over it and checks every staged blob against the program commit;
-   - runs the deployment, identity and gitleaks scans over the staged change;
-   - commits with `pub-commit.txt` and makes the annotated tag `v<version>`;
-   - clones that tag with `-c core.autocrlf=false` and builds win-x64, linux-x64 and linux-arm64 from it. The build refuses any
-     file whose bytes differ from its blob, and audits the archives against the blobs
-     (`kernel/src/releaseaudit.ts`);
-   - audits and scans the extracted archives, and runs `tools/Test-BuiltRelease.ps1` against the previous release;
-   - writes `refs/releases/v<version>`, one parentless commit holding exactly the release files;
+   A failed review or route check means a Report.
+   The folder holds only `pub-commit.txt` (the release notes, which become the public commit's text) and
+   `pub-tag.txt`; no script is copied into it. `node tools/release-prepare.ts`, run from the reviewed checkout
+   (its arguments: "The publish folder" below):
+   - refuses before writing unless the checkout's HEAD is the reviewed candidate SHA, its tree is clean (untracked
+     files included) and every manifest names the version;
+   - clones the public repository, `Kioga/deskpost` (the `origin` of the previous release's `pub`), with
+     `-c core.autocrlf=false`;
+   - writes every allowlisted file from the candidate commit's blobs into it and checks every staged path and blob
+     against that commit;
+   - runs the deployment, identity (with the commit message), commit identity and gitleaks scans over the staged
+     change, and commits it with `pub-commit.txt`;
+   - clones that commit with `-c core.autocrlf=false` and builds win-x64, linux-x64 and linux-arm64 from it with
+     `tools/build-release.ts`, which refuses any file whose bytes differ from its blob and audits the archives against
+     the blobs (`kernel/src/releaseaudit.ts`);
+   - checks that each archive names that commit, the checksums and the twins, audits the archive bytes, and scans the
+     safely extracted archives with the identity terms (as bytes and as UTF-16) and gitleaks;
+   - requires the archive identity and previous-to-candidate fixture proofs ("Required proofs" below);
+   - only then makes the annotated tag `v<version>` with `pub-tag.txt` and writes `refs/releases/v<version>`, one
+     parentless commit holding exactly the release files, checked byte for byte;
    - prints `READY: main <sha>, tag v<version>, refs/releases/v<version>; nothing pushed`.
 3. **Publish, on Eric's separate named `publish X`**: first tag the reviewed candidate in the source checkout
-   (`prepare.ps1`'s `$app`) with `git -C <app> tag -a v<version> -m "Deskpost <version>" <candidate SHA>`, push only
+   (the `--checkout` given to `release-prepare.ts`) with `git -C <app> tag -a v<version> -m "Deskpost <version>" <candidate SHA>`, push only
    that tag to `Kioga/deskpost-private` with `git -C <app> push origin refs/tags/v<version>`, then run
    `node tools/release-tag-check.ts <app> <version>`; anything but PASS stops before the public push. Then make
    one atomic push from the publish clone, bound to the reviewed candidate SHA and the exact READY refs.
@@ -84,9 +91,9 @@ is silent, this section holds.
 **Each step's child PATH.** Release proofs run in child processes with an explicit PATH, so the installed Deskpost
 never answers for the candidate. Start every child from the base (`C:/Windows/System32`,
 `C:/Windows/System32/WindowsPowerShell/v1.0`, `C:/Program Files/Git/cmd`, `C:/Program Files/nodejs`) and add only
-what the step runs: the build adds Bun's folder (`Build-KernelRelease.ps1` stops with "bun is not on PATH"); the
-preparation (`prepare.ps1`) adds gitleaks's folder (`%USERPROFILE%/scoop/shims` on the release PC), and confirms
-`gitleaks version` answers before it runs, since c19's two scans could not start and still printed "no leaks found";
+what the step runs: the build adds Bun's folder (`tools/build-release.ts` cannot start `bun` without it, or takes `--bun <path>`); the
+preparation (`release-prepare.ts`, `--library <Library>` naming the deployment settings) adds gitleaks's folder (`%USERPROFILE%/scoop/shims` on the release PC), and the
+command refuses unless `gitleaks version` answers, since c19's two scans could not start and still printed "no leaks found";
 the mirror step runs Python through `C:/Windows/py.exe -3`, named in full ("Starting the mirror");
 a seated or upgrade rehearsal adds the installed assistants' folders (`%USERPROFILE%/.local/bin`, `%APPDATA%/npm`),
 or a saved seat reports its assistant "not found here"; a compiled self-test adds `C:/Program Files/Git/usr/bin`
@@ -98,31 +105,69 @@ with `git grep -n "<prev>"` (escape the dots); what is left afterwards is histor
 ADRs, kernel comments, `kernel/test/`, `tools/`, examples), listed in the commit message. If the release seat's build
 needs `kernel/node_modules`, `npm ci --offline` in `kernel/`, recorded.
 
-**The publish folder** `<pf>\v<new>` holds only four files at first: copies of `<pf>\v<prev>\prepare.ps1` and
-`audit-archives.ps1`, and `pub-commit.txt` (ASCII, LF, shaped like `v<prev>`'s: the title line, the release's name,
-one bullet per reader-facing change in reader words, then "How to upgrade"; no matrix, self-test, fixtures or rulings)
-and `pub-tag.txt` (`Deskpost <new>`). The scripts change only in the lines that name the release, shown by `diff`
-against `v<prev>`'s copies:
+**The publish folder** `<pf>\v<new>` holds only two files at first, the notes: `pub-commit.txt` (ASCII, LF, shaped
+like `v<prev>`'s: the title line, the release's name, one bullet per reader-facing change in reader words, then "How to
+upgrade"; no matrix, self-test, fixtures or rulings) and `pub-tag.txt` (`Deskpost <new>`). Releases up to 1.7.2 copied
+`prepare.ps1` and `audit-archives.ps1` into it and edited their release lines by hand; nothing is copied now. The
+command's arguments carry what those edits did, from the reviewed checkout:
 
-- `prepare.ps1`: the header line (the session and `v<new>`), `$d` (`<pf>\v<new>`), `$tag` (`v<new>`), and
-  `-PreviousRelease` (`<pf>\v<prev>\rel`), and, from 1.7.2, the build line's targets
-  (`-Target 'win-x64','linux-x64','linux-arm64'`);
-- **`prepare.ps1`'s `$app`**: the checkout the release is built from. The script takes the program commit as
-  `git -C $app rev-parse HEAD` and loads `DeploymentScan.ps1`, `Build-KernelRelease.ps1` and `Test-BuiltRelease.ps1`
-  from it. Earlier copies name `D:\deskpost\app`; a release from any other checkout names that checkout, and checks
-  first that its `HEAD` is the release commit and its tree is clean. A wrong `$app` builds and publishes the wrong tree;
-- `audit-archives.ps1`: its header (keeping "S58" and naming `v<new>`), `$d`, and the checkout it dot-sources
-  `DeploymentScan.ps1` from (the same one as `$app`).
+```
+node tools/release-prepare.ts --version <new> --previous <pf>/v<prev> --checkout <app> --commit <candidate SHA> --work <pf>/v<new>
+```
 
-**Build and judge, before `prepare.ps1`**, from a clean clone of the release commit (`git clone -c
+- `--version`: `<new>`. Every manifest version line in the candidate commit must equal it (`kernel/package.json`, both
+  root lines of `kernel/package-lock.json`, both plugin manifests and `.claude-plugin/marketplace.json`).
+- `--previous`: `<pf>\v<prev>`. Its `pub` is the previous public clone, whose `origin` is the repository the new clone
+  comes from; its `rel` is the release the fixture proof upgrades from.
+- `--checkout`: `<app>`, the checkout the release is built from. Its HEAD must be `--commit` and its tree clean,
+  untracked files included; otherwise the command refuses before writing anything. A wrong checkout cannot build the
+  wrong tree, because the commit is supplied separately rather than read from the checkout.
+- `--commit`: the reviewed candidate SHA, all 40 characters.
+- `--work`: `<pf>\v<new>`, holding only the two notes files. It may not overlap an input, under any spelling or link;
+  the command makes its public clone, build and proof folders inside it, including `rebuild` for archive identity.
+  Start each run from a fresh folder.
+- The targets are fixed: win-x64, linux-x64 and linux-arm64.
+
+**The dry run**, after build and judge and before the real run: the same command with `--dry-run` and
+`--built-release <scratch>\rel` (the folder build and judge made) and `--build-receipt <scratch>/build-receipt.json` (the saved JSON from
+that build). It clones `<pf>\v<prev>\pub` locally, checks the supplied artifacts against the reviewed commit and runs
+both proofs. It makes no tag or release ref. Give it a fresh work folder holding its own copies of the notes.
+Its log names each step in order:
+`checkout: HEAD is the reviewed commit; the tree is clean`, `manifests: ...`, `public main: ...`,
+`staged <n> public file(s), every blob equal to <sha>; <n> change(s) against public main`, the `deployment scan`,
+`identity scan`, `commit identity` and `gitleaks (staged)` lines, `checksums`, `archive commits`,
+`archive bytes: clean, ...`, `identity (archives)` and `gitleaks (archives)`, then one `proof <name>:` line per proof.
+A refusal ends `release-prepare: refused: <reason>` and exits 1.
+
+**Required proofs.** Archive identity rebuilds the commit that produced the judged release in a fresh clone under
+`--work`. A real preparation uses the public commit and the receipt from its own first build. With `--built-release`,
+it uses the reviewed commit and requires `--build-receipt` from the judged build. Both builds use win-x64, linux-x64
+and linux-arm64 and matching Node and Bun versions. Preparation resolves Bun once and uses that executable for both
+of its builds. The original receipt must name each judged archive exactly once with the SHA-256 of its held bytes.
+For a supplied release, missing provenance or a different current toolchain leaves the proof incomplete.
+
+The proof compares each executable byte for byte with its rebuilt counterpart, using the judged archive bytes
+already held by preparation. Two Windows builds of `ba7467f11f0c896d05906494ad3e3d7bcad3492b` with Node 24.13.0
+and Bun 1.4.4 produced identical executables for win-x64 (118450688 bytes, SHA-256 prefix `7c9e5748`), linux-x64
+(112289968 bytes, `6271a4c1`) and linux-arm64 (112380920 bytes, `b3b6cb13`). The ZIP containers differed between
+the two builds, so the proof compares the executable contents only.
+
+The built-release proof requires complete Windows and Linux receipts for the same previous and candidate releases.
+Run complete preparation on Windows with `deskpost-clean`. A missing, failed or partial proof ends
+`release-prepare: not ready: <n> required proof(s) missing or partial: <names>` and exits 1 before READY.
+
+**Build and judge, before `release-prepare.ts`**, from a clean clone of the release commit (`git clone -c
 core.autocrlf=false`) in the session's scratch folder:
 
-1. `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& '<clone>\tools\Build-KernelRelease.ps1' -SourceRoot
-   '<clone>' -Target 'win-x64','linux-x64','linux-arm64' -Destination '<scratch>\rel'"` (`-Target` takes a list only through
-   `-Command`); `byte_audit` clean; ten files in `rel` (three versioned zips, their three unversioned twins, `SHA256SUMS`,
-   `install.ps1`, `install.sh`, `llms-install.md`).
-2. `tools/Test-BuiltRelease.ps1 -Release <scratch>\rel -PreviousRelease <pf>\v<prev>\rel -Work <scratch>\fx` to
-   "All N release fixtures passed", run from a neutral folder.
+1. `node tools/build-release.ts --source-root <clone> --destination <scratch>/rel --target win-x64,linux-x64,linux-arm64 --json`,
+   run from `<clone>` with Bun's folder on PATH: the same builder `release-prepare.ts` runs, so the judged archives and the
+   prepared ones come from one tool; its JSON `byte_audit` clean; ten files in `rel` (three versioned zips, their three
+   unversioned twins, `SHA256SUMS`, `install.ps1`, `install.sh`, `llms-install.md`). Save the JSON output as
+   `<scratch>/build-receipt.json` outside the release folder.
+2. Use Windows x64 with Node 24 and Linux Node in `deskpost-clean`. Give each runner a fresh work path whose parent
+   already exists. From the checkout on Windows, run
+   `node tools/test-built-release.ts --release <scratch>/rel --previous-release <pf>/v<prev>/rel --work <scratch>/fx-win`.
+   For Linux, use the `deskpost-clean` procedure below with the same two releases.
 3. The compiled self-test sections (115-117, 129-138, 143, 144 with its built-release half, 146-151; also
    10, 25-36, 40, 59, 60, 68, 85, 86, 97, 221-227, 229, 230, 232-239 and 1954) with
    `LIBRARY_SELFTEST_KERNEL` naming the release's own extracted `library.exe` (Windows' `tar.exe -xf`) and
@@ -172,9 +217,31 @@ to `<prev>` last** (the first copy, `versions\<new>\bin\library.exe rollback --y
 doctor under `<prev>` on what `<new>` wrote: each exit and its first refusal or WARN line. A `<prev>` that refuses is
 not a blocker; it is a "How to upgrade" line and a morning item.
 
-**Linux**, in the WSL distro `deskpost-clean` (`wsl.exe -d deskpost-clean --exec sh -c ...`, with
-`MSYS_NO_PATHCONV=1` from Git Bash): each run with its own fresh `HOME` under `/tmp`, no `deskpost` on PATH
-(`command -v deskpost` empty first), the release's Linux files in over stdin (nothing mounted):
+**Built-release proofs for R.** Preparation stages the runner and its relative source dependencies from the reviewed
+commit. It holds the previous release once and uses the same previous and candidate bytes for both launches.
+On Windows, the native cases use fresh copies and run the shipped installer with `-NoPathChange`. Preparation also
+transfers the staged sources and both releases over standard input into `deskpost-clean`. It verifies the transferred
+hashes and runs Linux Node from a disposable Linux-native directory. If the Linux route is unavailable, preparation
+reports the reason and the destination `prepare R on Linux in deskpost-clean on the Windows release PC with Linux-native paths`.
+On native Linux, preparation runs the staged runner directly and reports the Windows proof is still needed.
+
+For a standalone Linux proof, stage the checkout runner with its relative source dependencies and both release folders
+inside `deskpost-clean`. From the Linux checkout, run
+`node tools/test-built-release.ts --release <linux-candidate-rel> --previous-release <linux-previous-rel> --work <linux-scratch>/fx`.
+Each platform finishes with its own receipt, `WINDOWS PROOFS PASSED (5): <prev> → <new>: <cases>` or
+`LINUX PROOFS PASSED (5): <prev> → <new>: <cases>`. The ordered cases are `isolated-install`, `discovered-upgrade`,
+`older-doctor`, `references-after-removal` and `conflicting-stamp`. Each receipt must appear once, as the last nonblank
+line of standard output. Either output stream can invalidate it with a skipped or additional verdict. Preparation saves
+`built-release-windows.log` and `built-release-linux.log` under `--work` for the children it runs. Private values,
+including JSON-escaped Windows paths, cause the proof to fail before either log is saved.
+
+For a manual mounted-path launch, first establish that the path is mounted, run `wslpath` inside `deskpost-clean`,
+check that the mapped inputs are readable there, and verify that the fixture parent supports the runner's Linux
+filesystem operations, including executable files and symbolic links. From Git Bash, set
+`MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'` and pass each Linux path as a separate argument to `wsl.exe`.
+
+**Manual Linux installer checks**, in `deskpost-clean`: each run with its own fresh `HOME` under `/tmp`,
+no `deskpost` on PATH (`command -v deskpost` empty first), and the release's Linux files sent over standard input:
 
 - **the bare line on a fresh login**: `curl -fsSL file://$HOME/stage/rel/install.sh | DESKPOST_RELEASE=$HOME/stage/rel
   sh` with `~/.local/bin` not on PATH: exit 0, doctor's "Nothing failed", the PATH line last;
@@ -193,8 +260,8 @@ a registered distribution's disk; `wsl.exe -l -v` lists them.
 
 Both `HOME`s deleted afterwards by the program that made them; the distro stopped again if it was stopped.
 
-**`prepare.ps1` to READY**: run it from `<pf>\v<new>` to `READY: main <sha>, tag v<new>, refs/releases/v<new>; nothing
-pushed`. Then check: its `library.exe` byte-identical to the one judged; ten files in `rel`; `git ls-tree
+**`release-prepare.ts` to READY**: after the dry run, run the command above without `--dry-run`, from the reviewed
+checkout, to `READY: main <sha>, tag v<new>, refs/releases/v<new>; nothing pushed`. Then check: its `library.exe` byte-identical to the one judged; ten files in `rel`; `git ls-tree
 refs/releases/v<new>` gives each versioned zip and its twin the same blob; the public README (read from the clean
 clone, not a CRLF checkout) says "The current release is **<new>**" (no backticks), which
 `node tools/release-readme-check.ts <public tree folder> <version>` checks (exit 0 PASS, 1 FAIL naming the line it
@@ -206,19 +273,19 @@ also verify the source HEAD still equals the reviewed candidate SHA. Show these 
 the one public push command ("The push" below). They run only on a reply that names the action ("publish `<new>`"),
 never a bare "yes". On that reply, run each source-tag command in its own call and show each result:
 
-- `git -C <app> tag -a v<version> -m "Deskpost <version>" <candidate SHA>` (`<app>` is `prepare.ps1`'s `$app`).
+- `git -C <app> tag -a v<version> -m "Deskpost <version>" <candidate SHA>` (`<app>` is the `--checkout` given to `release-prepare.ts`).
 - `git -C <app> push origin refs/tags/v<version>`.
 - `node tools/release-tag-check.ts <app> <version>`; anything but PASS stops before the public push.
 
 Then run the public push and start the mirror ("Starting the mirror").
 
-**Rules for the whole run.** One heavy job at a time: never a build, `Test-BuiltRelease`, `prepare.ps1`, a matrix run,
+**Rules for the whole run.** One heavy job at a time: never a build, `Test-BuiltRelease`, `release-prepare.ts`, a matrix run,
 a WSL run, a self-test run or a gate beside another. `DESKPOST_UPDATE_CHECK` unset for the compiled sections and every
 gate. In Git Bash: a PATH entry in the `/c/...` form, never `C:/...`; `MSYS_NO_PATHCONV=1` where an argument starts
 with `/`; text holding backslashes written with an editor tool, never through a heredoc or `sed`. A fixture never names
 a real person, domain or account. Fixtures are made and removed by the one program that uses them. No `git fetch`;
 `npm` only with `--offline`. Until the publish, the only network reads are step 1's `git ls-remote` route checks, the
-mirror check before the yes ("Starting the mirror"), `prepare.ps1`'s clone of the public repository, and any read the
+mirror check before the yes ("Starting the mirror"), `release-prepare.ts`'s clone of the public repository, and any read the
 Kickoff names.
 
 ## Harness looks
@@ -263,11 +330,11 @@ release seat judges it from the diff and writes down why. Everything else runs a
 | --- | --- |
 | The launch values | `kernel/src/menuaccess.ts`, and the installed `codex` and `claude` |
 | The push tier | the pushed commit (the pre-push guard needs its record) |
-| Build and judge, and the release fixtures | the archives' contents (any shipped file, `kernel/test/` included), `tools/Build-KernelRelease.ps1`, `tools/Test-BuiltRelease.ps1` and its fixtures, Bun, the previous release's `rel` |
+| Build and judge, and the release fixtures | the archives' contents (any shipped file, `kernel/test/` included), `tools/build-release.ts`, `tools/test-built-release.ts` and `deskpost-clean`, Bun, the previous release's `rel` |
 | The compiled sections | `library.exe` per platform, `kernel/test/selftest.ts` and what it reads, the runner copy, the previous installer |
 | The upgrade with rollback, and Linux | `library.exe` and the archives, the runner copies, the previous release's `rel`, the WSL distro |
 | The candidate's review | the commits since the last reviewed candidate |
-| `prepare.ps1` to READY | always rerun: it is the publish's own input |
+| `release-prepare.ts` to READY | always rerun: it is the publish's own input |
 
 The build is reproducible (c105 r1: two builds, one `library.exe` sha256), so a rebuilt `library.exe` byte-identical
 to the judged one is how a revision proves the program unchanged. c105-r2 is the worked example: its one change

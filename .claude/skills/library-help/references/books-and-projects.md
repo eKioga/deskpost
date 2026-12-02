@@ -1,5 +1,7 @@
 # Books, the Shelf, and Project Hubs
 
+The Deskpost Standard governs its contracts, and Eric's signed `orchestrator-handbook/the-loop` governs the manifest loop wherever these repository instructions still describe an earlier procedure.
+
 ## First: a Book opens onto a seat's Desk
 
 There is no default seat, so "open the X Book" has a precondition. **Opening and closing are
@@ -9,7 +11,7 @@ fix, so pass it on rather than working around it.
 
 **Browsing and listing are reads and need none of that.** Both catalogs, `library desk`, and every
 validated-reader tool work at any seat or none. So "which Books are there?" is always answerable,
-while "open one" is not. The contract is in [Seats](https://github.com/eKioga/deskpost/blob/v1.7.2/docs/seats.md).
+while "open one" is not. The contract is in [Seats](https://github.com/eKioga/deskpost/blob/v1.7.3/docs/seats.md).
 
 ## Books
 
@@ -177,10 +179,15 @@ once it exists. To add these sections to an existing Hub, use `hub edit --mode a
 
 **Two seats on one dev Hub.** A dev Hub on a local collection can run the dev session loop: a build
 seat works long sessions from a Kickoff, `kickoffs/sNN` on its Hub, and a support seat triages and
-writes the Kickoffs. The build seat shows the Kickoff's title, revision, content hash and CHARTER
-and takes one yes; that yes is the reader's explicit request for the commits and the private push
-the CHARTER names, for that page at that hash only. It never covers a public push, a tag, a release
-or anything destructive, and each previewed action still takes its own approval. The loop is
+writes the Kickoffs. A posted Run pointer whose sha256 matches the Kickoff page is the reader's
+standing yes for that page at that hash: when the reader types `Run <id>` in a fresh build session, the seat
+starts without asking again. With no matching
+pointer, it shows the Kickoff's title, revision, content hash and CHARTER and asks once. Either way
+the yes covers the row commits and the one push of the unit branch that opens its pull request. It
+never covers a public push, a tag, a release or anything destructive. The seat's bounded writes to
+its own Hub (its attempt page, progress, handback and Run pointer) proceed under that standing grant
+with their preflight and exact plan id. An action outside the grant (a shared write, an archive, a
+rename, a reset) keeps its required preflight and exact plan id and asks for fresh approval. The loop is
 `docs/dev-session-loop.md` (the build seat's steps), `docs/dev-loop-orchestrator.md` (the support
 seat's) and `docs/dev-loop-history.md` (what it has not proved, and its limits) in the program repository.
 
@@ -194,7 +201,8 @@ refusals also suggest `close-item` for completed work.
 
 `hub edit` has **seven** modes. `add-section`, `append-section` and `check-item` apply directly and
 are checked so they cannot lose text. `replace-item`, `replace-section`, `remove-section` and
-`replace-body` need a `--preflight` plan id and one clear approval (`--user-confirmed --plan-id`).
+`replace-body` need a `--preflight` plan id and one clear approval (`--user-confirmed --plan-id`); a
+standing grant for a seat's own Hub (above) is that approval only for the writes it names.
 There is no remove-item mode. An archived Hub is read-only, and those seven edit only pages that
 already **exist**. On a local collection an eighth, `--mode new-page --page <path> --content-path <f>`,
 makes a page that does not exist -- the dated `notes/` page history belongs on -- and never replaces one;

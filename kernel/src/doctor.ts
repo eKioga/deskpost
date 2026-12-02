@@ -122,18 +122,20 @@ function gitBashPresent(): boolean {
 }
 
 /**
- * DESKPOST'S OWN SCRIPT NAMES, lowercased: the hooks it requires, the reader adapter, and every script the running
- * program ships under `.claude/hooks`. A PowerShell registration is Deskpost's only when it runs one of these with
- * `-File` (PLAN-install-onboarding.md step 8's table); a reader's own `.ps1` hook is theirs and never judged.
+ * DESKPOST'S OWN SCRIPT NAMES, lowercased: the hooks it requires, the reader adapter, and every script Deskpost has
+ * shipped under `.claude/hooks`. A PowerShell registration is Deskpost's only when it runs one of these with `-File`
+ * (PLAN-install-onboarding.md step 8's table); a reader's own `.ps1` hook is theirs and never judged. A FIXED SET, READ
+ * FROM NO FOLDER (kickoffs/s228 row 4): a program that ships no `.ps1` still knows an older release's.
  */
-export function deskpostScripts(program: string): Set<string> {
-  const names = new Set<string>([...REQUIRED_HOOKS.map((hook) => hook.file.toLowerCase()), 'validated-bookreader.ps1']);
-  try {
-    for (const name of fs.readdirSync(path.join(program, '.claude', 'hooks'))) if (name.toLowerCase().endsWith('.ps1')) names.add(name.toLowerCase());
-  } catch {
-    // A program with no hooks folder ships none; the required names still stand.
-  }
-  return names;
+const DESKPOST_SCRIPT_NAMES: readonly string[] = [
+  ...REQUIRED_HOOKS.map((hook) => hook.file), 'Validated-BookReader.ps1',
+  'Add-SearchHitReminder.ps1', 'Get-SeatStartContext.ps1', 'Get-VirtualDeskContext.ps1', 'Guard-BasicMemoryRead.ps1',
+  'Guard-SettingsIntegrity.ps1', 'Guard-ShelfBookRead.ps1', 'Guard-ShellShelfRead.ps1', 'HookContext.ps1', 'ProgramRoot.ps1',
+  'Restore-CompactedGuidance.ps1', 'ShelfBoundary.ps1', 'Get-PlaybookContext.ps1',
+];
+
+export function deskpostScripts(_program?: string): Set<string> {
+  return new Set(DESKPOST_SCRIPT_NAMES.map((name) => name.toLowerCase()));
 }
 
 /** A kernel binary as the shell resolves it (S47): a registration naming `bin/library` on Windows runs `library.exe`. */
@@ -892,16 +894,6 @@ function markdownFilesRecursive(root: string): string[] {
   return out;
 }
 
-/** The literal default of a helper's `[string]$BookSlug = '<slug>'`, or null when it has none. */
-function bookSlugDefault(helperPath: string): string | null {
-  if (!fs.existsSync(helperPath)) return null;
-  const text = fs.readFileSync(helperPath, 'utf8');
-  const block = /\bparam\s*\(([\s\S]*?)\n\)/i.exec(text);
-  if (!block) return null;
-  const match = /\$BookSlug\s*=\s*'([^']*)'/i.exec(block[1]!);
-  return match ? match[1]! : null;
-}
-
 function referencesResolve(workspace: string, program: string): string {
   const catalogPath = path.join(workspace, 'shelf/_catalog.md');
   if (!fs.existsSync(catalogPath)) throw new Error('shelf/_catalog.md is missing.');
@@ -927,12 +919,6 @@ function referencesResolve(workspace: string, program: string): string {
     for (const hit of fs.readFileSync(file, 'utf8').matchAll(/shelf\/([a-z0-9][a-z0-9-]*)/g)) {
       if (!known.has(hit[1]!)) stale.push(`${path.basename(file)} names shelf/${hit[1]}, which is not in the Shelf catalog`);
     }
-  }
-  for (const helper of ['Add-ShelfNote.ps1', 'Invoke-LibraryTriage.ps1']) {
-    const slug = bookSlugDefault(path.join(program, 'tools', helper));
-    if (slug === null) continue;
-    if (!known.has(slug)) stale.push(`${helper} defaults to -BookSlug '${slug}', which is not in the Shelf catalog`);
-    else if (!known.get(slug)) stale.push(`${helper} defaults to -BookSlug '${slug}', which is not capture-enabled`);
   }
   if (stale.length) throw new Error(stale.join('; '));
   return `${known.size} Books catalogued, ${sources.length} sources reference only Books that exist`;
@@ -1024,7 +1010,8 @@ function seatRetirementIdentity(workspace: string): string {
     problems.push(
       `notebook/${row.topic} is owned by seat '${row.seat}', which has no registry entry and no ` +
         'retirement record in internal/seat-archive/: no reset can reach that topic and the seat name cannot be reused. ' +
-        'Take it over with tools/Set-NotebookTopicOwner.ps1, or declare it shared.',
+        `If this Library still uses a shared Notebook, run deskpost migrate --preflight and review how it handles notebook/${row.topic}. ` +
+        'If it already uses seat-owned Notebooks, ask the Library maintainer to review internal/notebook-topic-owners.json.',
     );
   }
   const ownedHere = notebookOwnershipInventory(workspace).filter((row) => row.scope === 'owned').length;

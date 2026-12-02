@@ -351,3 +351,125 @@ export function conversationCell(view: ConversationView, ellipsis = '…', title
   if (view.conversation_source === 'activity' && view.title_status !== 'no-conversation') cell += ' (advisory)';
   return cell;
 }
+
+type ContextReading = {
+  status: 'known' | 'unknown';
+  harness: Assistant | null;
+  used_tokens: number | null;
+  window_tokens: number | null;
+  percent: number | null;
+};
+
+/** The rollout's basename includes the full thread id. Only enumerate the dated session directories. */
+function codexRollout(root: string, id: string): string | null {
+  const find = (folder: string, dateParts: string[]): string[] => {
+    const [part, ...rest] = dateParts;
+    let entries: fs.Dirent[];
+    try { entries = fs.readdirSync(folder, { withFileTypes: true }); }
+    catch { return []; }
+    if (part === undefined) {
+      return entries.filter(entry => entry.isFile() && entry.name.startsWith('rollout-') && entry.name.endsWith(`-${id}.jsonl`))
+        .map(entry => path.join(folder, entry.name));
+    }
+    return entries.filter(entry => entry.isDirectory() && new RegExp(part).test(entry.name))
+      .flatMap(entry => find(path.join(folder, entry.name), rest));
+  };
+  const files = find(root, ['^\\d{4}$', '^\\d{2}$', '^\\d{2}$']);
+  return files.length === 1 ? files[0]! : null;
+}
+
+/** Claude's transcript model ID identifies only some windows (model-config in Claude Code's docs).
+ * A provider can strip the [1m] suffix from variant models, so a bare variant ID is ambiguous.
+ */
+function claudeWindow(model: unknown, env: NodeJS.ProcessEnv): number | null {
+  if (typeof model !== 'string' || env['ANTHROPIC_BASE_URL'] || env['CLAUDE_CODE_MAX_CONTEXT_TOKENS'] ||
+      env['CLAUDE_CODE_USE_BEDROCK'] === '1' || env['CLAUDE_CODE_USE_VERTEX'] === '1' || env['CLAUDE_CODE_USE_FOUNDRY'] === '1') return null;
+  const native = /^claude-(?:opus-4-[78]|sonnet-5|haiku-5-5)$/.test(model);
+  const extended = /^claude-(?:opus|sonnet)-4-6\[1m\]$/i.test(model);
+  if (!native && !extended) return null;
+  return env['CLAUDE_CODE_DISABLE_1M_CONTEXT'] === '1' ? 200_000 : 1_000_000;
+}
+
+function tokenPair(record: Record<string, unknown>, harness: Assistant, env: NodeJS.ProcessEnv): [number, number | null] | null {
+  if (harness === 'codex') {
+    if (record['type'] !== 'event_msg') return null;
+    const payload = record['payload'] as { type?: string; info?: { last_token_usage?: { input_tokens?: number }; model_context_window?: number } } | undefined;
+    if (payload?.type !== 'token_count') return null;
+    const used = payload.info?.last_token_usage?.input_tokens;
+    const window = payload.info?.model_context_window;
+    return typeof used === 'number' && typeof window === 'number' ? [used, window] : null;
+  }
+  if (record['type'] !== 'assistant' || record['isSidechain'] === true) return null;
+  const message = record['message'] as { model?: string; usage?: { input_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number } } | undefined;
+  const usage = message?.usage;
+  if (typeof usage?.input_tokens !== 'number') return null;
+  return [usage.input_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0), claudeWindow(message?.model, env)];
+}
+
+/** Read the latest complete JSONL records first without allocating the transcript in memory. */
+async function* latestLines(file: string, size: number): AsyncGenerator<string> {
+  const handle = await fs.promises.open(file, 'r');
+  let suffix: Buffer[] = [];
+  try {
+    for (let endOfFile = size; endOfFile > 0; ) {
+      const start = Math.max(0, endOfFile - 64 * 1024);
+      const buffer = Buffer.allocUnsafe(endOfFile - start);
+      let filled = 0;
+      while (filled < buffer.length) {
+        const { bytesRead } = await handle.read(buffer, filled, buffer.length - filled, start + filled);
+        if (bytesRead === 0) throw new Error('The session record changed while it was read.');
+        filled += bytesRead;
+      }
+      let end = buffer.length;
+      while (end > 0) {
+        const newline = buffer.lastIndexOf(10, end - 1);
+        if (newline < 0) break;
+        const line = buffer.subarray(newline + 1, end);
+        yield (suffix.length ? Buffer.concat([line, ...suffix.reverse()]) : line).toString('utf8');
+        suffix = [];
+        end = newline;
+      }
+      if (end > 0) suffix.push(buffer.subarray(0, end));
+      endOfFile = start;
+    }
+    if (suffix.length) yield Buffer.concat(suffix.reverse()).toString('utf8');
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Read only the current harness's environment-named session, using the context plan's D5 measurements. */
+export async function readOwnContext(env: NodeJS.ProcessEnv = process.env): Promise<ContextReading> {
+  const codex = env['CODEX_THREAD_ID']?.trim();
+  const claude = env['CLAUDE_CODE_SESSION_ID']?.trim();
+  const given = env['DESKPOST_ASSISTANT'];
+  const harness = given === 'codex' || given === 'claude' ? given
+    : codex && !claude ? 'codex' : claude && !codex ? 'claude' : null;
+  const unknown: ContextReading = { status: 'unknown', harness, used_tokens: null, window_tokens: null, percent: null };
+  const id = harness === 'codex' ? codex : claude;
+  if (!harness || !id || !isConversationId(id)) return unknown;
+  const home = env['USERPROFILE'] || env['HOME'] || os.homedir();
+  try {
+    const file = harness === 'codex'
+      ? codexRollout(path.join(env['CODEX_HOME'] || path.join(home, '.codex'), 'sessions'), id)
+      : transcriptPath(path.join(env['CLAUDE_CONFIG_DIR'] || path.join(home, '.claude'), 'projects'), id);
+    if (!file) return unknown;
+    const info = fs.lstatSync(file);
+    if (!info.isFile() || info.size === 0) return unknown;
+    for await (const line of latestLines(file, info.size)) {
+      let record: unknown;
+      try { record = JSON.parse(line); }
+      catch { continue; } // The current writer may still be appending the last record.
+      if (!record || typeof record !== 'object') continue;
+      const pair = tokenPair(record as Record<string, unknown>, harness, env);
+      if (!pair || !Number.isSafeInteger(pair[0]) || pair[0] < 0) continue;
+      const [used_tokens, window_tokens] = pair;
+      if (window_tokens === null) return unknown;
+      if (!Number.isSafeInteger(window_tokens) || window_tokens <= 0) continue;
+      return { status: 'known', harness, used_tokens, window_tokens, percent: Math.round(10000 * used_tokens / window_tokens) / 100 };
+    }
+    return unknown;
+  } catch {
+    return unknown;
+  }
+}

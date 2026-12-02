@@ -343,7 +343,7 @@ function compilationPlan(request: CompileRequest, scope: NotebookScope): Compila
       confirmation_required: articleExists && !articleUnchanged,
       plan_id: `compile-raw-${digest}`,
       shared_library_write: false,
-      next: 'Use this article path as source_path in Invoke-LibraryTriage.ps1, or pass its topic to Publish-BookCopy.ps1 / Copy-LocalPagesToProject.ps1.',
+      next: 'After the article has been written, use article_path as source_path in the actions file for deskpost triage batch --actions-path <file> --preflight. To publish, file the article in a Shelf Book first, then preview deskpost publish <shelf-slug> --title <title> --summary <summary> --preflight. For a local Hub page, run deskpost hub edit <hub> --mode new-page --page notes/<name> --content-path <article_path> --preflight from the Library workspace root.',
     },
     article,
     visibilityChanges,

@@ -385,6 +385,44 @@ Drafted 2026-10-09 from a read-only copy. "Section N" means `selected(N)` in `ke
 | `tools/Invoke-LibraryTriage.ps1` | The PowerShell triage planner and batch runner (inventory, plan, batch, resume); the oracle of about 15 `triage.*` [d] rows. | 2 (and 3) | port some cases | kernel verb `triage` (`triagebatch.ts` already ports the batch); port the still-needed kinds the kernel refuses (`project`, a new shared Book, `-PlanPath`: `triagebatch.ts:246,527,855`); also `doctor.ts:648-653` reads its default | `5ab118e` (unverified) | old only |
 | `tools/Invoke-SeatClaimHolder.ps1` | A background process that holds one seat's claim handle while its agent lives; spawned by `LibrarySeat.ps1`'s `Start-SeatClaimHolder`, never run by hand. | 2; adapter closure (`LibrarySeat.ps1:1072` names it in a `Join-Path`, which the resolver's regex matches) | keep (exception) | stays with the reader adapter's closure (session 6); kernel `seat.ts` `startSeatClaimHolder` (already ported) | none found (1 commit) | old only |
 
+#### Built-release proof ledger (base `ab03b6cb`)
+
+Source lines refer to the named PowerShell suite at the base. A and B are distinct previous and candidate releases. Section references identify kernel self-test assertions at that base. Linux proof runs through `tools/test-built-release.ts`. Retained Windows checks belong to the later shipped-installer unit.
+
+| Suite and source lines | Behaviour | Platform | Previous input | Decision and proof |
+| --- | --- | --- | --- | --- |
+| Test-BuiltRelease 39–78 | Select the host installer, isolate state and pass distinct input to upgrade | Linux and Windows | A for upgrade | KEEP. Linux validates checksums, uses the input's own installer and a fresh environment. Windows retains its PowerShell driver. Sections 91 and 227 inspect the old route. |
+| Test-BuiltRelease 79–106 | Report fixture outcomes and reject missing, failed or empty execution | Linux and Windows | A for upgrade | KEEP. Linux requires all named cases; Windows retains its process checks. |
+| Test-BuiltRelease 92, 103–105 and Test-InstallOnboarding 126–129 | Refuse partial case lists, including a successful process reporting zero cases | Linux | A | NEW. The Linux runner validates the entire case roster. The PowerShell driver counts processes. |
+| Test-KernelUpgrade 15–25, 97–130, 138–175 | Collect written registrations and verify stable paths and hook rendering on plain re-init | Linux and Windows | A; the original B re-used A's binary | KEEP. Linux compares hook events, matchers, actions and full commands, and reader names, programs and arguments. The expected roster comes from each verified archive’s shipped templates and the runner’s launch table. Source changes across releases need a versioned exception. The same-release hook byte comparison still runs. Windows retains its same-render proof. |
+| Test-KernelUpgrade 189–232 | Update the marker, switch A → B → A → B, and re-read registrations after removing A before repair | Linux and Windows | A | KEEP. Linux checks each active version and requires the archive-derived roster at each registration checkpoint. Reader arguments name the Library being checked. Windows retains its installer-specific refresh. |
+| Test-InstallOnboarding 51–54 | Ordinary fresh completion, marker, cleared pending and no staging | Windows | — | RETIRE. Section 130 fresh install checks the marker, receipt and absence of staging. |
+| Test-InstallOnboarding 55–61 | Same-version refusal and repair reusing a single version | Windows | — | RETIRE. Section 130 checks refusal, unchanged current record, repair and one version directory. |
+| Test-InstallOnboarding 52–54 | Place across actual volumes | Windows | — | KEEP. Windows must stage on another volume with the shipped installer. |
+| Test-InstallOnboarding 62–72 | Fresh undo with no previous target, then no program or Library marker | Windows | — | KEEP. Windows must use the measured version with no prior install. It checks relinquished ownership, the rerun’s `-Resume` choices and cleared pending state after undo. |
+| Test-InstallOnboarding 73–77 | Finish after placement from the frozen plan | Windows | — | KEEP. Windows checks the marker and cleared receipt after a placed fault. |
+| Test-InstallOnboarding 78–84 | Refuse undo before a plan and restart on finish | Windows | A for replacement assertion | RETIRE. Section 130 checks staged upgrade undo refusal and finish with no staging or pending. |
+| Test-InstallOnboarding 78–84 | Finish a staged fresh installation and create its requested Library | Windows | — | KEEP. Windows checks the fresh Library marker; section 130's staged fault occurs during upgrade. |
+| Test-InstallOnboarding 85–88, 94–96, 97–99 | Dry run writes nothing; JSON yields a plan and applying it yields a single result | Windows | — | RETIRE. Section 130 checks untouched program and Library, one plan with rows and a single installed result matching its plan ID; section 132 checks shipped PowerShell JSON plan application. |
+| Test-InstallOnboarding 93 | Missing plan ID refuses without writing | Windows | — | KEEP. Windows exercises the shipped script refusal. |
+| Test-InstallOnboarding 103 | Occupied program root is refused without writes | Windows | — | KEEP. Windows exercises the nonempty root with a reader file. |
+| Test-InstallOnboarding 102–114 | Live process blocks; reused PID with wrong start time permits finish | Windows | — | KEEP. Windows checks both process identities and recovery. |
+| Test-InstallOnboarding 115–121 | Conflicting same-version stamp refuses, active version unchanged; no pending receipt | Linux and Windows | — | KEEP. Linux checks reason and active record; Windows checks no pending receipt. |
+| Test-InstallProof 67–80 | Actual 1.0.0 migration, Codex render refresh and doctor | Windows | Shipped 1.0.0 | KEEP. Windows runs the actual old installation and verifies the new registrations. |
+| Test-InstallProof 82–103 | Repair and uninstall refuse a held seat by name | Windows | Shipped 1.0.0 as setup | KEEP. Windows checks both refusals on the migrated Library. |
+| Test-InstallProof 105–127 | Adopt legacy archive, preserve reader files and remove owned registrations; deny-delete failure followed by recovery | Windows | Shipped 1.0.0 and its archive | KEEP. Windows checks real sharing denial, pending receipt, resumed cleanup and reader data survival. |
+| Test-InstallProof 129–138 | Without archive, list legacy tree as unrecognised and preserve it during uninstall | Windows | Shipped 1.0.0 | KEEP. Windows verifies the preview and actual retained executable. |
+| Test-InstallProof 140–150 | Standalone no-finisher exit and cancel handshake | Windows | — | RETIRE. Sections 116 and 134 check nonzero uninstall and cancellation handshake. |
+| Test-InstallProof 145–154 | Refusal message, immediate pending operation and no deletion by a late finisher | Windows | — | KEEP. Windows checks the refusal text, reads `pending.operation` immediately and invokes the late finisher. |
+| Test-InstallProof 155–156 | Ordinary resume finish removes the program | Windows | — | RETIRE. Section 134 checks completed resume and program removal. |
+| Test-InstallLifecycle 41–46 | Fresh A installs as a separate verdict | Windows | A | RETIRE. Section 130 verifies fresh installation and current target. Keep A's installation as setup for the shipped two-version check. |
+| Test-InstallLifecycle 47–54 | Undo an activated upgrade, restoring old record and hook bytes | Windows | A | RETIRE. Section 130 compares old record and hook bytes and checks removal of B. |
+| Test-InstallLifecycle 55–60 | Shipped upgrade and green doctor with current registrations | Linux and Windows | A | KEEP. Linux verifies discovery, active versions and explicit init. Windows verifies the shipped PowerShell upgrade and automatic refresh. |
+| Test-InstallLifecycle 61–69 | Recover an interrupted rollback | Windows | A | KEEP. Windows checks refusal of a second rollback before recovery, current restored to B, shim retained and pending cleared. |
+| Test-InstallLifecycle 70–74 | Roll back and run the older doctor before re-init | Linux and Windows | A | KEEP. Linux explicitly verifies A and requires zero doctor failures on B's Library. Windows keeps the rollback command path. |
+| Test-InstallLifecycle 75–93 | Preview and apply uninstall after rollback, preserving the Library and reader hook | Windows | A | KEEP. Windows checks program-file and registration plans, applied removal, reader hook and Library survival. |
+| Test-InstallLifecycle 82–88 | Ordinary finisher success independent of rollback | Windows | — | RETIRE. Sections 116 and 134 check finisher completion and cleanup; section 150 checks successful finisher completion and owned removal. |
+
 #### Notes
 
 - **There are 29 files, not 28:** 25 `Test-*` and 4 `Invoke-*`. `d2efcf1` has the same 29, so the plan's "24 `Test-*` suites" undercounts by one.

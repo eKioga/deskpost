@@ -33,7 +33,8 @@ import { answerReaderTool, readerContext, readerEnvelope, readerRejectionPrefix 
 import { homeDirectory, markerField, readMarker, resolveWorkspace, toWorkspaceRoot } from './workspace.ts';
 import { programRoot } from './programroot.ts';
 import type { PsJsonValue } from './psjson.ts';
-import { enabledClaudePluginHooks, HOOK_VERB_FOR_SCRIPT, hookEntryText, namesHook, RECOGNISES_HOOK_VERBS } from './hookregistry.ts';
+import { enabledClaudePluginHooks } from './hookregistry.ts';
+import { entryInvocation, isKernelBinary, sourceKernelScript } from './machine.ts';
 
 const TOOLS: PsJsonValue[] = [
   { name: 'read_book_catalog', description: "place is where the Book is; location is the same argument. Read the AI Library Book Catalog: the shared collection, the local Shelf, both, or the shared ARCHIVE. The adapter returns shared content only when the response is the exact canonical catalog record. discover_book_pages covers archived Books and labels every archived hit ARCHIVED, so this listing is the archive's own index rather than the only way to find one; each Discovery answer states which archives it searched.", inputSchema: { type: 'object', additionalProperties: false, properties: { location: { type: 'string', enum: ['shared', 'shelf', 'all', 'archive', 'collection', 'shared-archive'], description: "Which collection to list. Defaults to all. Use archive to list Books retired from the shared collection. On a local Library collection is its own collection, and shared and shared-archive are its Basic Memory connection's, once one is set up." } } } },
@@ -129,35 +130,29 @@ function asString(value: unknown): string {
 
 // --- the launch check (Test-LaunchSettings) -----------------------------------------------------------------
 
-const LAUNCH_REQUIRED = ['Guard-BasicMemoryRead.ps1', 'Guard-ShelfBookRead.ps1'];
+const LAUNCH_REQUIRED = ['basic-memory-read', 'shelf-read'] as const;
 
-/** `Get-RegisteredHookScript`: every `*.ps1` a hook's command or args names. */
-function registeredHookScripts(settings: unknown): string[] {
-  const names: string[] = [];
+/** Which required kernel hook verbs this settings tree registers. */
+function registeredLaunchHooks(settings: unknown): Set<string> {
+  const verbs = new Set<string>();
   const hooks = property(settings, 'hooks');
-  if (!hooks.found || hooks.value === null || typeof hooks.value !== 'object') return names;
+  if (!hooks.found || hooks.value === null || typeof hooks.value !== 'object') return verbs;
   for (const blocks of Object.values(hooks.value as Record<string, unknown>)) {
     for (const block of Array.isArray(blocks) ? blocks : [blocks]) {
       const inner = property(block, 'hooks');
       if (!inner.found) continue;
       for (const hook of Array.isArray(inner.value) ? inner.value : [inner.value]) {
-        if (hook === null || hook === undefined) continue;
-        for (const fieldName of ['command', 'args']) {
-          const value = property(hook, fieldName);
-          if (!value.found) continue;
-          for (const item of Array.isArray(value.value) ? value.value : [value.value]) {
-            for (const match of asString(item).matchAll(/[^\\/]+\.ps1/g)) names.push(match[0]);
-          }
-        }
-        // A hook spelled as the binary's verb (S42) stands for its script.
-        if (RECOGNISES_HOOK_VERBS) {
-          const text = hookEntryText(hook);
-          for (const script of Object.keys(HOOK_VERB_FOR_SCRIPT)) if (!text.toLowerCase().includes(script.toLowerCase()) && namesHook(text, script)) names.push(script);
+        const invocation = entryInvocation({ command: property(hook, 'command').value, args: property(hook, 'args').value });
+        if (invocation === null) continue;
+        const args = sourceKernelScript(invocation) !== null ? invocation.args.slice(1)
+          : isKernelBinary(invocation.program) ? invocation.args : [];
+        for (const verb of LAUNCH_REQUIRED) {
+          if (args[0]?.toLowerCase() === 'hook' && args[1]?.toLowerCase() === verb) verbs.add(verb);
         }
       }
     }
   }
-  return names;
+  return verbs;
 }
 
 /** `Test-LaunchSettings`: the faults a launch into this `.claude` owes the reader, on stderr. */
@@ -170,8 +165,8 @@ export function launchSettingsFaults(stateDirectory: string): string[] {
     });
     // THE ENABLED PLUGIN'S HOOKS ARE REGISTERED HOOKS (S42); the workspace is the state directory's parent.
     const plugin = enabledClaudePluginHooks(path.dirname(stateDirectory), homeDirectory());
-    const pluginNames = plugin !== null && plugin.tree !== null ? registeredHookScripts(plugin.tree) : [];
-    if (files.length === 0 && pluginNames.length === 0) return ['no .claude/settings.json or settings.local.json found'];
+    const pluginHooks = registeredLaunchHooks(plugin?.tree);
+    if (files.length === 0 && pluginHooks.size === 0) return ['no .claude/settings.json or settings.local.json found'];
     const parsed = new Map<string, unknown>();
     for (const name of files) {
       const text = fs.readFileSync(path.join(stateDirectory, name), 'utf8').replace(/^﻿/, '');
@@ -182,13 +177,13 @@ export function launchSettingsFaults(stateDirectory: string): string[] {
       }
     }
     if (faults.length) return faults;
-    const registered = new Map<string, string[]>();
-    for (const [name, tree] of parsed) registered.set(name, registeredHookScripts(tree));
-    const effective = [...[...registered.values()].flat(), ...pluginNames].map((name) => name.toLowerCase());
-    for (const hook of LAUNCH_REQUIRED) if (!effective.includes(hook.toLowerCase())) faults.push(`guard hook not registered: ${hook}`);
+    const registered = new Map<string, Set<string>>();
+    for (const [name, tree] of parsed) registered.set(name, registeredLaunchHooks(tree));
+    const effective = new Set([...pluginHooks, ...[...registered.values()].flatMap((verbs) => [...verbs])]);
+    for (const verb of LAUNCH_REQUIRED) if (!effective.has(verb)) faults.push(`guard hook not registered: hook ${verb}`);
     if (parsed.has('settings.local.json') && property(parsed.get('settings.local.json'), 'hooks').found) {
-      const local = (registered.get('settings.local.json') ?? []).map((name) => name.toLowerCase());
-      const shadowed = LAUNCH_REQUIRED.filter((hook) => !local.includes(hook.toLowerCase()));
+      const local = registered.get('settings.local.json');
+      const shadowed = LAUNCH_REQUIRED.filter((verb) => !local?.has(verb)).map((verb) => `hook ${verb}`);
       if (shadowed.length) faults.push(`settings.local.json declares its own hooks block and does not register: ${shadowed.join(', ')}`);
     }
   } catch (error) {

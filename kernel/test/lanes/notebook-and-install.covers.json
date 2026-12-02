@@ -32,7 +32,8 @@
       "kernel/src/checkpoint.ts"
     ],
     "1608": [
-      "kernel/src/checkpoint.ts"
+      "kernel/src/checkpoint.ts",
+      "kernel/src/sharedwrite.ts"
     ],
     "1609": [
       "kernel/src/cli.ts"
@@ -73,10 +74,17 @@
     "1625": ["kernel/src/skillcopy.ts", "kernel/src/init.ts", "kernel/src/human.ts", "kernel/src/checkpoint.ts"],
     "1627": ["kernel/src/deskcontext.ts"],
     "1626": ["kernel/src/checkpoint.ts", "kernel/src/checkpointverb.ts", "kernel/src/cli.ts"],
+    "1628": ["kernel/src/checkpoint.ts"],
+    "1629": ["kernel/src/checkpoint.ts"],
+    "1630": ["kernel/src/checkpoint.ts"],
+    "1631": ["kernel/src/checkpoint.ts"],
     "1640": ["kernel/src/init.ts"],
-    "1641": ["kernel/src/init.ts", "kernel/src/installs.ts"],
+    "1641": ["kernel/src/init.ts", "kernel/src/installs.ts", "kernel/src/setup.ts", "kernel/src/install.ts"],
     "1642": ["kernel/src/init.ts", "kernel/src/doctor.ts"],
     "1643": ["kernel/src/init.ts"],
-    "1644": ["kernel/src/checkpoint.ts"]
+    "1644": ["kernel/src/checkpoint.ts"],
+    "1645": ["kernel/src/init.ts"],
+    "1646": ["kernel/src/doctor.ts", "kernel/src/notebook.ts", "kernel/src/seat.ts"],
+    "1647": ["kernel/src/compile.ts"]
   }
 }

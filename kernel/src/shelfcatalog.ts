@@ -161,7 +161,7 @@ export function shelfCatalogText(workspace: string, programRoot: string): string
   if (inventory.unlisted.length) {
     refuse(
       `${inventory.unlisted.length} Book directory(ies) under shelf/ carry no ${ENTRY_NAME} and so cannot be listed: ` +
-        `${inventory.unlisted.join(', ')}. Run tools/ShelfCatalog.ps1 -Migrate -WorkspacePath . to split an old shelf/_catalog.md into entry files.`,
+        `${inventory.unlisted.join(', ')}.`,
     );
   }
   return header + inventory.entries.map((entry) => '\n' + entry.text).join('');

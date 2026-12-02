@@ -136,13 +136,13 @@ export function scanMoveHolders(roots: string[], processes: MoveProcess[]): Hold
   return result;
 }
 
-async function inspectMoveBlockers(operation: 'move' | 'rollback' | 'resume', options: MoveOptions, prepared?: Awaited<ReturnType<typeof movePlan>>, journal?: MoveJournal) {
+async function inspectMoveBlockers(operation: 'move' | 'rollback' | 'resume', options: MoveOptions, prepared?: { root: string; vault: string | null; reasons: string[]; warnings: string[] }, journal?: MoveJournal) {
   const blockers: Blocker[] = [], addReason = (detail: string) => blockers.push({ kind: 'reason', name: 'Library', detail, fix: detail.split('; ').slice(1).join('; ') || 'Check the named path or record, repair it, then run the preview again.' });
   let roots: string[] = [], insideVault = false;
   if (operation === 'move') {
     try {
       const plan = prepared ?? await movePlan(options, undefined, false);
-      roots = [plan.root]; insideVault = plan.recorded.vault !== null;
+      roots = [plan.root]; insideVault = plan.vault !== null;
       for (const reason of plan.reasons) addReason(reason);
       for (const warning of plan.warnings) if (warning.includes('close each session first')) addReason(warning);
     } catch (error) {
@@ -178,7 +178,9 @@ async function inspectMoveBlockers(operation: 'move' | 'rollback' | 'resume', op
       else if (process.platform === 'win32' && !nativeProcessCalls()) {
         // Source callers use the same compiled move preview, which owns the native APIs. There is no second command surface.
         const executable = runInstalledProcess(null);
-        const args = ['library', 'move', ...(operation === 'move' ? [options.destination!] : [`--${operation}`, options[operation]!]), '--workspace', roots[0]!, '--preflight', '--json', ...(options.registryRoot ? ['--registry-root', options.registryRoot] : [])];
+        const target = operation === 'move' ? [options.destination!] : [`--${operation}`, journal!.run_id];
+        const registryRoot = journal?.registryRoot ?? options.registryRoot;
+        const args = ['library', 'move', ...target, '--workspace', roots[0]!, '--preflight', '--json', ...(registryRoot ? ['--registry-root', registryRoot] : [])];
         const child = spawnSync(executable, args, { encoding: 'utf8', windowsHide: true, timeout: 60000, maxBuffer: 64 * 1024 * 1024 });
         if (child.error) throw child.error;
         if (![0, 3].includes(child.status ?? -1)) throw new Error(child.stderr || 'The compiled holder reader refused');
@@ -206,7 +208,11 @@ export async function moveBlockers(operation: 'move' | 'rollback' | 'resume', op
   return (await inspectMoveBlockers(operation, options)).blockers;
 }
 
-const blockerText = (blockers: Blocker[]) => blockers.map(row => `${row.detail}: ${row.fix}`).join('\n');
+export function moveBlockerText(row: Blocker, separator = ': '): string {
+  if (row.kind === 'reason' && row.detail.endsWith('; ' + row.fix)) return row.detail;
+  return row.detail + separator + row.fix;
+}
+const blockerText = (blockers: Blocker[]) => blockers.map(row => moveBlockerText(row)).join('\n');
 type ManifestEntry = { relative: string; type: 'file' | 'folder'; size: number; sha256: string };
 const digest = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 const within = (child: string, parent: string) => {
@@ -265,8 +271,7 @@ async function journalManifest(root: string): Promise<ManifestEntry[]> {
 }
 
 const displayPath = (value: string) => value.replace(/[\u0000-\u001f\u007f]/g, character => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0').toUpperCase());
-async function movePlan(options: MoveOptions, barrierRun?: string, includeWarnings = true) {
-    const started = performance.now();
+async function moveInputs(options: MoveOptions, barrierRun?: string) {
     const destination = options.destination ?? '';
     if (!destination) throw new Error('Run deskpost library move <destination> --preflight [--workspace <path>] [--json].');
     if (!path.isAbsolute(destination) || (process.platform === 'win32' && !/^[a-z]:[\\/]/i.test(destination))) throw new Error('Give a full path, such as P:\\dev\\Deskpost\\Library.');
@@ -299,6 +304,11 @@ async function movePlan(options: MoveOptions, barrierRun?: string, includeWarnin
     const reasons: string[] = [];
     if (!pathExists(path.join(root, 'internal'))) reasons.push(`${path.join(root, 'internal')} is missing; create it as an empty folder, then run the preview again`);
     else if (fs.lstatSync(path.join(root, 'internal')).isSymbolicLink() || !fs.statSync(path.join(root, 'internal')).isDirectory()) reasons.push(`${path.join(root, 'internal')} is not a folder; move it aside and create an empty folder named internal, then run the preview again`);
+    return { root, target, ancestor, reasons, warnings };
+}
+async function movePlan(options: MoveOptions, barrierRun?: string, includeWarnings = true) {
+    const started = performance.now();
+    const { root, target, ancestor, reasons, warnings } = await moveInputs(options, barrierRun);
     const sourceManifest = (await manifest(root, reasons, options.control));
     const recorded = recordedPaths(root, options.registryRoot, target, reasons);
     if (includeWarnings) {
@@ -315,7 +325,7 @@ async function movePlan(options: MoveOptions, barrierRun?: string, includeWarnin
     const room = free >= BigInt(Math.max(bytes, expectedManifest.reduce((sum, row) => sum + row.size, 0)));
     if (!room) reasons.push(`${displayPath(ancestor)} has insufficient free space; free space or choose another destination, then run the preview again`);
     const planId = digest(JSON.stringify({ root, target, sourceManifest, pointers: recorded.pointers.map(({ file, sha256, occurrences, ambiguous, newBytes }) => ({ file, sha256, occurrences, ambiguous, output: newBytes ? digest(newBytes) : null })) }));
-    return { root, target, sourceManifest, expectedManifest, recorded, warnings, reasons, bytes, room, free: Number(free), planId, seconds: (performance.now() - started) / 1000 };
+    return { root, target, sourceManifest, expectedManifest, recorded, vault: recorded.vault, warnings, reasons, bytes, room, free: Number(free), planId, seconds: (performance.now() - started) / 1000 };
 }
 
 type SavedPointer = { file: string; before: string; after: string; priorSha: string; outputSha: string };
@@ -506,10 +516,10 @@ function moveValue(journal: MoveJournal): MoveResult {
     humanText: `Moved. The Library is now at ${journal.target}\n${things.length ? 'Things for you:\n' + things.map((line, index) => `${index + 1}. ${line}`).join('\n') : 'Nothing left for you to do.'}\nThe old folder is kept at ${journal.aside}.\nOnce all is well: deskpost library move --clean-up` };
 }
 
-export async function moveLibrary(options: MoveOptions): Promise<MoveResult> {
+export async function moveLibrary(options: MoveOptions, interactiveMove = false): Promise<MoveResult> {
   if (options.cleanup) return cleanupMove(options);
   if (options.resume || options.rollback) return (await recoverMove(options));
-  if (options.preflight) return (await previewLibraryMove(options));
+  if (options.preflight) return (await previewLibraryMove(options, interactiveMove));
   if (!options.userConfirmed) return { refusal: `run the preview first: deskpost library move ${options.destination ?? '<destination>'} --preflight`, value: null };
   let journal: MoveJournal | undefined;
   const requestedControl = options.control ?? silentControl;
@@ -523,14 +533,25 @@ export async function moveLibrary(options: MoveOptions): Promise<MoveResult> {
     },
   } };
   try {
-    const selectedPlan = await movePlan(options, undefined, false);
-    options = { ...options, workspace: selectedPlan.root };
-    const inspection = await inspectMoveBlockers('move', options, selectedPlan);
+    const inputs = await moveInputs(options);
+    options = { ...options, workspace: inputs.root };
+    const inspection = await inspectMoveBlockers('move', options, { ...inputs, vault: obsidianVault(inputs.root) });
     if (requestedControl.cancelled()) throw new MoveCancellation();
-    if (inspection.blockers.length) throw new Error(blockerText(inspection.blockers));
-    const plan = (await movePlan(options, undefined, false));
+    if (inspection.blockers.length) {
+      if (interactiveMove) return { refusal: null, value: { state: 'held', blockers: inspection.blockers, written: false }, exitCode: 3 };
+      throw new Error(blockerText(inspection.blockers));
+    }
+    options.control?.progress({ phase: 'prepare' });
+    const plan = await movePlan(options, undefined, false);
     if (within(fs.realpathSync.native(process.cwd()), fs.realpathSync.native(plan.root))) throw new Error(`run it from a folder outside ${plan.root}`);
-    if (plan.reasons.length) throw new Error(plan.reasons.join('\n'));
+    if (plan.warnings.length) {
+      const inspection = await inspectMoveBlockers('move', options, plan);
+      throw new Error(blockerText(inspection.blockers));
+    }
+    if (plan.reasons.length) {
+      await inspectMoveBlockers('move', options, plan);
+      throw new Error(plan.reasons.join('\n'));
+    }
     if (options.planId !== plan.planId) throw new Error('the Library changed since the preview; run the preview again');
     const registryFile = registryPath(options.registryRoot), registryBefore = fs.readFileSync(registryFile);
     const registryDocument = JSON.parse(registryBefore.toString('utf8')) as { workspaces: { path: string; id: string }[] };
@@ -655,10 +676,16 @@ export function moveThingsForYou(options: { destination: string; source?: string
     else if (row.ambiguous) add(`${file}: ${row.ambiguous} places still name the old folder. ${row.reason ?? 'Check these lines and change what needs the new folder.'}`);
     else if (row.reason) add(`${file}: ${row.reason}`);
   }
+  const orcaDirectory = process.env['APPDATA'] && path.join(process.env['APPDATA'], 'orca');
   for (const line of options.listed ?? []) {
     const drift = /^(.+?): changed (?:since|after) /.exec(line);
-    if (drift) { add(`${drift[1]} changed during the move and was left alone; check it names the new folder.`); continue; }
     const ambiguous = /^(.+?): (\d+) ambiguous occurrences; (.*)$/.exec(line);
+    const listedFile = drift?.[1] ?? ambiguous?.[1];
+    if (listedFile && orcaDirectory && path.relative(orcaDirectory, path.dirname(listedFile)) === '' &&
+      /^(?:orca-usage-worktree-history|terminal-reattach-paint)\.json$/i.test(path.basename(listedFile))) {
+      add(`Open ${options.destination} in Orca.`); continue;
+    }
+    if (drift) { add(`${drift[1]} changed during the move and was left alone; check it names the new folder.`); continue; }
     if (/\.db:/.test(line) && line.includes('Orca')) { add(`Open ${options.destination} in Orca.`); continue; }
     if (ambiguous) {
       const file = options.source && within(ambiguous[1]!, options.source) ? path.join(options.destination, path.relative(options.source, ambiguous[1]!)) : ambiguous[1]!;
@@ -674,7 +701,7 @@ function plainMovePreview(value: any, command: string, uninspectable = 0): strin
   const lines = [`Move the Library: ${value.ready ? 'ready.' : 'not ready yet.'}`, 'From  ' + (value.workspace ?? value.source), 'To    ' + value.destination];
   if (typeof value.files === 'number') lines.push(`${value.files} files, ${value.bytes.toLocaleString('en-US')} bytes; ${value.destination_free_bytes.toLocaleString('en-US')} bytes free.`);
   if (value.obsidian_vault) lines.push('It leaves your Obsidian vault ' + value.obsidian_vault + '.');
-  if (value.blockers?.length) lines.push('Close or fix these first:', ...value.blockers.map((row: Blocker, index: number) => `${index + 1}. ${row.name}: ${row.detail}. ${row.fix}`));
+  if (value.blockers?.length) lines.push('Close or fix these first:', ...value.blockers.map((row: Blocker, index: number) => `${index + 1}. ${row.name}: ${moveBlockerText(row, '. ')}`));
   if (uninspectable) lines.push(`${uninspectable} programs could not be checked.`);
   lines.push('Nothing was written in the Library. More detail: add --details');
   if (value.ready) lines.push(command);
@@ -693,8 +720,9 @@ export async function runLibraryMoveCommand(options: MoveOptions, screen: { term
     try {
       // The source question owns input before the controller, and its answer binds the entire run.
       const resolved = options.cleanup || options.resume || options.rollback ? options : { ...options, workspace: await resolveMoveWorkspace(options) };
-      const result = await new MoveSession({ check: selected => moveLibrary({ ...resolved, cleanupSelected: options.cleanup ? selected ?? [] : undefined, preflight: true }),
-        apply: (planId, control, selected) => moveLibrary({ ...resolved, cleanupSelected: options.cleanup ? selected : undefined, preflight: false, userConfirmed: true, planId, control }) }, screen).run();
+      const newMove = !options.cleanup && !options.resume && !options.rollback;
+      const result = await new MoveSession({ check: selected => moveLibrary({ ...resolved, cleanupSelected: options.cleanup ? selected ?? [] : undefined, preflight: true }, newMove),
+        apply: (planId, control, selected) => moveLibrary({ ...resolved, cleanupSelected: options.cleanup ? selected : undefined, preflight: false, userConfirmed: true, planId, control }, newMove) }, { ...screen, prepareOnProgress: newMove }).run();
       return { ...result, screenShown: true };
     } catch (error) {
       if (error instanceof MoveCancellation) return { refusal: null, value: { state: 'cancelled', written: false }, humanText: 'Cancelled. Nothing was moved.', exitCode: 130 };
@@ -1005,7 +1033,7 @@ async function recoverMove(options: MoveOptions): Promise<MoveResult> {
   }
 }
 
-export async function previewLibraryMove(options: MoveOptions): Promise<MoveResult> {
+export async function previewLibraryMove(options: MoveOptions, interactiveMove = false): Promise<MoveResult> {
   const no = (refusal: string) => ({ refusal, value: null });
   const destination = options.destination ?? '';
   if (!destination) return no('Run deskpost library move <destination> --preflight [--workspace <path>] [--json].');
@@ -1014,6 +1042,11 @@ export async function previewLibraryMove(options: MoveOptions): Promise<MoveResu
   }
   if (!options.preflight) return no(`run the preview first: deskpost library move ${destination} --preflight`);
   try {
+    if (interactiveMove) {
+      const inputs = await moveInputs(options);
+      const inspection = await inspectMoveBlockers('move', options, { ...inputs, vault: obsidianVault(inputs.root) });
+      if (inspection.blockers.length) return { refusal: null, value: { workspace: inputs.root, destination: inputs.target, ready: false, blockers: inspection.blockers }, exitCode: 3, uninspectable: inspection.scan.uninspectable };
+    }
     const plan = (await movePlan(options));
     const inspection = await inspectMoveBlockers('move', options, plan);
     const { root, target, recorded } = plan;
@@ -1087,7 +1120,7 @@ function recordedPaths(root: string, registryRoot?: string, destination = root, 
   for (const relative of ['.mcp.json', '.codex/config.toml', '.codex/hooks.json', '.claude/settings.json', '.claude/settings.local.json']) {
     inspect('Library configuration', path.join(root, relative), 'program');
   }
-  walkAgents(path.join(root, '.agents'));
+  for (const relative of ['.agents', '.claude/skills']) walkAgents(path.join(root, relative));
   const home = homeDirectory();
   for (const relative of ['.claude/settings.json', '.claude.json', '.codex/config.toml']) inspect('Home configuration', path.join(home, relative), 'eric');
   if (process.platform === 'win32' && process.env['APPDATA']) {

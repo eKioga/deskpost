@@ -137,7 +137,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
     row: 'S52',
   },
   book: {
-    summary: 'Add a page to an open curated Book (or a raw/ batch as its sources/ pages), correct one of its pages in place, keep its source list, rebuild its reader map, or graduate a Notebook topic into one.',
+    summary: 'Add a page to an open curated Book (or a raw/ batch as its sources/ pages), correct one of its pages in place, keep its source list, rebuild its reader map, or graduate a Notebook topic into one. Create a Shelf Book with deskpost shelf new.',
     // ONE CLAUSE PER ACTION (S71 row 10), each listing its own parser's flags, so `book <action> --help` shows it.
     usage:
       'library book add-page <slug> <page> (--content-path <f> | --body <text>) [--title <t>] [--seat <s>] [--preflight]; ' +
@@ -184,10 +184,10 @@ export const VERBS: Record<string, VerbDeclaration> = {
     // --answers, --routes and --for-department (S98) were accepted and named in no usage (kickoffs/s106 row 6a).
     usage:
       'library capture <book> [--title <t>] (--body <b> | --content-path <file>) [--why no-seat|no-home|needs-yes|reset-imminent|for-seat] ' +
-      '[--supersedes notes/<page>] [--for <seat> | --for-department <department>] [--library <id-or-card>] [--answers notes/<page>] [--routes notes/<page>] [--go <words>] [--local]',
+      '[--supersedes notes/<page>] [--for <seat> | --for-department <department>] [--library <id-or-card>] [--answers notes/<page>] [--routes notes/<page>] [--go <words>] [--local] [--preflight] [--workspace <path>]',
     details: {
       '*': [
-        "--title defaults to the body's H1 and is required when the body has none.",
+        "--title defaults to the body's H1 and is required when the body has none. The heading must start the body.",
         '--for names one seat a letter is for; --for-department names a department, and any seat in it may answer.',
         "--answers notes/<page> closes an open letter and links a follow-up to a closed one; --routes notes/<page> hands it on to the seat --for names and closes it. --answers writes to the letter's first asker, so leave out --for and --for-department.",
         'A partial answer, or an answer to a reopened letter, is a new letter --for the asker, not --answers.',
@@ -264,8 +264,8 @@ export const VERBS: Record<string, VerbDeclaration> = {
     row: 'S17',
   },
   desk: {
-    summary: "What is on this seat's Desk, and one line per other seat.",
-    usage: 'library desk [open|close|clear] [book|project <slug>] [--location collection|shelf|shared] [--shelf archive] [--seat <name>] [--json]',
+    summary: "What is on this seat's Desk, and one line per other seat, always as JSON.",
+    usage: 'library desk [open|close|clear] [book|project <slug>] [--location collection|shelf|shared] [--shelf archive] [--seat <name>]',
     actions: ['clear', 'close', 'open'],
     positional: false,
     arguments: {
@@ -447,7 +447,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
         "A read-only action; the Hub must exist and be open on this seat's Desk. Plain text by default, --json for records.",
       ],
       edit: [
-        'Every column-zero entry in ## Now starts with - [ ] or - [x].',
+        'Every column-zero list entry in ## Now starts with - [ ] or - [x].',
         'Modes:',
         "  add-section      --section <s> --content-path <f>: a new level-two section at the page's end.",
         '  append-section   --section <s> --content-path <f>: lines added at the end of an existing section.',
@@ -554,52 +554,49 @@ export const VERBS: Record<string, VerbDeclaration> = {
     row: 'S13',
   },
   audit: {
-    summary: 'The audit record: a target\'s revision now, an audit recorded against one, and which Books, Hubs and repos are due.',
-    // kickoffs/s112 ruling 5 (PLAN-seat-identity.md section 7): read-only but for `record`, which is ungated and appends
-    // one line to internal/audit-records.jsonl. No network: a repo is read with git rev-parse and git status only.
+    summary: 'Check revisions, record audits, list targets due for audit, or forget a missing repository.',
     usage:
       'library audit revision <target> [--json]; library audit record <target> --revision <r> --findings <n> [--report <page>] [--json]; ' +
-      'library audit due [--days <n>] [--json]; library audit balance <base> <tip> [--repo <path>] [--json]; library audit balance --since <date> [--tip <ref>] [--repo <path>] [--json]',
+      'library audit due [--days <n>] [--json]; library audit forget <target> [--json]; ' +
+      'library audit balance <base> <tip> [--repo <path>] [--json]; library audit balance --since <date> [--tip <ref>] [--repo <path>] [--json]',
     details: {
       balance: ['Reads a repository code balance setting and counts product, tests, tools and docs in a Git range; no Library needed.'],
       revision: [
-        'A target is shelf/<slug>, collection/<slug>, projects/<slug> or repo:<absolute path>. A Book is book:<generation>:<digest>',
-        'once its pages match its manifest, a Hub hub:<sha256>, a clean repo commit:<HEAD>; anything else is unknown, with why.',
+        'A target is shelf/<slug>, collection/<slug>, shared/<slug>, projects/<slug> or repo:<absolute path>.',
+        'A local Book revision comes from its manifest when its pages match. A shared Book revision comes from the last shared collection rebuild.',
+        'A Project Hub revision comes from its files, and a clean repository revision comes from its current commit.',
         'Take the revision before you start reading.',
       ],
-      record: ['Ungated: appends who audited, when, the revision read, the number of findings and the report page.'],
+      record: ['Records who audited, when, the revision read, the number of findings and the report page.'],
+      forget: ['Removes a repository whose folder is gone from the list of audit targets and preserves its audit history.'],
       due: [
         'Due: never audited and open on a Desk; or the last audit read a revision that had already moved on; or changed since',
         'the last audit and that audit is older than --days (default 30). A target whose revision is unknown is due: unknown.',
       ],
     },
-    actions: ['due', 'record', 'revision', 'balance'],
+    actions: ['due', 'forget', 'record', 'revision', 'balance'],
     positional: false,
     arguments: {
       revision: { positionals: 1 },
       record: { valued: ['revision', 'findings', 'report'], positionals: 1 },
       due: { valued: ['days'], positionals: 0 },
+      forget: { positionals: 1 },
       balance: { valued: ['repo', 'since', 'tip'], positionals: 2 },
     },
     ported: true,
     row: 'S112',
   },
   kickoff: {
-    summary: "Check a Kickoff file or which queued Kickoff opens first, decide whether a builder chains on, send a Kickoff on this seat's Hub to a seat in another Library, byte for byte, receive one onto this seat's Hub, or show every builder's run state.",
+    summary: "Check a Kickoff file or which queued Kickoff opens first, send a Kickoff on this seat's Hub to a seat in another Library, byte for byte, receive one onto this seat's Hub, or show every builder's run state.",
     // kickoffs/s159 rows 2 and 3 (PLAN-cross-office-build-loop.md steps 2.1 and 2.2); `check`, kickoffs/s174 row 2.
-    usage: 'library kickoff check <file> [--json] [--posted]; library kickoff check --open <id> [--json]; library kickoff next --context <percent|unknown> [--compacted] --json; library kickoff send kickoffs/<id> --library <id-or-card> --for <seat> [--json]; library kickoff receive notes/<letter page> [--json]; library kickoff status [--seat <name>] [--json]',
+    usage: 'library kickoff check <file> [--json] [--posted]; library kickoff check --open <id> [--json]; library kickoff next; library kickoff send kickoffs/<id> --library <id-or-card> --for <seat> [--json]; library kickoff receive notes/<letter page> [--json]; library kickoff status [--seat <name>] [--json]',
     details: {
       check: [
         "--posted checks a page already posted to a Hub: single-brace time placeholders are literal; without it, draft files need doubled braces.",
         "Judges a Kickoff file by docs/kickoff-template.md's rules, as hub edit does when it posts a kickoffs/ page, with the TRAIN id read from this Library's internal/train/register.json; it writes nothing. Exits 0 when complete, 1 naming each problem, 2 when the file cannot be read or a wrong word or flag is given.",
         "--open <id> takes no file: it reads this seat's own Hub and exits 0 only when Run <id> is the first pending Run pointer in ## Next, the one a builder's OPEN starts; otherwise 1, naming the first. A dev Hub queues up to three, run in page order.",
       ],
-      next: [
-        "Decides, after a Handback and its closeout, whether this builder starts the next queued Kickoff in the same session; it writes nothing.",
-        "It answers start with the next id only when the finished unit's Handback says Outcome: pushed or published, this session's closeout record is complete,",
-        "the next pending Run pointer's page hashes to the sha256 it carries, both Kickoffs say CHAIN: yes, and --context is below 60% or unknown, with no",
-        "--compacted; otherwise stop, naming the first condition that failed. --context takes a percent (42 or 42%) or unknown.",
-      ],
+      next: ["Each Kickoff ends at its handback. Eric starts the next with Run <id>. The command always answers stop."],
       send: [
         "Sends the page kickoffs/<id> of this seat's own Hub as a letter titled 'Kickoff: <id>' to one seat of another Library, in an",
         'envelope that carries its SHA-256 and byte count; nothing in it is filled or trimmed. A page over the proven size is refused.',
@@ -639,19 +636,19 @@ export const VERBS: Record<string, VerbDeclaration> = {
       '(--for <seat> [--routes notes/<page>] | --for-department <department> | --answers notes/<page>) [--library <id-or-card>] ' +
       '[--supersedes notes/<page>] [--tags <tags>] [--source-paths <paths>] [--source-project <project>] [--go <words>] [--preflight]',
     details: {
-      '*': ["--title defaults to the body's H1 and is required when the body has none.", 'capture letters --answers closes the letter it answers. An answer to a closed letter is a linked follow-up that leaves it closed.', 'For the letter doorbell and its Ring, use the library-help skill.'],
+      '*': ["--title defaults to the body's H1 and is required when the body has none. The heading must start the body.", 'capture letters --answers closes the letter it answers. An answer to a closed letter is a linked follow-up that leaves it closed.', 'For the letter doorbell and its Ring, use the library-help skill.'],
       list: [
-        'Use --sent to list pending letters this seat sent, with their recipients.',
+        'Use --sent to list pending letters this seat sent, with recipients, any remote Library identifier and the known delivery state (unsent, held, sent, refused or unknown).',
         'Use --closed to list closed letters newest first, optionally since a date or timestamp.',
         "Lists this seat's open letters in the letters Book (open on its Desk), oldest first: page, sender, capture time",
-        'and title. Open letters are exactly the letters letters close would close. Reopened letters are listed after them: answer with a new letter --for the asker, or close it with triage. It writes nothing.',
+        'and title. Reopened letters are listed after them: answer with a new letter --for the asker, or close it with triage. It writes nothing.',
         "A checked reader's go is marked in the list; JSON includes go and its typed time. It removes a wait for this seat's work, never a gate.",
         'capture letters --answers closes the letter it answers. An answer to a closed letter is a linked follow-up that leaves it closed.',
       ],
       close: [
-        'Closes a letter for this seat in the letters Book (open on its Desk): review: done, the reviewed: stamp, and',
+        'Closes a letter addressed to this seat or its own sent copy in the letters Book (open on its Desk): review: done, the reviewed: stamp, and',
         '--note as closed_note, one line saying what became of it. It needs no reader\'s yes and writes no note.',
-        'An unchanged letter this seat already closed succeeds without writing; other closed letters and letters carrying answered_by or routed_to refuse.',
+        'Closing a sent copy only updates this Library. An unchanged letter this seat already closed, directly or by answering, succeeds without writing. Reopened letters carrying answered_by or routed_to refuse.',
         'capture letters --answers closes the letter it answers. An answer to a closed letter is a linked follow-up that leaves it closed.',
       ],
     },
@@ -739,7 +736,8 @@ export const VERBS: Record<string, VerbDeclaration> = {
     // every letter in this Library's inbox filed exactly once by its delivery id, then moved to delivered/.
     details: {
       send: ['Sends each letter waiting in the outbox. A letter already at its path, or already delivered, with the same digest counts as sent; a different note there is a refusal, and nothing is overwritten.'],
-      check: ["Files each letter in this Library's inbox into the letters Book, once by its delivery id, then moves it to delivered/. Nothing is deleted."],
+      check: ["Files each letter in this Library's inbox into the letters Book, once by its delivery id, then moves it to delivered/. Nothing is deleted.",
+        "Reports outbox_unsent and its held subset outbox_held, with outbox_unsent_delivery_ids and outbox_held_delivery_ids, even offline. Use --send-first to try sending before checking."],
       status: ['Prints the cache from the last setup or check, with reports_triager (the Library Reports go to) and reports_triager_conflict.'],
     },
     actions: ['check', 'conflict', 'resolve', 'send', 'setup', 'status'],
@@ -930,7 +928,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
   seat: {
     summary: 'Seat creation, the claim by verified process identity, and binding.',
     usage:
-      'library seat <cards|defaults|describe|dirs|enter|rename|settings|start|status|retire> [<name>] [arguments]; library seat start <name> [--project <slug>] [--command claude|codex] ' +
+      'library seat <cards|context|defaults|describe|dirs|enter|rename|settings|start|status|retire> [<name>] [arguments]; library seat start <name> [--project <slug>] [--command claude|codex] ' +
       '[--session-id <id> | --resume <id>] [--plan-id <id>] [--no-launch] [--preflight] [-- <agent arguments>]; ' +
       'library seat start <name> --project <slug> [--template performer|orchestrator] [--department <slug>] [--role performer|orchestrator] ' +
       '[--card "<one line>"] [--open-book <shelf-slug-or-root>]... [--no-default-books] [--open-project <slug>]... [--inbound accept|hold|refuse|unset] [--preflight | --plan-id <id>]; ' +
@@ -949,21 +947,28 @@ export const VERBS: Record<string, VerbDeclaration> = {
       'library seat rename <old> <new> [--preflight | --user-confirmed --plan-id <id>] [--workspace <path>] [--json]; ' +
       'library seat rename (--resume <seat> | --rollback <seat>) [--workspace <path>] [--json]; ' +
       'library seat retire <name> (--preflight | --plan-id <id>); ' +
+      'library seat release <name> (--preflight | --plan-id <id>) [--workspace <path>]; ' +
       'library seat hold; ' +
+      'library seat context [--json]; ' +
       'library seat status [<name>] [--seat <name>] [--text] [--workspace <path>]',
     // Every one answers; `start` is the one launcher the main menu uses (S55, ADR-0059), and `hold` is the claim holder
     // `enter` spawns, never run by hand. `dirs` is the seat's own added folders (1.2.5, ADR-0061), and `settings` its
     // inbound policy (1.3.1, ADR-0062), both applied by `start`. `describe` sets a seat's department, role and card under
     // the reader's gate (1.3.8, ADR-0069), and `cards` lists them as the directory, computed and read only.
-    actions: ['cards', 'defaults', 'describe', 'dirs', 'enter', 'hold', 'rename', 'retire', 'settings', 'start', 'status'],
+    actions: ['cards', 'context', 'defaults', 'describe', 'dirs', 'enter', 'hold', 'release', 'rename', 'retire', 'settings', 'start', 'status'],
     positional: false,
     details: {
+      context: ['Read token usage for this Claude Code or Codex session.'],
       cards: [
         "--seat <name> shows the view that seat sees (its department and role decide it); without it, this seat's view.",
         '--all lists every seat and department, whatever --seat names.',
       ],
       retire: [
         'Retiring takes <seat> off the list. Its notes and desk are kept in an archive, but the menu cannot bring it back.',
+      ],
+      release: [
+        "Frees a seat stuck as orphaned on a stale record: its agent's start time cannot be read and no process list contains it.",
+        "A seat whose agent may still be running is refused. The binding is kept in internal/seat-bindings-released; the seat's Desk is untouched.",
       ],
       hold: ['internal: started by seat enter'],
       '*': ['hold is internal: started by seat enter.'],
@@ -973,6 +978,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
         'Undo a finished rename by renaming back to the seat\'s previous name.',
       ],
       start: [
+        'Create an active Project Hub before creating a seat. Use --project to name that Hub.',
         'A new seat: --template, --department, --role, --card, --open-book, --open-project and --inbound each need the plan_id its --preflight issued.',
         '--inbound accept lets other seats\' rings reach a new Claude Code seat at once; an existing seat takes it from seat settings.',
       ],
@@ -984,6 +990,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
       ],
     },
     arguments: {
+      context: { positionals: 0 },
       cards: { valued: ['seat'], boolean: ['all'], positionals: 0 },
       defaults: { valued: ['role', 'department', 'plan-id', 'seat'], internal: ['seat'], repeatable: ['book'], boolean: ['keep', 'preflight', 'user-confirmed'], positionals: 2 },
       describe: {
@@ -1007,6 +1014,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
       },
       rename: { valued: ['plan-id', 'resume', 'rollback'], boolean: ['preflight', 'user-confirmed'], positionals: 2 },
       retire: { valued: ['plan-id'], boolean: ['preflight'], positionals: 1 },
+      release: { valued: ['plan-id'], boolean: ['preflight'], positionals: 1 },
       settings: { valued: ['inbound', 'assistant', 'flags', 'clear-flags', 'pane', 'computer-use', 'plan-id'], boolean: ['preflight', 'reset-launch'], positionals: 1, passthrough: true },
       // EVERYTHING AFTER A BARE `--` IS THE AGENT'S, never checked. The two legacy names are read only to be refused.
       start: {
@@ -1026,7 +1034,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
     row: 'S14',
   },
   selftest: {
-    summary: 'The suites judged against a stated property rather than against PowerShell.',
+    summary: "This command is not ported yet. Run the automated kernel tests with `node test/run-parallel.ts` from the checkout's `kernel/` directory.",
     usage: 'library selftest <name> [--workspace <path>]',
     // The three the harness rows still name, each judged by a verdict a real session records. The four
     // concurrency and recovery actions were removed (S43): their rows are judged by kernel self-test sections
@@ -1082,6 +1090,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
       'library shared list-entry <slug> [--title <t>] [--summary <s>] [--collection <c>] --user-confirmed --plan-id <id>; ' +
       'library shared init (--preflight | --user-confirmed --plan-id <id>) [--seat <s>]; ' +
       'library shared add-page <slug> <page> --content-path <file> (--preflight | [--user-confirmed] --plan-id <id>) [--seat <s>]; ' +
+      'library shared refresh <slug> [--from-change <record-id> --base] (--preflight | --user-confirmed --plan-id <id>) [--seat <s>]; ' +
       'library shared replace-page <slug> <page> (--content-path <file> [--append-section <heading> | --add-section <heading>] | --from-change <record-id> (--base | --body)) (--preflight | [--user-confirmed] --plan-id <id>) [--seat <s>]; ' +
       'library shared remove-page <slug> <page> [--from-change <record-id>] (--preflight | --user-confirmed --plan-id <id>) [--seat <s>]; ' +
       'library shared catalog-line <slug> (--title <t> --summary <s> [--collection <c>] | --from-change <record-id> --base) (--preflight | [--user-confirmed] --plan-id <id>) [--seat <s>]; ' +
@@ -1103,10 +1112,14 @@ export const VERBS: Record<string, VerbDeclaration> = {
         'The change is recorded first under _deskpost/changes/<slug>/, the page is created only if it is still absent, and the new page is confirmed by listing.',
         'Without --user-confirmed, --plan-id applies only for a seat that maintains the Book under an upkeep grant (deskpost shared upkeep); the preview says confirmation_required: false and names it.',
       ],
+      refresh: [
+        "Recomputes the connected Book's page count and manifest digest from its live pages.",
+        'Preview with --preflight, then apply with --user-confirmed and its exact --plan-id. Use --from-change <record-id> --base to preview restoring a refresh.',
+      ],
       'replace-page': [
         "A local Library with shared writes on replaces one page of a shared Book over its Basic Memory connection.",
-        'The change is recorded first, and the page is replaced only while it is still the text the preview showed.',
-        "--append-section <heading> adds the file's lines to the end of that ## section, and --add-section <heading> adds a new ## section at the end of the page: the file holds the section's lines only, and nothing else on the page changes.",
+        'The change is recorded first, and the page is replaced only while it is still the text the preview showed. Supply the page body without frontmatter, or the reader\'s file with its frontmatter unchanged.',
+        "--append-section <heading> adds the file's lines to the end of that ## section or to the content under the page title, and --add-section <heading> adds a new ## section at the end of the page: the file holds the section's lines only, and nothing else on the page changes.",
         "--from-change <record-id> --base (or --body) writes that change record's base (or body) back as a new recorded change, and creates the page when it is absent.",
         'Without --user-confirmed, --plan-id applies only for a seat that maintains the Book under an upkeep grant (deskpost shared upkeep); the preview says confirmation_required: false and names it.',
       ],
@@ -1134,7 +1147,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
       ],
       upkeep: [
         "Grants upkeep of a shared Book this Library can name as made by deskpost shared new-book or promote: the seats named (or any seat of this Library) then add, replace and restore its pages, its Catalog line and its sources without the reader's yes for each write. Granting takes the reader's yes.",
-        "The grant is this Library's block in _deskpost/upkeep/<slug>.md; other Libraries' blocks are kept. --off removes only this Library's block with --plan-id alone. Removing a page or the sources, and making or promoting a Book, always need the reader's yes.",
+        "--seats replaces this Library's keeper list. The grant is this Library's block in _deskpost/upkeep/<slug>.md; other Libraries' blocks are kept. --off removes only this Library's block with --plan-id alone. Removing a page or the sources, and making or promoting a Book, always need the reader's yes.",
       ],
       reconcile: [
         "Reads a shared Book's change records and says which is current, superseded, not current (its text kept) or damaged, and which pages were changed outside Deskpost.",
@@ -1152,7 +1165,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
       restore: ["Restores an archived Book of this Library's collection, after a preview and the reader's yes; local only.", 'Never overwrites a Book.'],
       'list-entry': ["On a local Library, it sets the Book's one line in collection/books/README.md, and --plan-id is the plan_id the preflight issued.", 'Basic Memory attached route: retired on 1.0 servers.'],
     },
-    actions: ['add-page', 'archive', 'catalog-line', 'changes', 'get-page', 'init', 'list-entry', 'new-book', 'promote', 'reconcile', 'remove-page', 'replace-page', 'restore', 'sources', 'upkeep'],
+    actions: ['add-page', 'archive', 'catalog-line', 'changes', 'get-page', 'init', 'list-entry', 'new-book', 'promote', 'reconcile', 'refresh', 'remove-page', 'replace-page', 'restore', 'sources', 'upkeep'],
     positional: false,
     arguments: {
       // Both backends' names: a local Library reads `--kind` and `--plan-id`; Basic Memory's preflight reads neither.
@@ -1162,6 +1175,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
       'list-entry': { valued: ['title', 'summary', 'kind', 'collection', 'plan-id'], boolean: ['preflight', 'user-confirmed'], positionals: 1 },
       // The connection route's writers (kickoffs/s191 row 1; PLAN-many-libraries.md Stage 2 item 2), seated as basic-memory open is.
       'add-page': { valued: ['content-path', 'plan-id', 'seat', 'claim-token'], internal: ['claim-token'], boolean: ['preflight', 'user-confirmed'], positionals: 2 },
+      refresh: { valued: ['from-change', 'plan-id', 'seat', 'claim-token'], internal: ['claim-token'], boolean: ['base', 'preflight', 'user-confirmed'], positionals: 1 },
       'replace-page': { valued: ['content-path', 'append-section', 'add-section', 'from-change', 'plan-id', 'seat', 'claim-token'], internal: ['claim-token'], boolean: ['base', 'body', 'preflight', 'user-confirmed'], positionals: 2 },
       // The rest of 1.6.0's writers and its two readers (kickoffs/s192 row 1; PLAN-many-libraries.md r12 points 3 and 5).
       'remove-page': { valued: ['from-change', 'plan-id', 'seat', 'claim-token'], internal: ['claim-token'], boolean: ['preflight', 'user-confirmed'], positionals: 2 },
@@ -1505,14 +1519,14 @@ export function usageText(): string {
 }
 
 /**
- * The refusal an unported verb gives. It names the ledger row that carries it and the PowerShell
- * route that works today, because a refusal that only says "no" leaves the reader with nothing.
+ * The selftest refusal names its ledger row and points developers to the automated kernel tests.
+ * Live hook observations are recorded separately.
  */
 export function notPortedRefusal(verb: string): string {
   const declaration = VERBS[verb]!;
   return (
-    `library ${verb} is not ported yet: PLAN-public-release.md step 24 sequences it, and ${declaration.row} ` +
-    'is the ledger row that carries it. Its matrix rows mismatch until this answers. ' +
-    'Use the PowerShell helpers in tools/ until then.'
+    `library ${verb} is not ported yet (ledger row ${declaration.row}). ` +
+    'Run the automated kernel tests with `node test/run-parallel.ts` ' +
+    "from the checkout's `kernel/` directory."
   );
 }

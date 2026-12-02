@@ -9,8 +9,10 @@ import { deskEntriesForSeat, resolveSeatName } from './seatdesk.ts';
 
 type Item = { id: string; title: string; place: string; first_asked: string; source: string; status: 'open' | 'done' | 'dropped'; note: string; lane?: string; group?: string };
 /** A car's opening and arrival (kickoffs/s184): local dates; the front car is the one opened and not arrived. */
-export type Car = { place: string; opened: string; arrived: string | null; finish_line?: string; plan?: string };
-export type TrainRecord = { schema: 1; changed_at: string; changed_by: string; items: Item[]; cars?: Car[] };
+export type Car = { place: string; opened: string; arrived: string | null; finish_line?: string; plan?: string; opened_by?: string };
+/** A car's finish line set before it opens (kickoffs/s236 row 2): carried onto the car when it opens. */
+export type PlannedCar = { place: string; finish_line: string; plan?: string };
+export type TrainRecord = { schema: 1; changed_at: string; changed_by: string; items: Item[]; cars?: Car[]; planned_cars?: PlannedCar[] };
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const PLACE = /^(?:foundation|running|bucket:[12]|(?:car|lane):[a-z0-9][a-z0-9.-]*)$/;
 const line = (value: unknown): value is string => typeof value === 'string' && !/[\r\n\x00-\x1f\x7f]/.test(value);
@@ -44,10 +46,20 @@ export function readTrain(workspace: string): TrainRecord | null {
       if (!c || !line(c.place) || !CAR.test(c.place) || places.has(c.place) || !line(c.opened) || !date(c.opened)
         || (c.finish_line !== undefined && (!line(c.finish_line) || !c.finish_line.trim()))
         || (c.plan !== undefined && (!line(c.plan) || !c.plan.trim()))
+        || (c.opened_by !== undefined && (!line(c.opened_by) || !c.opened_by.trim()))
         || (c.arrived !== null && (!line(c.arrived) || !date(c.arrived) || c.arrived < c.opened))) throw new Error('The train register contains an invalid or duplicate car.');
       places.add(c.place);
     }
     if (r.cars.filter(c => c.arrived === null).length > 1) throw new Error('The train register has more than one open car.');
+  }
+  if (r.planned_cars !== undefined) {
+    if (!Array.isArray(r.planned_cars)) throw new Error('The train register\'s planned_cars is not a list.');
+    const places = new Set<string>();
+    for (const c of r.planned_cars) {
+      if (!c || !line(c.place) || !CAR.test(c.place) || places.has(c.place) || r.cars?.some(car => car.place === c.place)
+        || !line(c.finish_line) || !c.finish_line.trim() || (c.plan !== undefined && (!line(c.plan) || !c.plan.trim()))) throw new Error('The train register contains an invalid or duplicate planned car.');
+      places.add(c.place);
+    }
   }
   return r;
 }
@@ -261,16 +273,28 @@ export function changeTrain(workspace: string, action: string, id: string, optio
       const old = item!.title;
       item!.title = title;
       const committed = commit(workspace, record, at, by, action, id, old, title);
-      onChange?.(`Retitled ${id}: ${readerText(JSON.stringify(old.slice(0, 100)))} -> ${readerText(JSON.stringify(title.slice(0, 100)))}`);
+      // WHERE A LONG TITLE CHANGED (kickoffs/s236 row 12): each side is cut at 100 characters, so when the change lies past
+      // that, both sides start where the titles first differ instead of printing the same first 100 characters twice.
+      // An unchanged title has no difference to show, so it gets the ordinary preview (s236-r2 row 3).
+      const head = (text: string) => readerText(JSON.stringify(text.slice(0, 100)));
+      let differ = 0;
+      while (differ < old.length && old[differ] === title[differ]) differ++;
+      const start = Math.max(0, differ - 20);
+      const change = old === title || old.slice(0, 100) !== title.slice(0, 100)
+        ? `${head(old)} -> ${head(title)}`
+        : `the titles first differ at character ${differ + 1}: ${readerText(JSON.stringify('...' + old.slice(start, start + 100)))} -> ${readerText(JSON.stringify('...' + title.slice(start, start + 100)))}`;
+      onChange?.(`Retitled ${id}: ${change}`);
       return committed;
     } else throw new Error(`Unknown train action '${action}'.`);
     const hubItems = action === 'close' ? hubItemsNamingTrainId(workspace, by, id) : [];
     const committed = commit(workspace, record, at, by, action, id, from, action === 'close' ? item!.status : item!.place);
     const transition = action === 'close' ? oldStatus + ' -> ' + item!.status : (from ?? 'absent') + ' -> ' + item!.place;
     const summary = (action === 'add' ? 'Added' : action === 'move' ? 'Moved' : 'Closed') + ' ' + id + ': ' +
-      readerText(JSON.stringify(item!.title.slice(0, 100))) + ' (' + transition + ')' + (item!.note ? ' note: ' + readerText(item!.note) : '') + (action === 'add' && !item!.lane ? '; no lane: set one with deskpost train set ' + id + ' --lane <lane>' : '');
+      readerText(JSON.stringify(item!.title)) + ' (' + transition + ')' + (item!.note ? ' note: ' + readerText(item!.note) : '') +
+      // THE LANE FIELD, NAMED AS SUCH (kickoffs/s236 row 12): a place that is itself a lane needs no hint.
+      (action === 'add' && !item!.lane && !item!.place.startsWith('lane:') ? '; the lane field is unset; no lane: set one with deskpost train set ' + id + ' --lane <lane>' : '');
     const car = action === 'close' && oldStatus === 'open' && !record.items.some(open => open.place === item!.place && open.status === 'open')
-      ? record.cars?.find(car => car.place === item!.place) : undefined;
+      ? record.cars?.find(car => car.place === item!.place) ?? record.planned_cars?.find(car => car.place === item!.place) : undefined;
     const finish = car?.finish_line ? [`Finish line for ${car.place}: ${car.finish_line}. Give the evidence that it was met.`] : [];
     onChange?.([summary, ...finish, ...hubItems].join('\n'));
     return committed;
@@ -320,8 +344,18 @@ function changeCar(workspace: string, by: string, place: string, options: Map<st
     const record: TrainRecord = readTrain(workspace) ?? { schema: 1, changed_at: at, changed_by: by, items: [] };
     const cars = record.cars ?? [];
     const car = cars.find(c => c.place === place);
-    if (finish !== undefined) {
-      if (!car) throw new Error(`${place} was never opened; open it with --opened first.`);
+    if (finish !== undefined && !car) {
+      // A PLANNED CAR (kickoffs/s236 row 2): its finish line and owning plan are set before it opens, and opening carries them.
+      const planned = record.planned_cars ?? [];
+      const entry = planned.find(c => c.place === place);
+      const prior = entry ? { finish_line: entry.finish_line, plan: entry.plan ?? null } : null;
+      if (entry) { entry.finish_line = finish; if (plan !== undefined) entry.plan = plan; }
+      else planned.push({ place, finish_line: finish, ...(plan !== undefined ? { plan } : {}) });
+      record.planned_cars = planned;
+      const now = planned.find(c => c.place === place)!;
+      return commit(workspace, record, at, by, 'car', place, prior, { finish_line: now.finish_line, plan: now.plan ?? null, opened: null });
+    }
+    if (finish !== undefined && car) {
       const prior = { finish_line: car.finish_line ?? null, plan: car.plan ?? null };
       car.finish_line = finish;
       if (plan !== undefined) car.plan = plan;
@@ -332,8 +366,13 @@ function changeCar(workspace: string, by: string, place: string, options: Map<st
       if (car) throw new Error(`${place} was already opened on ${car.opened}.`);
       const open = cars.find(c => c.arrived === null);
       if (open) throw new Error(`${open.place} is still open (opened ${open.opened}); mark it --arrived before opening ${place}.`);
-      cars.push({ place, opened: on, arrived: null });
+      const planned = record.planned_cars?.find(c => c.place === place);
+      cars.push({ place, opened: on, arrived: null, opened_by: by, ...(planned ? { finish_line: planned.finish_line, ...(planned.plan !== undefined ? { plan: planned.plan } : {}) } : {}) });
       record.cars = cars;
+      if (planned) {
+        record.planned_cars = record.planned_cars!.filter(c => c !== planned);
+        if (!record.planned_cars.length) delete record.planned_cars;
+      }
       return commit(workspace, record, at, by, 'car', place, null, `opened ${on}`);
     }
     if (!car) throw new Error(`${place} was never opened; open it with --opened first.`);

@@ -22,19 +22,22 @@ PR page will look like it was closed rather than merged, and that is expected.
 
 ## Before you open a pull request
 
-Run the gate:
+For a chartered builder run, the Kickoff's hook and pull-request proof govern, and ordinary builder Kickoffs never
+run a tier that takes every slot. The rest of this section is for ordinary contributions.
+
+Run the commit tier (the checks and self-test sections your staged paths select):
 
 ```powershell
-tools/Invoke-LibraryChecks.ps1 -Fast
+node tools/gate.ts --tier commit
 ```
 
-About twenty seconds, and exactly what the pre-commit hook fires. It must be green. If you have
-touched a tool, a hook, or the reader, that is the minimum; if you have touched the folder mover,
-the seat model or either exporter, run those suites directly too — they are skipped in `-Fast`
-because they spawn sandboxes:
+It must be green. This is what the pre-commit hook runs for a code commit; a commit that stages only
+documents runs the document checks, `node tools/docs-gate.ts`, instead. If you have touched a tool,
+a hook, or the reader, that is the minimum. To finish a larger change, run the full suite, a phase
+gate to background rather than wait on:
 
 ```powershell
-tools/Invoke-LibraryChecks.ps1                      # the full gate, 20+ minutes
+node tools/gate.ts --tier cut
 ```
 
 Install the hooks if you have not already:
@@ -43,8 +46,9 @@ Install the hooks if you have not already:
 git config core.hooksPath .githooks
 ```
 
-There are two. `pre-commit` runs the fast gate. `commit-msg` scans the message itself, because a
-message is not a blob and no file scan can reach it.
+There are two. `pre-commit` checks ownership and staged secrets, then runs the document checks for a
+documents-only commit and the commit tier for any other. `commit-msg` scans the message itself,
+because a message is not a blob and no file scan can reach it.
 
 ### If a check fails and you think the check is wrong
 

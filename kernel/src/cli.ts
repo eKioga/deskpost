@@ -24,13 +24,13 @@ import { fileURLToPath } from 'node:url';
 import { hubHistory } from './hubhistory.ts';
 import { hubRefusalJson } from './hubedit.ts';
 import { runLibraryInit } from './init.ts';
-import { deskOverview, deskWrite } from './desk.ts';
+import { deskOverview, deskWrite, type SharedCatalogRead } from './desk.ts';
 import { runCheckpointVerb } from './checkpointverb.ts';
 import { startWriteLedger, finishWriteLedger, type LedgerRun } from './checkpoint.ts';
 import { runShelfVerb } from './shelf.ts';
 import { shelfDuplicates } from './duplicates.ts';
 import { captureVerb, lettersCloseVerb, lettersListVerb, reportsListVerb, reportsVerb, runBookVerb } from './capture.ts';
-import { kickoffNext, kickoffReceive, kickoffSend, seatHubNext } from './kickoff.ts';
+import { kickoffReceive, kickoffSend, seatHubNext } from './kickoff.ts';
 import { judgeKickoff } from './hubnewpage.ts';
 import { openVerdict, verdictText } from './kickoffcheck.ts';
 import { reportsTriagerVerb, runPostboxVerb } from './postbox.ts';
@@ -59,7 +59,9 @@ import { takeContentPathNote } from './contentpath.ts';
 import { programRoot, releaseTuple } from './programroot.ts';
 import { argumentTable, commandAction, globalTable, notPortedRefusal, usageText, verbInventory, verbUsageText, VERBS } from './verbs.ts';
 import { hostRemedies, hostRemedyFields, readerText, REMEDY_HOST } from './remedy.ts';
-import { runBasicMemoryVerb } from './bmconnection.ts';
+import { openServer, runBasicMemoryVerb } from './bmconnection.ts';
+import { markerConnection, readExactOrNull } from './basicmemory.ts';
+import { BOOK_SLUG_PATTERN } from './places.ts';
 import { BASIC_MEMORY_ACTIONS } from './bmactions.ts';
 import { doctorText, initText } from './human.ts';
 import { runSetupVerb } from './setup.ts';
@@ -131,6 +133,34 @@ function refuse(message: string, exitCode = 1): never {
 
 const refusalOutput = { json: false, verb: '', action: null as string | null, written: false };
 
+/**
+ * THE SHARED CATALOG THROUGH THE CONNECTION (kickoffs/s241 row 1): a local Library whose Basic Memory connection records no
+ * storage folder (Eric's own) has no file to check `desk open book --location shared` against, so its Books Catalog is
+ * read from the server, and a slug it does not list is refused by the Desk write. Null with no connection; with a
+ * recorded storage folder, only the connection seen (the Desk write reads that folder's Catalog). The Desk write refuses
+ * when the connection changed since; a Catalog that cannot be read refuses here.
+ */
+async function sharedCatalogThroughConnection(workspace: string): Promise<SharedCatalogRead | null> {
+  const connection = markerConnection(workspace);
+  if (connection === null) return null;
+  // A recorded storage folder's Catalog is read by the Desk write; the connection seen here still goes with it.
+  if (connection.storage) return { url: connection.url, collectionId: connection.collection_id, storage: connection.storage };
+  const unchecked = 'so the Book could not be checked and the Desk was not changed.';
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(connection.collection_id)) {
+    refuse(`The Basic Memory connection records no collection UUID, ${unchecked} Run deskpost basic-memory setup again.`);
+  }
+  let catalog: string | undefined;
+  try {
+    const session = await openServer(connection.url);
+    catalog = (await readExactOrNull(session, connection.collection_id, 'books/README.md', { includeFrontmatter: false, stopped: 'the Desk was not changed' }))?.content;
+  } catch (error) {
+    refuse(`The shared collection's Book Catalog could not be read through the Basic Memory connection (${(error as Error).message}), ${unchecked} ` +
+      'Start the server, or record its storage folder with deskpost basic-memory setup --storage <folder>.');
+  }
+  if (catalog === undefined) refuse(`The Basic Memory collection has no Book Catalog at books/README.md, ${unchecked}`);
+  return { text: catalog, url: connection.url, collectionId: connection.collection_id, storage: '' };
+}
+
 async function main(argv: string[]): Promise<number> {
   // The global workspace may precede the verb, as the top-level usage promises.
   if (argv[0] === '--workspace') {
@@ -179,10 +209,11 @@ async function main(argv: string[]): Promise<number> {
   // to act on (S67: `hub edit --help` failed, `book add-page --help` was read as a Book slug). `-h` counts wherever
   // `--help` does (S69): after a verb's other arguments it was a stray positional, and `hub new x ... -h` made the Hub.
   // EVERYTHING AFTER `seat start`'s BARE `--` IS THE AGENT'S (S106): `-- --help` asks the agent, not this program.
-  const { action, argv: tail } = commandAction(verb, rest);
+  const { action: namedAction, argv: tail } = commandAction(verb, rest);
+  const action = namedAction || (verb === 'letters' || verb === 'reports' ? 'list' : '');
   const ownTable = VERBS[verb]!.arguments[action];
   const ours = ownTable?.passthrough && rest.includes('--') ? rest.slice(0, rest.indexOf('--')) : rest;
-  Object.assign(refusalOutput, { json: ours.includes('--json'), verb, action: action || null });
+  Object.assign(refusalOutput, { json: ours.includes('--json'), verb, action: namedAction || null });
   if (ours.includes('--help') || ours.includes('-h')) {
     writeStdout(verbUsageText(verb, VERBS[verb]!.actions.includes(rest[0] ?? '') ? rest[0] : undefined));
     return 0;
@@ -196,7 +227,7 @@ async function main(argv: string[]): Promise<number> {
   // AN UNKNOWN ACTION NAMES THE ACTIONS (kickoffs/s149 row 1): a verb with actions whose bare form takes no words read
   // `library nosuch` as one word too many ("takes no words"), so the reader never learned the verb has actions at all.
   const declared = VERBS[verb]!;
-  if (declared.ported && declared.actions.length && action === '' && ownTable && ownTable.positionals === 0 && !ownTable.ownRefusals && !ownTable.ownWords) {
+  if (declared.ported && declared.actions.length && namedAction === '' && ownTable && ownTable.positionals === 0 && !ownTable.ownRefusals && !ownTable.ownWords) {
     const wantsValue = new Set([...(table.valued ?? []), ...(table.repeatable ?? [])]);
     let word: string | undefined;
     for (let index = 0; index < tail.length; index += 1) {
@@ -210,11 +241,18 @@ async function main(argv: string[]): Promise<number> {
     }
     if (word !== undefined) refuse(`deskpost ${verb} has no action '${word}'. It has: ${declared.actions.join(', ')}. Nothing was run.`);
   }
+  refusalOutput.action = action || null;
   if (VERBS[verb]!.ported && ownTable) {
     const command = `deskpost ${verb}${action ? ` ${action}` : ''}`;
     const refusal = checkArguments(command, tail, table);
     if (refusal !== null) refuse(refusal, declared.usageExitCode?.[action] ?? 1);
     for (const warning of quoteWarnings(command, tail, table)) process.stderr.write(warning + '\n');
+  }
+
+  // The compatibility command has no settings or workspace reads. Old invocations get the same stop answer.
+  if (verb === 'kickoff' && action === 'next') {
+    emit({ decision: 'stop', reason: 'Each Kickoff ends at its handback; Eric starts the next with Run <id>.' }, true);
+    return 0;
   }
 
   writerDispatched = true;
@@ -312,6 +350,10 @@ async function main(argv: string[]): Promise<number> {
           refuse(`library desk ${action} takes book or project, not '${kindWord}'. Did you mean \`deskpost desk ${action} book ${slugWord}\`? Nothing was changed.`);
         }
         const kind = (kindWord ?? 'book') as 'book' | 'project';
+        // A malformed slug is the Desk write's own refusal, so the server is not asked for it.
+        const sharedCatalog = action === 'open' && kind === 'book' && location === 'shared' && shelf !== 'archive' && BOOK_SLUG_PATTERN.test(parsed.positional[2] ?? '')
+          ? await sharedCatalogThroughConnection(workspace)
+          : undefined;
         const result = deskWrite({
           workspace,
           action: action as 'open' | 'close' | 'clear',
@@ -321,6 +363,7 @@ async function main(argv: string[]): Promise<number> {
           slug: parsed.positional[2] ?? '',
           seat: parsed.options.get('seat'),
           claimToken: parsed.options.get('claim-token'),
+          sharedCatalog,
         });
         emit(result as PsJsonValue, true);
         return 0;
@@ -530,9 +573,9 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
 
-    // THE AUDIT RECORD (kickoffs/s112 ruling 5): `revision`, `record` and `due`, lines for a person, the document with --json.
+    // THE AUDIT RECORD (kickoffs/s112 ruling 5): lines for a person, the document with --json.
     case 'audit': {
-      if (!['revision', 'record', 'due', 'balance'].includes(action)) refuse(`library audit has no action '${rest[0] ?? ''}'. It has: balance, due, record, revision.`);
+      if (!['revision', 'record', 'due', 'forget', 'balance'].includes(action)) refuse(`library audit has no action '${rest[0] ?? ''}'. It has balance, due, forget, record and revision.`);
       const parsed = parseArguments(tail, table);
       if (action === 'balance') {
         try {
@@ -591,7 +634,7 @@ async function main(argv: string[]): Promise<number> {
           }
           let verdict: ReturnType<typeof openVerdict> & { hub: string };
           try {
-            const { hub, lines } = seatHubNext(workspace, 'check --open');
+            const { hub, lines } = seatHubNext(workspace);
             verdict = { ...openVerdict(lines, hub, openId), hub };
           } catch (error) {
             refuse((error as Error).message);
@@ -619,21 +662,6 @@ async function main(argv: string[]): Promise<number> {
         else writeStdout(verdictText(file, verdict));
         return verdict.problems.length === 0 ? 0 : 1;
       }
-      // DOES THE BUILDER CHAIN ON (kickoffs/s213 row 8; PLAN-hub-redesign.md A1-01 to A1-05): read only, start or stop.
-      if (action === 'next') {
-        const context = parsed.options.get('context');
-        if (context === undefined || !context.trim()) {
-          process.stderr.write(`usage: ${VERBS.kickoff!.usage.split('; ')[2]}\n`);
-          return 2;
-        }
-        try {
-          emit(kickoffNext({ context, compacted: parsed.flags.has('compacted') }, workspace), true);
-        } catch (error) {
-          refuse((error as Error).message);
-        }
-        return 0;
-      }
-      // EVERY BUILDER'S RUN STATE (kickoffs/s220-r2 row 6; PLAN-mods-redesign.md U1): read only, as the display report reads it.
       if (action === 'status') {
         const { resolveSeatName } = await import('./seatdesk.ts');
         const resolved = resolveSeatName({ seat: parsed.options.get('seat'), stateDirectory: path.join(workspace, '.claude') });
@@ -658,7 +686,6 @@ async function main(argv: string[]): Promise<number> {
 
     // A SEAT'S OWN MAIL (kickoffs/s108 ruling 2; kickoffs/s120 row 3): `list` and `close`, read from the words after it.
     case 'letters': {
-      if (action !== 'close' && action !== 'list') refuse(`library letters has no action '${rest[0] ?? ''}'. It has: list, close.`);
       const parsed = parseArguments(tail, table);
       let workspace: string;
       try {
@@ -680,7 +707,9 @@ async function main(argv: string[]): Promise<number> {
 
     // A SEAT'S OWN REPORT (kickoffs/s130 row 2; ADR-0083): `amend` and `withdraw`, read from the words after it.
     case 'reports': {
-      if (action !== 'amend' && action !== 'list' && action !== 'send-pending' && action !== 'withdraw' && action !== 'triager') refuse(`library reports has no action '${rest[0] ?? ''}'. It has: ${VERBS['reports']!.actions.join(', ')}.`);
+      if (action !== 'amend' && action !== 'list' && action !== 'send-pending' && action !== 'withdraw' && action !== 'triager') {
+        refuse(`Choose an action for deskpost reports: ${VERBS['reports']!.actions.join(', ')}.`);
+      }
       const parsed = parseArguments(tail, table);
       let workspace: string;
       try {
@@ -1065,6 +1094,16 @@ async function main(argv: string[]): Promise<number> {
     }
 
     case 'seat': {
+      if (action === 'context') {
+        const parsed = parseArguments(tail, table);
+        const { readOwnContext } = await import('./conversation.ts');
+        const reading = await readOwnContext();
+        emit({ schema: 1, operation: 'Read current session context', ...reading }, parsed.flags.has('json'),
+          reading.status === 'known'
+            ? `Context: ${reading.used_tokens} of ${reading.window_tokens} tokens (${reading.percent}%).`
+            : 'Context: unknown. This session did not identify a readable context record.');
+        return 0;
+      }
       // `seat hold` is the claim holder `seat enter` spawns: it prints nothing and its exit code is
       // the whole of what it says, so it is returned rather than emitted.
       return await runSeatVerb(rest, (value, humanText) => emit(value, humanText === undefined, humanText), refuse);

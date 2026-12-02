@@ -125,6 +125,15 @@ export function planFields(plan: SeatStartPlan): { department: string | null; ro
 }
 
 /** Whether a plan sets any registry field (Books alone set none). */
+/** The durable settings a creation plan applies, kept with the row for a read-only retry. */
+export function creationPlanSettings(plan: SeatStartPlan, project: string, assistant: string | null): Record<string, PsJsonValue> {
+  return {
+    project, ...planFields(plan), assistant, inbound: plan.inbound === 'unset' ? null : plan.inbound,
+    books: [...plan.books].sort(), projects: [...new Set([project, ...plan.projects])].map(slug => `projects/${slug}`).sort(),
+    declined_books: [...plan.declinedBooks].sort(),
+  };
+}
+
 export function planSetsFields(plan: SeatStartPlan): boolean {
   return plan.department !== null || plan.role !== null || plan.card !== null || plan.templateId !== null;
 }

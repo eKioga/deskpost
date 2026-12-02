@@ -4,6 +4,8 @@ Working instructions for a CLI agent implementing in this repository. Claude Cod
 [CLAUDE.md](CLAUDE.md); this file is the equivalent for Codex and any other agent driven from
 outside that harness. If the two ever disagree about a boundary, the stricter reading wins.
 
+The Deskpost Standard governs its contracts, and Eric's signed `orchestrator-handbook/the-loop` governs the manifest loop wherever these repository instructions still describe an earlier procedure.
+
 [CONTEXT.md](CONTEXT.md) is the glossary and the only authority on what this vocabulary means.
 Read it before using *Book*, *Shelf*, *Notebook*, *Project*, *Desk*, or *Holding Shelf* in code,
 comments, or prose — these are defined terms here, not loose description.
@@ -15,14 +17,15 @@ summarises the boundaries; that file governs the code.
 
 ## Start here
 
-Development runs in sessions from a **Kickoff**, by [The Dev Session Loop](docs/dev-session-loop.md):
-one Kickoff at a time, its rows as commits, a handback, then stop. Read that page before any work; it
+Development runs in sessions from a **Kickoff**, by [The Dev Session Loop](docs/dev-session-loop.md).
+A builder runs one Kickoff at a time: its rows as hooked commits, one push of its unit branch to open the pull
+request, and one handback, then stops; Eric starts each Kickoff with `Run <id>` in a fresh session. Read that page before any work; it
 holds the roles (orchestrator, builder, integrator), what each may do, and the differences between Claude
 Code and Codex; the orchestrator's steps are on [its own page](docs/dev-loop-orchestrator.md). A unit reaches a build seat only as a Kickoff, never by letter or a list on a Hub.
 
 The build seats' Project Hubs are the durable source of current development state:
-`deskpost-dev` (Claude Code) and `deskpost-codex-dev` (Codex), either a builder or the one named
-integrator as its Kickoff assigns. `deskpost-lead` (orchestrator) writes their Kickoffs and keeps the backlog; the order of work is
+`deskpost-dev` (Claude Code) and `deskpost-codex-dev` (Codex), each a builder; the queued lander updates, checks
+and merges their pull requests. `deskpost-lead` (orchestrator) writes their Kickoffs and keeps the backlog; the order of work is
 [docs/roadmap.md](docs/roadmap.md). Read a Hub through the validated reader while it is open on the
 Desk; when it is closed, ask the reader to open it, and never bypass the Desk with a direct content
 reader.
@@ -59,9 +62,10 @@ reader-facing files · `docs/` durable guidance · `internal/` application-manag
 2. **Git changes require the reader's explicit request.** By default, leave the working tree dirty
    and report what changed. When the reader explicitly asks Codex to manage the repository, commit,
    or push, first review the complete diff and run the required gate, then make the requested commit
-   and push normally. A Kickoff's CHARTER, once the reader says yes at its gate, is the reader's
-   explicit request for the commits and the private push it names
-   ([dev session loop](docs/dev-session-loop.md)). **Codex Desktop must run `git push` outside its sandbox**; when a requested
+   and push normally. A Kickoff's CHARTER is the reader's explicit request for its row commits and the one push
+   of its unit branch that opens the pull request ([dev session loop](docs/dev-session-loop.md)). A posted Run
+   pointer whose sha256 matches the Kickoff page is Eric's standing yes for that charter (Decision 2026-11-08):
+   when Eric types `Run <id>`, start without asking again. Without a matching pointer, the builder asks once at OPEN. **Codex Desktop must run `git push` outside its sandbox**; when a requested
    commit includes a push, use the escalated route by default rather than waiting for a reminder.
    **Every commit Codex writes ends with the line `Co-authored-by: Codex <noreply@openai.com>`**,
    after a blank line, so the forge credits Codex as it credits Claude's own trailer (the address is
@@ -83,7 +87,13 @@ reader-facing files · `docs/` durable guidance · `internal/` application-manag
    application-managed records. All four are gitignored — edits there are invisible to review and
    unrecoverable from a checkout.
 5. **Anything consequential or destructive takes a preflight, an exact `plan_id`, and one
-   approval.** You do not hold that approval. Stop and report instead.
+   approval.** Two standing grants are that approval within their scope, and no second question is due: a
+   matching Run pointer covers its Kickoff's charter, and a seat's bounded writes to its own Hub (its attempt
+   page, `## Progress`, its handback and ticking its Run pointer, and any other own-Hub write named in the Standard's
+   standing grant) proceed with
+   their preflight and exact `plan_id` (Eric, 2026-11-11). Anything outside those grants needs a fresh approval
+   that you have not been given: stop and report instead. The Git boundaries in rule 2 still need their own
+   explicit request.
 
 ## The gate
 
@@ -101,10 +111,9 @@ node tools/gate.ts --tier cut
 
 **From a seated session too, run the gate as `node tools/gate.ts --tier commit` or `--tier cut`.** It blanks
 `LIBRARY_WORKSPACE`, `LIBRARY_SEAT` and `LIBRARY_SEAT_CLAIM` and drops the installed shim from PATH for each child
-itself (`childEnv`, `kernel/test/gate-env.ts`). Never edit those variables or PATH yourself: auto mode refuses it.
-No tier starts PowerShell (kickoffs/s224): the checks the old runner gave the gate are TypeScript in
-`tools/gate-checks.ts` or retired. `tools/Invoke-LibraryChecks.ps1` keeps only those few checks and the
-`acceptance.*` ones, by hand, until the PowerShell is deleted; no gate or Kickoff asks for it.
+itself (`childEnv`, `kernel/test/gate-env.ts`). Preserve the live seat environment and machine settings.
+Commit and cut can start PowerShell only in the two `install.ps1` self-test sections, 132 and 137.
+The [Windows PowerShell launch proof](docs/powershell-gate-proof.md) sets its own children's environment.
 
 Outside a Kickoff, run the commit tier after any change to a tool, a hook, or the reader, and the cut tier before
 reporting done; inside one, the pass mark above replaces both runs. Paste the final summary line. `WARN` is

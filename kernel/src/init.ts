@@ -25,6 +25,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import { psConvertToJson, psJsonString, type PsJsonValue } from './psjson.ts';
 import { ensureDirectory, readTextIfPresent, writeAtomicText } from './fsx.ts';
 import { createShelfBook } from './shelf.ts';
@@ -46,9 +48,9 @@ import {
   toWorkspaceRoot,
   withMarkerLock,
 } from './workspace.ts';
-import { HOOK_VERB_FOR_SCRIPT } from './hookregistry.ts';
-import { COMMAND_NAME, entryInvocation, sourceKernelScript, isKernelBinary, programOfBinary, programRelation } from './machine.ts';
-import { codexTurnedOn, codexUserConfig, type CodexConfigTables } from './doctor.ts';
+import { codexHookShapeFaults, codexRegistrationProblems, HOOK_VERB_FOR_SCRIPT } from './hookregistry.ts';
+import { COMMAND_NAME, entryInvocation, sourceKernelScript, isKernelBinary, programOfBinary, programRelation, powerShellScript, type Invocation } from './machine.ts';
+import { codexTurnedOn, codexUserConfig, deskpostScripts, readCodexConfigTables, type CodexConfigTables } from './doctor.ts';
 import { PROGRAM_ROOT_PROOF } from './programroot.ts';
 import { localDate } from './localdate.ts';
 import { SKILL_MANIFEST, skillPlans } from './skillcopy.ts';
@@ -398,16 +400,47 @@ function kernelBinary(programRoot: string): string {
 }
 
 /**
- * Take out an earlier release's adapter or this program's kernel reader before merging, so its arguments are replaced
- * whole. The caller judges the kernel's program root; the adapter rule still accepts any earlier program folder.
+ * The program a validated reader entry runs from: its kernel binary's or `cli.ts`'s, or the folder holding an earlier
+ * release's adapter (doctor's script parser, so a fully qualified or `pwsh` launch counts). Null for any other entry.
  */
-function withoutLibraryAdapterEntry(existing: unknown, ownKernel = false): unknown {
-  if (!isPlainObject(existing) || !isPlainObject(existing['mcpServers'])) return existing;
+function readerProgramRoot(entry: unknown): string | null {
+  const reader = entryInvocation(entry);
+  if (reader === null) return null;
+  if (isKernelBinary(reader.program) && reader.args[0] === 'mcp') return programOfBinary(reader.program);
+  const source = reader.args[1] === 'mcp' ? sourceKernelScript(reader) : null;
+  if (source !== null) return programOfBinary(source);
+  const script = powerShellScript(reader)?.replace(/\\/g, '/') ?? '';
+  const folder = /^(.+)\/\.claude\/adapters\/validated-bookreader\.ps1$/i.exec(script)?.[1];
+  return folder !== undefined && path.isAbsolute(script) ? folder : null;
+}
+
+/**
+ * Whether a reader is this workspace's own adapter as the PowerShell initializer registered it (s228-r2 row 1): by its
+ * absolute path in this workspace, or by `.claude/adapters/Validated-BookReader.ps1` relative to the workspace,
+ * with an optional leading `./`, either separator and any case.
+ */
+function isWorkspaceAdapter(entry: unknown, workspace: string): boolean {
+  const reader = entryInvocation(entry);
+  const script = (reader === null ? null : powerShellScript(reader))?.replace(/\\/g, '/') ?? '';
+  if (/^(?:\.\/)?\.claude\/adapters\/validated-bookreader\.ps1$/i.test(script)) return true;
+  const folder = /^(.+)\/\.claude\/adapters\/validated-bookreader\.ps1$/i.exec(script)?.[1];
+  return folder !== undefined && path.isAbsolute(folder) && programRelation(folder, workspace) === 'same';
+}
+
+/** Whether a reader belongs to the program being rendered (that program, or this install's own `versions/<v>`) or is this workspace's own adapter. */
+function isOwnReader(entry: unknown, render: string, workspace: string): boolean {
+  if (isWorkspaceAdapter(entry, workspace)) return true;
+  const root = readerProgramRoot(entry);
+  return root !== null && programRelation(root, render) !== 'other';
+}
+
+/**
+ * Take out this program's own reader, kernel or earlier adapter, before merging, so its arguments are replaced whole.
+ * The caller has judged that it is this program's (`isOwnReader`).
+ */
+function withoutLibraryAdapterEntry(existing: unknown, owned: boolean): unknown {
+  if (!owned || !isPlainObject(existing) || !isPlainObject(existing['mcpServers'])) return existing;
   const servers = existing['mcpServers'] as Record<string, unknown>;
-  const entry = servers['validated-book-reader'];
-  const ours = ownKernel || (isPlainObject(entry) && String(entry['command'] ?? '').toLowerCase() === 'powershell.exe' && Array.isArray(entry['args']) &&
-    (entry['args'] as unknown[]).some((arg) => /(^|\/)\.claude\/adapters\/validated-bookreader\.ps1$/i.test(String(arg).replace(/\\/g, '/'))));
-  if (!ours) return existing;
   const rest: Record<string, unknown> = {};
   for (const [name, value] of Object.entries(servers)) if (name !== 'validated-book-reader') rest[name] = value;
   return { ...existing, mcpServers: rest };
@@ -460,7 +493,7 @@ function claudeKernelHook(programRoot: string, verb: string): Record<string, unk
  * The program's own registrations, each hook the kernel has ported re-spelled as its verb (the compaction clear, the
  * search-hit reminder and seat start since S82, when the playbook hook was retired: ADR-0064, so every hook the program
  * registers has a verb). An entry with no verb is left out on every platform.
- * Matchers, timeouts and messages are kept.
+ * Matchers, timeouts, messages and failure policies are kept.
  */
 function kernelHookRegistration(hooks: unknown, programRoot: string): Record<string, unknown> | null {
   if (!isPlainObject(hooks)) return null;
@@ -473,12 +506,14 @@ function kernelHookRegistration(hooks: unknown, programRoot: string): Record<str
       const entries: Record<string, unknown>[] = [];
       for (const entry of block['hooks']) {
         const text = hookEntryText(entry).toLowerCase();
-        const script = Object.keys(HOOK_VERB_FOR_SCRIPT).find((name) => name === 'checkpoint'
-          ? /(?:^|\s)hook\s+checkpoint(?:\s|$)/.test(text) : text.includes(name.toLowerCase()));
+        // By its kernel verb, as the program's own settings name every hook (s228 row 3), or by an earlier script name.
+        const script = Object.keys(HOOK_VERB_FOR_SCRIPT).find((name) => new RegExp(`(?:^|\\s)hook\\s+${HOOK_VERB_FOR_SCRIPT[name]}(?:\\s|$)`).test(text) ||
+          name !== 'checkpoint' && text.includes(name.toLowerCase()));
         if (!isPlainObject(entry)) continue;
         if (!script) continue;
         const rewritten: Record<string, unknown> = claudeKernelHook(programRoot, HOOK_VERB_FOR_SCRIPT[script]!);
-        for (const key of ['timeout', 'statusMessage']) if (key in entry) rewritten[key] = entry[key];
+        // onFailure carries a guard's fail-closed policy (kickoffs/s238-r2 row 5): a guard that cannot start blocks its call.
+        for (const key of ['timeout', 'statusMessage', 'onFailure']) if (key in entry) rewritten[key] = entry[key];
         entries.push(rewritten);
       }
       if (!entries.length) continue;
@@ -536,7 +571,6 @@ export function desiredHookRegistration(programRoot: string, render: string = pr
  */
 function hookOwnership(existingHooks: unknown, hookDirectory: string): { kind: string; foreign: string[] } {
   if (existingHooks === null || existingHooks === undefined) return { kind: 'absent', foreign: [] };
-  const ours = hookDirectory.replace(/\\/g, '/').replace(/\/+$/, '');
   const foreign: string[] = [];
   let entries = 0;
   if (!isPlainObject(existingHooks)) return { kind: 'absent', foreign: [] };
@@ -547,16 +581,7 @@ function hookOwnership(existingHooks: unknown, hookDirectory: string): { kind: s
       for (const entry of block['hooks']) {
         if (!entry) continue;
         entries += 1;
-        const text = hookEntryText(entry).replace(/\\/g, '/');
-        // THE INVOCATION TOO, UNQUOTED (#11): a single-quoted render of a path holding `'` spells it `''` in the text.
-        const invocation = entryInvocation(entry);
-        const invoked = invocation === null ? '' : [invocation.program, ...invocation.args].join(' ').replace(/\\/g, '/');
-        const program = path.resolve(hookDirectory, '../..').replace(/\\/g, '/');
-        const executable = invocation?.program.replace(/\\/g, '/');
-        const checkpoint = invocation && (
-          (executable === `${program}/bin/library` || executable === `${program}/bin/library.exe`) && invocation.args.join(' ') === 'hook checkpoint' ||
-          ['node', process.execPath.replace(/\\/g, '/')].includes(executable ?? '') && invocation.args.map(arg => arg.replace(/\\/g, '/')).join(' ') === `${program}/kernel/src/cli.ts hook checkpoint`);
-        if (!text.includes(ours) && !invoked.includes(ours) && !checkpoint) foreign.push(`${eventName}: ${text}`);
+        if (!isLibraryHookEntry(entry, hookDirectory)) foreign.push(`${eventName}: ${hookEntryText(entry).replace(/\\/g, '/')}`);
       }
     }
   }
@@ -565,12 +590,72 @@ function hookOwnership(existingHooks: unknown, hookDirectory: string): { kind: s
   return { kind: 'library', foreign: [] };
 }
 
-/** A hook entry's path arrives through `command` in one layout and through `args` in the other. */
+/** Every verb `deskpost hook` runs that init registers: the ported scripts' and Codex's computer-use guard. */
+const KERNEL_HOOK_VERBS = new Set([...Object.values(HOOK_VERB_FOR_SCRIPT), 'computer-use']);
+/** The scripts an earlier release registered, lowercased: doctor's fixed set, so init and doctor name the same ones (s228-r2 row 2). */
+const DESKPOST_HOOK_SCRIPTS = deskpostScripts();
+
+/**
+ * The program root a recognised Deskpost hook runs from, or null for anything else (s228 row 1): a kernel binary or
+ * `cli.ts` running `hook <verb>` with a verb init registers, or PowerShell running one of Deskpost's own script names
+ * from `<program>/.claude/hooks`. A reader's own script, even under a Deskpost folder, is not recognised.
+ */
+function invokedProgramRoot(invocation: Invocation): string | null {
+  const verbAt = (at: number) => invocation.args[at]?.toLowerCase() === 'hook' && KERNEL_HOOK_VERBS.has(invocation.args[at + 1]?.toLowerCase() ?? '');
+  if (isKernelBinary(invocation.program)) return verbAt(0) ? programOfBinary(invocation.program) : null;
+  const source = sourceKernelScript(invocation);
+  if (source !== null) return verbAt(1) ? programOfBinary(source) : null;
+  const script = /^(.+)\/\.claude\/hooks\/([^/]+)$/i.exec(powerShellScript(invocation)?.replace(/\\/g, '/') ?? '');
+  return script !== null && DESKPOST_HOOK_SCRIPTS.has(script[2]!.toLowerCase()) ? script[1]! : null;
+}
+
+/**
+ * Whether one hook entry is the Library's: a recognised Deskpost hook whose program is this one or (U4 item 2) this
+ * install's own `versions/<v>` folder, which an upgrade leaves behind and init migrates. Exact, never a substring of the
+ * path (s228 row 1). Codex's `commandWindows` is read as its own view, so an entry bound only on Windows is judged too,
+ * and an entry with both is ours only when both are (s228-r2 row 2): one foreign view keeps the whole entry the reader's.
+ */
+function isLibraryHookEntry(entry: unknown, programRoot: string): boolean {
+  const windows = isPlainObject(entry) && typeof entry['commandWindows'] === 'string' && entry['commandWindows'].trim() ? { command: entry['commandWindows'] } : null;
+  const views = [isPlainObject(entry) && typeof entry['command'] === 'string' && entry['command'].trim() ? entry : null, windows].filter((view) => view !== null);
+  return views.length > 0 && views.every((view) => {
+    const invocation = entryInvocation(view);
+    const root = invocation === null ? null : invokedProgramRoot(invocation);
+    return root !== null && programRelation(root, programRoot) !== 'other';
+  });
+}
+
+/**
+ * A hook block with the Library's entries taken out, keeping every other entry with its block's matcher; null when none
+ * is left. A block or an event that lost no entry is kept exactly as it was, an empty `Stop: []` included.
+ */
+function withoutLibraryHookEntries(hooks: Record<string, unknown>, programRoot: string): { hooks: Record<string, unknown> | null; removed: number } {
+  let removed = 0;
+  const out: Record<string, unknown> = {};
+  for (const [eventName, blocks] of Object.entries(hooks)) {
+    const kept: unknown[] = [];
+    let lost = 0;
+    for (const block of Array.isArray(blocks) ? blocks : [blocks]) {
+      if (!isPlainObject(block) || !Array.isArray(block['hooks'])) { kept.push(block); continue; }
+      const entries = (block['hooks'] as unknown[]).filter((entry) => !(entry && isLibraryHookEntry(entry, programRoot)));
+      lost += (block['hooks'] as unknown[]).length - entries.length;
+      if (entries.length === (block['hooks'] as unknown[]).length) kept.push(block);
+      else if (entries.length) kept.push({ ...block, hooks: entries });
+    }
+    removed += lost;
+    if (!lost) out[eventName] = blocks;
+    else if (kept.length) out[eventName] = kept;
+  }
+  return { hooks: Object.keys(out).length ? out : null, removed };
+}
+
+/** A hook entry's path arrives through `command` in one layout and through `args` in the other, and Codex's `commandWindows`. */
 function hookEntryText(entry: unknown): string {
   if (!isPlainObject(entry)) return String(entry);
   const parts: string[] = [];
   if (typeof entry['command'] === 'string') parts.push(entry['command']);
   if (Array.isArray(entry['args'])) parts.push(...entry['args'].map((item) => String(item)));
+  if (typeof entry['commandWindows'] === 'string') parts.push(entry['commandWindows']);
   return parts.join(' ');
 }
 
@@ -616,9 +701,12 @@ export function workspaceSettingsPlan(options: {
 
   // THE MIGRATION HALF, AND WITHOUT IT THE MOVE IS NOT A MOVE. A block `library init` wrote into
   // the tracked file before the amendment LEAVES; a block the reader wrote is theirs and stays.
-  if (options.removeOwnedHooks && 'hooks' in map) {
-    if (hookOwnership(map['hooks'], options.hookDirectory).kind === 'library') {
-      delete map['hooks'];
+  // A block mixing an old Deskpost guard with the reader's own hook loses only the Deskpost entries (U4 item 2).
+  if (options.removeOwnedHooks && isPlainObject(map['hooks'])) {
+    const left = withoutLibraryHookEntries(map['hooks'] as Record<string, unknown>, options.hookDirectory);
+    if (left.removed) {
+      if (left.hooks === null) delete map['hooks'];
+      else map['hooks'] = left.hooks;
       changed = true;
     }
   }
@@ -669,9 +757,28 @@ export function powerShellLiteral(text: string): string {
   return `'${text.replace(/['\u2018\u2019\u201a\u201b]/g, quote => quote + quote)}'`;
 }
 
-export function newCodexHooksDocument(templatePath: string, hookDirectory: string, programRoot?: string, resources: string | undefined = programRoot): string {
+export function newCodexHooksDocument(templatePath: string, hookDirectory: string, programRoot?: string, resources: string | undefined = programRoot, checkout = false): string {
   if (!fs.existsSync(templatePath)) throw new Error(`Required Codex template is missing: ${templatePath}`);
   let text = fs.readFileSync(templatePath, 'utf8').replace(/^\uFEFF/, '');
+  const root = programRoot ?? path.resolve(hookDirectory, '../..');
+  const source = path.join(root, 'kernel', 'src', 'cli.ts').replace(/\\/g, '/');
+  const shellLiteral = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
+  const checkoutPath = path.resolve(root).replace(/\\/g, '/');
+  const checkoutCommand = (field: string, verb: string, prefix = '') => {
+    const windows = field === 'commandWindows';
+    const quote = windows ? powerShellLiteral : shellLiteral;
+    return (windows ? "& 'node' " : 'node ') + quote(source) + ' hook ' + verb
+      + (prefix ? ' --reader-tool-prefix ' + prefix : '')
+      + (verb === 'search-hit' ? '' : ' --workspace ' + quote(checkoutPath));
+  };
+  const expandCheckoutHook = (token: string, verb: string, prefix: string, count: number) => {
+    for (const field of ['command', 'commandWindows']) {
+      const pattern = new RegExp('("' + field + '"\\s*:\\s*)"' + token + '"', 'g');
+      const found = [...text.matchAll(pattern)].length;
+      if (found !== count) throw new Error('Expected ' + count + ' ' + field + ' entries for ' + token + ', found ' + found);
+      text = text.replace(pattern, (_match, key: string) => key + psJsonString(checkoutCommand(field, verb, prefix)));
+    }
+  };
   for (const entry of CODEX_HOOK_TOKENS) {
     const prefix = entry.readerPrefix ? CODEX_READER_TOOL_PREFIX : '';
     // On Windows Codex runs a hook through `powershell.exe -Command`, where a line opening with a quoted path is a
@@ -680,7 +787,10 @@ export function newCodexHooksDocument(templatePath: string, hookDirectory: strin
     // A SINGLE-QUOTED LITERAL, NOT `& "<path>"` (PLAN-install-onboarding.md #11): inside double quotes PowerShell
     // expands `$`, so a program under `D:\$work` ran a path that does not exist. In single quotes nothing expands, and
     // a `'` (`C:\Users\O'Neil`) is written doubled. 1.0's double-quoted render is still recognised as Deskpost's.
-    const root = programRoot ?? path.resolve(hookDirectory, '../..');
+    if (checkout) {
+      expandCheckoutHook(entry.token, HOOK_VERB_FOR_SCRIPT[entry.file]!, prefix, entry.token === '__COMPACT_CLEAR_COMMAND__' ? 2 : 1);
+      continue;
+    }
     const reader = posixKernelInvocation(root);
     const command = POSIX_BINDINGS
       ? binaryHookCommand(root, HOOK_VERB_FOR_SCRIPT[entry.file]!, prefix)
@@ -691,30 +801,34 @@ export function newCodexHooksDocument(templatePath: string, hookDirectory: strin
   }
   // Both harnesses register checkpoint hooks. Source init uses the kernel's Node front door;
   // compiled installs use the same binary as the other kernel hooks, never a script hook.
-  const checkpointRoot = programRoot ?? path.resolve(hookDirectory, '../..');
+  const checkpointRoot = root;
   const compiled = fs.existsSync(kernelBinary(resources ?? checkpointRoot) + (POSIX_BINDINGS ? '' : '.exe'));
-  const source = path.join(checkpointRoot, 'kernel', 'src', 'cli.ts').replace(/\\/g, '/');
-  const shellLiteral = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
   // A POSIX host always "registers hooks", so a source checkout there, which has no binary, runs the Node that ran
   // this init (kickoffs/s153 row 3); Windows and a release keep the lines below as they were.
   const posixSource = POSIX_BINDINGS && !fs.existsSync(kernelBinary(checkpointRoot)) && fs.existsSync(source);
-  const checkpointPosix = posixSource ? `${shellLiteral(process.execPath)} ${shellLiteral(source)} hook checkpoint`
+  const checkpointPosix = checkout ? checkoutCommand('command', 'checkpoint') : posixSource ? `${shellLiteral(process.execPath)} ${shellLiteral(source)} hook checkpoint`
     : compiled ? `${shellLiteral(kernelBinary(checkpointRoot))} hook checkpoint`
     : `node ${shellLiteral(source)} hook checkpoint`;
-  const checkpointWindows = compiled ? `& ${powerShellLiteral(kernelBinary(checkpointRoot))} hook checkpoint`
+  const checkpointWindows = checkout ? checkoutCommand('commandWindows', 'checkpoint') : compiled ? `& ${powerShellLiteral(kernelBinary(checkpointRoot))} hook checkpoint`
     : `& 'node' ${powerShellLiteral(source)} hook checkpoint`;
-  text = text.replaceAll('"__CHECKPOINT_COMMAND__"', psJsonString(checkpointPosix))
-    .replaceAll('"__CHECKPOINT_WINDOWS_COMMAND__"', psJsonString(checkpointWindows));
+  text = text.replaceAll('"__CHECKPOINT_COMMAND__"', () => psJsonString(checkpointPosix))
+    .replaceAll('"__CHECKPOINT_WINDOWS_COMMAND__"', () => psJsonString(checkpointWindows));
   text = text.replace(/"(command|commandWindows)"(\s*:\s*)"__COMPUTER_USE_GUARD_COMMAND__"/g,
     (_match, key: string, separator: string) => '"' + key + '"' + separator +
-      psJsonString((key === 'commandWindows' ? checkpointWindows : checkpointPosix).replace(/ hook checkpoint$/, ' hook computer-use')));
+      psJsonString(checkout ? checkoutCommand(key, 'computer-use')
+        : (key === 'commandWindows' ? checkpointWindows : checkpointPosix).replace(/ hook checkpoint$/, ' hook computer-use')));
   if (/__[A-Z0-9_]+__/.test(text)) throw new Error('The rendered Codex hooks still contain a template token.');
+  let document: unknown;
   try {
-    JSON.parse(text);
+    document = JSON.parse(text);
   } catch (error) {
     throw new Error(
       `The rendered Codex hooks are not valid JSON, so they were not written: ${(error as Error).message}`,
     );
+  }
+  if (checkout) {
+    const faults = [...codexHookShapeFaults(document, templatePath), ...codexRegistrationProblems(document)];
+    if (faults.length) throw new Error(faults.join('; '));
   }
   return text;
 }
@@ -782,6 +896,7 @@ export function newCodexWorkspaceConfigDocument(
   kernelReader: boolean = true,
   adapterReadPath: string = adapterPath,
   guards: CodexWorkspaceGuards = hostCodexWorkspaceGuards(),
+  checkout?: { mcpUrl: string; basicMemory: boolean },
 ): string {
   if (!fs.existsSync(templatePath)) throw new Error(`Required Codex template is missing: ${templatePath}`);
   // The guards go below the template, beside the reader's expansion and never by a token, so the PowerShell oracle's
@@ -793,13 +908,97 @@ export function newCodexWorkspaceConfigDocument(
   const root = programRoot ?? path.resolve(path.dirname(templatePath), '..');
   const serve = ['mcp', 'serve'];
   if (stateDirectory && stateDirectory.trim()) serve.push('--state-directory', stateDirectory.replace(/\\/g, '/'));
-  const reader = kernelReaderInvocation(root);
+  const reader = checkout
+    ? { command: 'node', args: [path.join(root, 'kernel/src/cli.ts').replace(/\\/g, '/')] }
+    : kernelReaderInvocation(root);
   let text = fs.readFileSync(templatePath, 'utf8').replace(/^\uFEFF/, '');
   // The template still carries the old command until its separate retirement unit.
-  text = expandCodexToken(text, 'command = "powershell.exe"', 'command = ' + codexTomlString(reader.command), 1);
+  const commandToken = checkout ? 'command = "__VALIDATED_READER_COMMAND__"' : 'command = "powershell.exe"';
+  text = expandCodexToken(text, commandToken, 'command = ' + codexTomlString(reader.command), 1);
   text = expandCodexToken(text, '"__VALIDATED_READER_ARGS__"', codexTomlArray([...reader.args, ...serve]), 1);
+  if (checkout) {
+    text = expandCodexToken(text, '"__BASIC_MEMORY_URL__"', codexTomlString(checkout.mcpUrl), 1);
+    for (const name of ['ENABLED', 'REQUIRED']) {
+      text = expandCodexToken(text, '"__BASIC_MEMORY_' + name + '__"', String(checkout.basicMemory), 1);
+    }
+  }
   if (/__[A-Z0-9_]+__/.test(text)) throw new Error('The rendered Codex config still contains a template token.');
-  return guarded(CODEX_MANAGED_MARKER + '\n' + text);
+  return checkout ? text : guarded(CODEX_MANAGED_MARKER + '\n' + text);
+}
+
+export function newCodexCheckoutConfigDocument(root: string, mcpUrl: string, basicMemory: boolean): string {
+  const template = path.join(root, '.codex/config.template.toml');
+  const user = codexUserConfig();
+  if (user.state === 'unreadable') throw new Error('Cannot read the user Codex config: ' + user.path);
+  const date = localDate();
+  const rendered = newCodexWorkspaceConfigDocument(template, '', path.join(root, '.claude'), root, true, '',
+    { win32: HOST_FLAVOR === 'win32', userConfig: user, date }, { mcpUrl, basicMemory });
+  const tables = readCodexConfigTables(rendered);
+  if (!tables || tables.skipped.length || tables.servers.length !== 2 ||
+      !tables.servers.some(entry => entry.name === 'basic-memory' && entry.enabled === basicMemory && entry.launches) ||
+      !tables.servers.some(entry => entry.name === 'validated-book-reader' && entry.enabled === true && entry.launches)) {
+    throw new Error('Cannot read the rendered Codex template tables: ' + template);
+  }
+  const config = rendered.replace(/\s*$/, '\n') + codexTurnOffBlock(user.tables, {
+    exclude: tables.servers.map(entry => entry.name),
+    rerun: 'node kernel/src/init.ts --checkout-codex', userPath: user.path, date,
+  });
+  if (!readCodexConfigTables(config)) throw new Error('Cannot read the rendered checkout Codex config.');
+  return config;
+}
+
+export function runCodexCheckoutInit(root: string, options: {
+  mcpUrl?: string; collectionId?: string; sharedRoot?: string; noBasicMemory?: boolean;
+} = {}) {
+  root = fs.realpathSync(root);
+  const state = path.join(root, '.claude');
+  const codex = path.join(root, '.codex');
+  for (const directory of [state, codex]) {
+    const existing = fs.lstatSync(directory, { throwIfNoEntry: false });
+    if (existing && !existing.isDirectory()) throw new Error('Expected a checkout directory: ' + directory);
+  }
+  const script = path.join(root, 'kernel/src/cli.ts');
+  if (!fs.statSync(script, { throwIfNoEntry: false })?.isFile()) throw new Error('Required kernel entry point is missing: ' + script);
+  const resolve = (explicit: string | undefined, variable: string, file: string) =>
+    explicit?.trim() || process.env[variable]?.trim() || readDeploymentState(path.join(state, file));
+  let mcpUrl = resolve(options.mcpUrl, 'AI_LIBRARY_MCP_URL', '.library-mcp-url');
+  if (!mcpUrl) {
+    const legacy = readTextIfPresent(path.join(root, '.mcp.json'));
+    if (legacy !== null) mcpUrl = JSON.parse(legacy).mcpServers?.['basic-memory']?.url ?? '';
+  }
+  const basicMemory = !options.noBasicMemory;
+  if (mcpUrl && !/^https?:\/\/[^\s]+$/.test(mcpUrl)) throw new Error('McpUrl must be an absolute HTTP or HTTPS URL.');
+  if (basicMemory && !mcpUrl) throw new Error('No Basic Memory endpoint was given. Pass --mcp-url, set AI_LIBRARY_MCP_URL, or use --no-basic-memory.');
+  const collectionId = resolve(options.collectionId, 'AI_LIBRARY_PROJECT_ID', '.library-project');
+  if (basicMemory && !collectionId) throw new Error('No collection id was given. Pass --collection-id or set AI_LIBRARY_PROJECT_ID.');
+  const sharedRoot = resolve(options.sharedRoot, 'LIBRARY_SHARED_COLLECTION_ROOT', '.library-shared-root');
+  const config = newCodexCheckoutConfigDocument(root, mcpUrl, basicMemory);
+  const hooks = newCodexHooksDocument(path.join(codex, 'hooks.template.json'), path.join(state, 'hooks'), root, root, true);
+
+  const files = [
+    ['.codex/config.toml', config], ['.codex/hooks.json', hooks],
+    ['.claude/.library-mcp-url', mcpUrl && mcpUrl + '\n'],
+    ['.claude/.library-project', collectionId && collectionId + '\n'],
+    ['.claude/.library-shared-root', sharedRoot && sharedRoot + '\n'],
+  ] as const;
+  const changed = files.map(([relative, content]) => {
+    const file = path.join(root, relative);
+    const existing = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (existing && !existing.isFile()) throw new Error('Expected a checkout file: ' + file);
+    return Boolean(content && readTextIfPresent(file) !== content);
+  });
+  if (changed.slice(2).some(Boolean)) ensureDirectory(state);
+  files.forEach(([relative, content], index) => {
+    if (changed[index]) writeAtomicText(path.join(root, relative), content);
+  });
+  return {
+    operation: 'Initialize Codex Library bindings', library_root: root,
+    config: files[0][0], config_changed: changed[0], hooks: files[1][0], hooks_changed: changed[1],
+    mcp_url_state: files[2][0], mcp_url_changed: changed[2],
+    collection_id_state: files[3][0], collection_id_changed: changed[3],
+    shared_root_state: files[4][0], shared_root_changed: changed[4],
+    basic_memory_required: basicMemory, validated_reader_required: true, plugin_required: false, shared_library_write: false,
+  };
 }
 
 function codexHooksPlan(filePath: string, desired: string, hookDirectory: string): PlanResult {
@@ -832,7 +1031,37 @@ function codexHooksPlan(filePath: string, desired: string, hookDirectory: string
   return { action: 'merge', content: desired, reason: null };
 }
 
-function codexConfigPlan(filePath: string, desired: string): PlanResult {
+/** The validated reader a Codex config registers, read from the `command` and `args` lines init renders as JSON; null for none. */
+function codexConfigReader(text: string): { command?: unknown; args?: unknown } | null {
+  let inReader = false;
+  let reader: Record<string, unknown> | null = null;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line.startsWith('[')) { inReader = /^\[mcp_servers\.("validated-book-reader"|validated-book-reader)\]$/.test(line); continue; }
+    const match = inReader ? /^(command|args)\s*=\s*(.+)$/.exec(line) : null;
+    if (match === null) continue;
+    reader ??= {};
+    const value = withoutTomlComment(match[2]!);
+    try { reader[match[1]!] = JSON.parse(value); } catch { reader[match[1]!] = value; }
+  }
+  return reader;
+}
+
+/** A TOML value with a trailing `#` comment outside quotes taken off (s228-r2 row 2), so a hand note leaves the reader readable. */
+function withoutTomlComment(value: string): string {
+  let quote: string | null = null;
+  for (let at = 0; at < value.length; at += 1) {
+    const char = value[at]!;
+    if (quote !== null) {
+      if (char === '\\' && quote === '"') at += 1;
+      else if (char === quote) quote = null;
+    } else if (char === '"' || char === "'") quote = char;
+    else if (char === '#') return value.slice(0, at).trimEnd();
+  }
+  return value;
+}
+
+function codexConfigPlan(filePath: string, desired: string, render: string, workspace: string): PlanResult {
   if (!fs.existsSync(filePath)) return { action: 'created', content: desired, reason: null };
   const text = readTextIfPresent(filePath) ?? '';
   if (text === desired) return { action: 'unchanged', content: null, reason: null };
@@ -844,6 +1073,18 @@ function codexConfigPlan(filePath: string, desired: string): PlanResult {
         `${filePath} was not written by \`library init\` -- it carries no managed marker -- so its ` +
         'Codex server registration cannot be replaced without discarding what is there. Move it ' +
         'aside and re-run; nothing has been written.',
+    };
+  }
+  // The reader's `command` and `args` are judged as `.mcp.json`'s are (s228 row 1): another program's is not replaced.
+  const reader = codexConfigReader(text);
+  if (reader !== null && !isOwnReader(reader, render, workspace)) {
+    const root = readerProgramRoot(reader);
+    return {
+      action: 'refuse',
+      content: null,
+      reason: root === null
+        ? `${filePath} names a reader the Library did not write, so it cannot be replaced; nothing has been written.`
+        : `${filePath} names the reader of another Deskpost program (${root}): run init from that program, or remove its validated-book-reader table and re-run; nothing has been written.`,
     };
   }
   // THE MARKER SAYS WHO WROTE THE FILE, NOT THAT NOTHING WAS ADDED SINCE (PLAN-one-upgrade.md r6 amendment 2). The whole
@@ -1356,26 +1597,27 @@ export function planLibraryInit(options: InitOptions): LibraryInitPlan {
     const mcpPath = path.join(workspace, '.mcp.json');
     const existing = readJsonFileOrRefusal(mcpPath);
     const servers = existing.ok && isPlainObject(existing.value) ? existing.value['mcpServers'] : null;
-    const reader = isPlainObject(servers) ? entryInvocation(servers['validated-book-reader']) : null;
-    const kernel = reader === null ? null : isKernelBinary(reader.program) && reader.args[0] === 'mcp'
-      ? reader.program : reader.args[1] === 'mcp' ? sourceKernelScript(reader) : null;
-    const readerRoot = kernel === null ? null : programOfBinary(kernel);
-    const relation = readerRoot === null ? null : programRelation(readerRoot, render);
+    const readerEntry = isPlainObject(servers) ? servers['validated-book-reader'] : null;
+    const reader = entryInvocation(readerEntry);
+    // A kernel reader or an earlier adapter is judged by its program root, so another install's is refused (s228 row 1).
+    const readerRoot = readerProgramRoot(readerEntry);
+    // This workspace's own adapter, relative or absolute, is the Library's too and is migrated (s228-r2 row 1).
+    const relation = isWorkspaceAdapter(readerEntry, workspace) ? 'same' : readerRoot === null ? null : programRelation(readerRoot, render);
     // Two Node servers can have the same command; merging their argument arrays would combine unrelated programs.
     const foreignSource = reader?.program === 'node' && sourceKernelScript(reader) === null;
     const mcpPlan: PlanResult = relation === 'other'
       ? { action: 'refuse', content: null, reason: `${mcpPath} names the reader of another Deskpost program (${readerRoot}): run init from that program, or remove its validated-book-reader entry and re-run; nothing has been written.` }
       : foreignSource
       ? { action: 'refuse', content: null, reason: `${mcpPath} cannot be merged: it names a reader the Library did not write; nothing has been written.` }
-      : jsonMergePlan(mcpPath, desiredServers, existing => withoutLibraryAdapterEntry(existing, relation === 'same' || relation === 'version-folder'));
+      : jsonMergePlan(mcpPath, desiredServers, existing => withoutLibraryAdapterEntry(existing, relation !== null));
     if (mcpPlan.action === 'refuse') refusals.push(mcpPlan.reason!);
     else plans.push({ path: mcpPath, name: '.mcp.json', action: mcpPlan.action, content: mcpPlan.content });
   }
 
   if (!isProgramRoot) {
-    // WHAT MAKES A HOOK THE LIBRARY'S: a path into this program. Where the kernel registers itself that is the
-    // program root, so a block an earlier init wrote with `.ps1` paths is still recognised as ours and replaced
-    // (S42 on POSIX; S48 for a compiled Windows release, over what v0.2.1 wrote).
+    // WHAT MAKES A HOOK THE LIBRARY'S: a recognised Deskpost hook run from this program (`isLibraryHookEntry`), so a
+    // block an earlier init wrote with `.ps1` paths is still recognised as ours and replaced (S42 on POSIX; S48 for a
+    // compiled Windows release, over what v0.2.1 wrote).
     const hookDirectory = render;
     const settingsPath = path.join(workspace, '.claude', 'settings.json');
     const settingsPlan = workspaceSettingsPlan({
@@ -1432,6 +1674,8 @@ export function planLibraryInit(options: InitOptions): LibraryInitPlan {
         const plan = codexConfigPlan(
           codexConfigPath,
           newCodexWorkspaceConfigDocument(codexConfigTemplate, '', path.join(workspace, '.claude'), render, true, '', guards),
+          render,
+          workspace,
         );
         if (plan.action === 'refuse') refusals.push(plan.reason!);
         else {
@@ -1907,4 +2151,23 @@ function liveDefaultLibrary(root?: string): { live: boolean; root: string | null
 
 function randomGuid(): string {
   return (globalThis.crypto as { randomUUID(): string }).randomUUID();
+}
+
+if (process.argv[2] === '--checkout-codex' && process.argv[1] &&
+    path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+  try {
+    const { values } = parseArgs({ args: process.argv.slice(3), options: {
+      'mcp-url': { type: 'string' }, 'collection-id': { type: 'string' },
+      'shared-collection-root': { type: 'string' }, 'no-basic-memory': { type: 'boolean' },
+    } });
+    const root = fileURLToPath(new URL('../..', import.meta.url));
+    const result = runCodexCheckoutInit(root, {
+      mcpUrl: values['mcp-url'], collectionId: values['collection-id'],
+      sharedRoot: values['shared-collection-root'], noBasicMemory: values['no-basic-memory'],
+    });
+    console.log(JSON.stringify(result));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
 }

@@ -39,6 +39,11 @@ cut and release tiers, and explicit whole-suite runs, retain their existing beha
 decision amends ADR-0091 only for normal commit hooks. Lock validation, pending-push priority,
 compatibility checks and rollback through `--set-slots off` remain in force.
 
+**Amended 2026-11-30 (s240).** Pull request 175 (w73) removed the pre-commit comparison run. The first
+sentence of the paragraph above (every-section commit comparisons keep ADR-0091's exclusive weight and full
+selection) applied to that run, so it no longer governs anything. The three-slot assignment above (two
+builders and the future Windows runner, one slot each) still applies.
+
 ## Consequences
 
 Local hooks can admit concurrent work without starting three eight-worker suites. A smoke pass

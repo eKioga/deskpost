@@ -61,7 +61,7 @@ function renderVerb(workspace: string, argv: string[]): PsJsonValue {
 export const OWN_RETIRED_REFUSAL =
   "library notebook own is retired by ADR-0029: a topic belongs to the seat whose Notebook holds it, notebook/<seat>/<topic>/, so there is " +
   'no ownership to record, share or exclude. Material two seats both want graduates to a Shelf Book, which is the designed exit ramp. ' +
-  "A workspace still in the shared layout keeps tools/Set-NotebookTopicOwner.ps1 until 'library migrate' moves it.";
+  'If this workspace still uses a shared Notebook, start with deskpost migrate --preflight.';
 
 export function runNotebookVerb(argv: string[], workspace: string): NotebookResult {
   const action = argv[0] ?? '';

@@ -169,6 +169,28 @@
     ],
     "1251": [
       "kernel/src/publish.ts"
+    ],
+    "1252": [
+      "kernel/src/checkpoint.ts",
+      "kernel/src/publish.ts",
+      "kernel/src/sharedwrite.ts",
+      "kernel/src/verbs.ts"
+    ],
+    "1253": [
+      "kernel/src/mcpserve.ts"
+    ],
+    "1397": [
+      "kernel/src/basicmemory.ts",
+      "kernel/src/bmconnection.ts",
+      "kernel/src/capture.ts",
+      "kernel/src/cli.ts",
+      "kernel/src/guards.ts",
+      "kernel/src/mcpserve.ts",
+      "kernel/src/ownership.ts",
+      "kernel/src/reader.ts",
+      "kernel/src/remedy.ts",
+      "kernel/src/sharedwrite.ts",
+      "kernel/src/shelf.ts"
     ]
   }
 }

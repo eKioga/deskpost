@@ -1,13 +1,11 @@
 {
   "mcpServers": {
     "validated-book-reader": {
-      "command": "powershell.exe",
+      "command": "node",
       "args": [
-        "-NoProfile",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-File",
-        ".claude/adapters/Validated-BookReader.ps1"
+        "kernel/src/cli.ts",
+        "mcp",
+        "serve"
       ]
     }
   }

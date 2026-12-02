@@ -34,7 +34,7 @@
 import * as fs from 'node:fs';
 import { checkLetterGo, letterGo } from './lettergo.ts';
 import { readMarker } from './workspace.ts';
-import { assertShelfBookOpen } from './triage.ts';
+import { assertShelfBookOpen, splitNoteFrontmatter } from './triage.ts';
 import { randomUUID } from 'node:crypto';
 import * as path from 'node:path';
 import type { PsJsonValue } from './psjson.ts';
@@ -73,7 +73,7 @@ import {
 } from './booksources.ts';
 import { rawBatchOwner } from './rawowners.ts';
 import { archiveRecordPath, getShelfBook, listFilesRecursive, readUtf8, type ShelfBook } from './shelfbook.ts';
-import { assertSeatMayClose, departmentNameForText, isAddressedTo, isWrittenBy, noteFrontmatter, parseShelfNote, seatNameForText, setNoteField, shelfNotes, whyRefusal, type SeatIncarnation, type ShelfNoteRow } from './shelfnote.ts';
+import { assertSeatMayClose, departmentNameForText, isAddressedTo, isThisLibrary, isWrittenBy, noteFrontmatter, parseShelfNote, seatNameForText, setNoteField, shelfNotes, whyRefusal, type SeatIncarnation, type ShelfNoteRow } from './shelfnote.ts';
 import { idsOf, incarnationOf, pastNameRefusal, readSeatIdentityView, seatIncarnation, type SeatIdentityView } from './seatincarnation.ts';
 import { departmentProblem, destinationOf, readSeatMetadata } from './seatmeta.ts';
 
@@ -84,7 +84,7 @@ const WHY_MISSING_NEXT =
 import { deskEntriesForSeat, resolveSeatName, seatDirectoryNames } from './seatdesk.ts';
 import { getSeatClaimState, launcherHoldsSeatForThisAgent } from './seatclaim.ts';
 import { seatMessageAddress } from './conversation.ts';
-import { seatConversationRecord } from './desk.ts';
+import { captureBookRows, seatConversationRecord } from './desk.ts';
 import { notebookScope } from './notebooklayout.ts';
 import { assertInsideRoot, convertToBookPagePath, lexists, renderPageBody, type RenderedPage } from './pagepath.ts';
 import { collectionBookSlugs } from './collectionbooks.ts';
@@ -121,8 +121,8 @@ function writeUtf8(file: string, text: string): void {
 }
 
 /** `yyyy-MM-ddTHH:mm:ssZ`, which is what `[DateTimeOffset]::UtcNow.ToString(...)` writes. */
-function utcStamp(): string {
-  return new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+function utcStamp(now = new Date()): string {
+  return now.toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
 
 /**
@@ -346,13 +346,15 @@ function supersededNote(book: ShelfBook, page: string, seat: SeatIncarnation): S
   return note;
 }
 
+function stampLetterCloseProof(text: string, seat: SeatIncarnation): string {
+  const stamped = setNoteField(setNoteField(text, 'closed_by_seat_id', seat.seatId || null), 'closed_read_hash', null);
+  return setNoteField(stamped, 'closed_read_hash', sha256OfText(stamped.replace(/\r\n/g, '\n')));
+}
+
 /**
- * THE LETTER `--answers`, `--routes` OR `letters close` NAMES (kickoffs/s98 rows 1 and 2; PLAN-seats-team.md session 3
- * items 1 and 2; kickoffs/s108 ruling 2): it
- * exists, its frontmatter is whole, it is addressed to this seat by the recipient predicate, and it is pending or
- * (for an answer) already closed by any route. Checked before and under the lock.
- * A letter answered or routed in between is
- * refused, never closed twice. Mutation is strict where display is tolerant: a malformed letter is refused here.
+ * The letter must belong to this seat as recipient, or as writer for a sent copy being closed.
+ * A pending letter can be closed once. An answer can link to an already closed letter, and repeat
+ * close requires incarnation and text proof. Both mutation paths check eligibility under the lock.
  */
 function closableLetter(book: ShelfBook, page: string, seat: SeatIncarnation, flag: '--answers' | '--routes' | 'letters close', allowOwnClose = false): ShelfNoteRow {
   const act = flag === '--answers' ? 'answer' : flag === '--routes' ? 'route' : 'close';
@@ -366,7 +368,11 @@ function closableLetter(book: ShelfBook, page: string, seat: SeatIncarnation, fl
         `repair the note's frontmatter by hand, or close it with triage. ${nothing}`,
     );
   }
-  if (!isAddressedTo(note, seat)) {
+  // A SENT COPY IS A LETTER TO ANOTHER LIBRARY (kickoffs/s236 row 7, self-review): in this Library the note is the
+  // recipient's only copy, and the sender closing it would take it off their list unanswered.
+  const ownSentCopy = flag === 'letters close' && note.forSeat !== null && !!note.forLibraryId &&
+    !isThisLibrary(note.forLibraryId, note.localLibraryId) && isWrittenBy(note, seat);
+  if (!isAddressedTo(note, seat) && !ownSentCopy) {
     refuse(
       note.forSeat === seat.seat
         ? `${page} was addressed to an earlier seat named '${seat.seat}' (its for_seat_id is not this seat's), so this seat cannot ${act} it. ${nothing}`
@@ -377,7 +383,7 @@ function closableLetter(book: ShelfBook, page: string, seat: SeatIncarnation, fl
   }
   if (note.review === 'done') {
     if (flag === '--answers') return note;
-    // Only letters close records this incarnation and the exact closed text; a triage close has no such proof.
+    // A direct close or an answer records the closer's incarnation and the exact closed text.
     const text = readUtf8(note.fullPath).replace(/\r\n/g, '\n');
     const head = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(text)?.[1] ?? '';
     const ids = [...head.matchAll(/^closed_by_seat_id:[ \t]*([^\n]*)$/gm)].map(match => match[1]!.trim());
@@ -389,6 +395,12 @@ function closableLetter(book: ShelfBook, page: string, seat: SeatIncarnation, fl
       const reason = ownClose ? 'closed meanwhile by this seat' : ids.length === 0 || hashes.length === 0 ? 'no proof of this seat closing it (including a triage close)'
         : ids.length === 1 && ids[0] !== seat.seatId ? 'closed by another seat' : 'changed text or invalid close proof';
       refuse(`${page} is already closed (review: done), so ${flag} refuses it. Reason: ${reason}. ${nothing}`);
+    }
+    // CLOSED BY THIS SEAT'S ANSWER (s236-r2 row 4): a repeat close is a no-op, and a route is refused as already
+    // closed, never told the letter was reopened.
+    if (note.answeredBy) {
+      if (flag === 'letters close') return note;
+      refuse(`${page} is already closed (review: done) by this seat's answer, so ${flag} refuses it. ${nothing}`);
     }
   }
   if (note.answeredBy || note.routedTo) {
@@ -803,7 +815,8 @@ export function captureVerb(
     // home for what lands there, so it stays quiet. A Book with no line keeps saying it, as before the rule.
     const whyMissingSaid = book.closedByDeclared !== 'any';
 
-    const capturedAt = utcStamp();
+    const now = new Date();
+    const capturedAt = utcStamp(now);
 
     // WHICH SEAT WROTE THIS, RESOLVED AND NEVER ACCEPTED -- and it never blocks a capture. A
     // seatless capture records no seat rather than the string 'unknown': empty is the real
@@ -909,7 +922,7 @@ export function captureVerb(
     // manufactured: a seatless capture records no origin, a pre-identity row gives its slug and no id, and nothing fills
     // an id in later. Not a lock: a retire in the same second is the stale delivery doctor names (plan, Risks).
     const letter = forSeat !== '';
-    const identity: SeatIdentityView = letter || parsed.options.has('supersedes') ? readSeatIdentityView(stateDirectory(workspace)) : { live: [], retired: [] };
+    const identity: SeatIdentityView = letter || fromSeat ? readSeatIdentityView(stateDirectory(workspace)) : { live: [], retired: [] };
     const seatIds = idsOf(identity);
     const self = fromSeat ? seatIncarnation(stateDirectory(workspace), fromSeat, identity) : null;
     // A ROUTE COPIES THE FIRST ASKER AS IT IS RECORDED: a letter written before 1.3.8 gives its from_seat and no id.
@@ -941,7 +954,6 @@ export function captureVerb(
 
     // A body that already leads with its own H1 keeps it, so that heading -- not --title -- is what
     // the page, the reader map, the validated reader and triage's -MatchText all call this note.
-    const now = new Date();
     const literal = filing !== null || routed !== null || internal.literal === true;
     const normalisedBody = (routed ? routedBody(routed, routes, fromSeat, originSeat, fillTimePlaceholders(body, now)) : body).replace(/\s+$/, '');
     // A BODY THAT OPENS WITH `---` WOULD BE MERGED INTO THE SERVER'S FRONTMATTER (probe S5), so a letter to another
@@ -1007,6 +1019,9 @@ export function captureVerb(
       book: book.bookRoot,
       book_title: book.title,
       note_page: `${book.bookRoot}/wiki/${selected.page}`,
+      date_note: captureDate
+        ? 'The page name uses the supplied capture date. The captured field records the instant in UTC.'
+        : 'The page name uses the local date. The captured field records the instant in UTC.',
       page: selected.page,
       note_title: pageTitle,
       title_source: keepsOwnHeading ? 'body H1' : '--title',
@@ -1042,7 +1057,7 @@ export function captureVerb(
               : `It also closes ${answers} (review: done, reviewed:, answered_by:), journalled with the new note. Nothing is removed.`
             : routes
               ? `It also closes ${routes} (review: done, reviewed:, routed_to:), journalled with the new note. Nothing is removed.`
-            : 'No existing page is read, changed, or removed.'),
+            : 'No existing page is changed or removed.'),
       // A LETTER'S ADDRESS AND BOTH INCARNATIONS (kickoffs/s98 row 0), after every older key; null where none was read.
       ...(forDepartment ? { for_department: forDepartment } : {}),
       ...(departmentDelivery ? { department_delivery: departmentDelivery } : {}),
@@ -1068,7 +1083,7 @@ export function captureVerb(
     // only a valid id the registry gives now, so a later seat reusing a retired name is not this note's writer. A filed
     // letter's writer is another Library's seat, and a seatless capture has none. Beside the writer's other lines, so the
     // lines a letter's own keys end with stay last.
-    const fromSeatId = fromSeat && filing === null ? seatIncarnation(stateDirectory(workspace), fromSeat).seatId : '';
+    const fromSeatId = filing === null ? self?.seatId ?? '' : '';
     if (fromSeatId) frontmatter.push(`from_seat_id: ${fromSeatId}`);
     if (forSeat) frontmatter.push(`for_seat: ${forSeat}`);
     const sourceProject = (parsed.options.get('source-project') ?? '').trim();
@@ -1126,6 +1141,31 @@ export function captureVerb(
     const rendered = renderCapturedPage(frontmatter, writtenBody, pageTitle);
     const letterBody = rendered.body;
     let page = rendered.text;
+
+    if (mode === 'original' && self) {
+      const bodyToMatch = writtenBody.replace(/\r\n/g, '\n');
+      for (const other of captureBookRows(workspace)) {
+        if (other.slug === slug) continue;
+        // ONLY A WARNING (kickoffs/s236 self-review): a Book or note it cannot read is passed over, never a refusal.
+        let earlier: ShelfNoteRow | undefined;
+        try {
+          earlier = shelfNotes(other).find(note => {
+            const age = now.getTime() - Date.parse(note.captured);
+            if (!(age >= 0 && age <= 60 * 60 * 1000) || !isWrittenBy(note, self)) return false;
+            try {
+              const saved = splitNoteFrontmatter(readUtf8(note.fullPath)).body;
+              return saved === bodyToMatch || (!keepsOwnHeading && saved.replace(/^#[ \t]+[^\n]*\n\n/, '') === bodyToMatch);
+            } catch { return false; }
+          });
+        } catch { earlier = undefined; }
+        if (earlier) {
+          // THE SAME BODY IN ANOTHER CAPTURE BOOK (kickoffs/s236 row 3): the capture still succeeds, and the warning names it.
+          plan['duplicate_warning'] = `This seat captured the same body within the past hour at ${other.bookRoot}/wiki/${earlier.page}.`;
+          if (!parsed.flags.has('json')) process.stderr.write(`WARN: ${plan['duplicate_warning']}\n`);
+          break;
+        }
+      }
+    }
 
     const mapPath = path.join(book.wikiPath, '_index.md');
     let lock: BookLock | null = null;
@@ -1264,7 +1304,7 @@ export function captureVerb(
           const text = readUtf8(answered.fullPath);
           const closed = setNoteField(setNoteField(text.replace(/^review:\s*[^\n]*/m, 'review: done'), 'reviewed', utcStamp()), 'answered_by', selected.page);
           if (!/^review: done/m.test(closed)) refuse(`${answered.page} has no review field to close.`);
-          writeAtomicText(answered.fullPath, closed);
+          writeAtomicText(answered.fullPath, stampLetterCloseProof(closed, self!));
           plan['answered'] = { page: answered.page, status: 'closed' };
         }
       }
@@ -1449,7 +1489,7 @@ export function lettersCloseVerb(argv: string[], workspace: string): WriterResul
       refuse(`Shelf Book '${LETTERS_BOOK}' does not take letters (its catalog entry needs '- **Kind:** capture' and '- **Letters:** yes'). Nothing was closed.`);
     }
     const seatState = resolveSeatName({ stateDirectory: stateDirectory(workspace) });
-    if (seatState.status !== 'named') refuse(`deskpost letters close closes a letter addressed to this seat, so it needs a seat. ${seatState.message ?? ''} Nothing was closed.`.replace(/ +/g, ' '));
+    if (seatState.status !== 'named') refuse(`deskpost letters close needs a seat to close a letter it received or sent. ${seatState.message ?? ''} Nothing was closed.`.replace(/ +/g, ' '));
     const seat = seatState.seat!;
     assertShelfBookOpen(workspace, LETTERS_BOOK, 'closing one of its letters with deskpost letters close', seat);
     const self = seatIncarnation(stateDirectory(workspace), seat, readSeatIdentityView(stateDirectory(workspace)));
@@ -1458,14 +1498,13 @@ export function lettersCloseVerb(argv: string[], workspace: string): WriterResul
     if (prior.review === 'done') return { refusal: null, value: {
       schema: LIBRARY_OUTPUT_SCHEMA, operation: 'Close a letter', letter: page, seat,
       status: 'already closed', review: 'done', shared_library_write: false,
+      ...(prior.answeredBy ? { note: "The answer this seat wrote already closed the letter." } : {}),
     } };
 
     // Fault seam: simulate a valid concurrent own-close between the two checks.
     if (process.env['LIBRARY_LETTERS_CLOSE_FAULT'] === 'own-close-between-checks') {
-      let closed = setNoteField(readUtf8(prior.fullPath).replace(/^review:\s*[^\n]*/m, 'review: done'), 'reviewed', utcStamp());
-      closed = setNoteField(closed, 'closed_by_seat_id', self.seatId || null);
-      closed = setNoteField(closed, 'closed_read_hash', null);
-      writeAtomicText(prior.fullPath, setNoteField(closed, 'closed_read_hash', sha256OfText(closed.replace(/\r\n/g, '\n'))));
+      const closed = setNoteField(readUtf8(prior.fullPath).replace(/^review:\s*[^\n]*/m, 'review: done'), 'reviewed', utcStamp());
+      writeAtomicText(prior.fullPath, stampLetterCloseProof(closed, self));
     }
 
     const stamp = utcStamp();
@@ -1497,9 +1536,7 @@ export function lettersCloseVerb(argv: string[], workspace: string): WriterResul
       let closed = setNoteField(text.replace(/^review:\s*[^\n]*/m, 'review: done'), 'reviewed', stamp);
       // A REOPENED LETTER'S OLD NOTE IS NOT CARRIED INTO THIS CLOSE: replaced by the new one, or removed with none.
       closed = setNoteField(closed, 'closed_note', note || null);
-      closed = setNoteField(closed, 'closed_by_seat_id', self.seatId || null);
-      closed = setNoteField(closed, 'closed_read_hash', null);
-      closed = setNoteField(closed, 'closed_read_hash', sha256OfText(closed.replace(/\r\n/g, '\n')));
+      closed = stampLetterCloseProof(closed, self);
       if (!/^review: done/m.test(closed)) refuse(`${letter.page} has no review field to close.`);
       writeAtomicText(letter.fullPath, closed);
       pendingCount = updateShelfNoteIndex(book).pendingCount;
@@ -1531,7 +1568,7 @@ export function lettersCloseVerb(argv: string[], workspace: string): WriterResul
  * THIS SEAT'S OPEN LETTERS (kickoffs/s120 row 3): exactly the letters `letters close` would close, by `closableLetter`'s
  * own rule, unchanged. The address and status are read first, so the rule runs only on this seat's pending letters.
  */
-function openLettersFor(book: ShelfBook, self: SeatIncarnation): ShelfNoteRow[] {
+export function openLettersFor(book: ShelfBook, self: SeatIncarnation): ShelfNoteRow[] {
   return shelfNotes(book).filter((row) => {
     if (row.review === 'done' || row.malformed.length || !isAddressedTo(row, self)) return false;
     try {
@@ -1569,15 +1606,24 @@ export function lettersListVerb(argv: string[], workspace: string): WriterResult
     const self = seatIncarnation(stateDirectory(workspace), seat, readSeatIdentityView(stateDirectory(workspace)));
     const oldestFirst = (left: ShelfNoteRow, right: ShelfNoteRow) => left.captured.localeCompare(right.captured) || left.page.localeCompare(right.page);
     if (parsed.flags.has('sent')) {
+      const { state, outbox } = postboxCache(workspace);
+      const seen = state?.['entries_seen'];
+      const cachedCards = Array.isArray(seen) ? seen as ({ library_id?: string; library_card?: string } | null)[] : [];
       const letters = shelfNotes(book).filter(row => row.review !== 'done' && !row.malformed.length && isWrittenBy(row, self))
         .sort(oldestFirst).map(row => {
           const fields = noteFrontmatter(readUtf8(row.fullPath));
-          return { page: row.page, title: row.title, captured: row.captured, for_seat: row.forSeat,
-            for_library_card: fields.get('for_library_card') ?? null, delivery_id: fields.get('delivery_id') ?? null };
+          const deliveryId = fields.get('delivery_id') ?? null;
+          const delivery = outbox.find(entry =>
+            entry.delivery_id === deliveryId && entry.recipient_library_id === row.forLibraryId);
+          const deliveryState = delivery?.state === 'unsent' && delivery.held ? 'held' : delivery?.state ?? null;
+          const card = fields.get('for_library_card') || delivery?.recipient_library_card
+            || cachedCards.find(entry => entry?.library_id === row.forLibraryId)?.library_card || null;
+          return { page: row.page, title: row.title, captured: row.captured, for_seat: row.forSeat, for_library_id: row.forLibraryId,
+            for_library_card: card, delivery_id: deliveryId, delivery_state: deliveryState };
         });
       const text = letters.length
         ? [`${letters.length} pending sent letters for seat '${seat}', oldest first:`,
-          ...letters.map(letter => `  ${letter.captured}  to ${letter.for_seat ?? 'no seat'}${letter.for_library_card ? ` (${letter.for_library_card})` : ''}: ${letter.title}\n    ${letter.page}`)].join('\n')
+          ...letters.map(letter => `  ${letter.captured}  to ${letter.for_seat ?? 'no seat'}${letter.for_library_card ? ` (${letter.for_library_card})` : ''}: ${letter.title}\n    ${letter.page}${letter.for_library_id ? `\n    Library identifier ${letter.for_library_id}` : ''}\n    Delivery state: ${letter.delivery_state ?? 'unknown'}`)].join('\n')
         : `No pending sent letters for seat '${seat}'.`;
       return { refusal: null, text, value: { schema: LIBRARY_OUTPUT_SCHEMA, operation: 'Letters sent by this seat',
         seat, book: book.bookRoot, count: letters.length, letters, shared_library_write: false } };
@@ -3094,15 +3140,15 @@ function graduate(argv: string[], workspace: string): WriterResult {
     resuming,
     already_succeeded: resumedFrom.length,
     reader_map_action: testGeneratedReaderMap(path.join(book.wikiPath, '_index.md'))
-      ? 'regenerate from the pages on disk, once per page added'
-      : 'append each link; this map is curated, so it is not regenerated',
+      ? 'when pages are added with deskpost book add-page, the map is regenerated from the pages on disk'
+      : 'when pages are added with deskpost book add-page, each link is appended; this map is curated, so it is not regenerated',
     reader_map_unlisted: getUnlistedBookPages(book).length,
     confirmation_required: false,
     shared_library_write: false,
     scope:
-      'Creates new pages in this open Shelf Book, each through Add-ShelfBookPage.ps1 and so each with its own ' +
-      'Discovery manifest generation. No existing page is changed or removed: an identical page is left alone and a ' +
-      'divergent one refuses the whole operation.',
+      'This preview writes no pages. Identical pages need no action. ' +
+      'A target page with different content blocks graduation. ' +
+      'Add pending pages one at a time with deskpost book add-page.',
   };
   if (skipped.length) plan['skipped'] = skipped.map((entry) => ({ source: entry.source, reason: entry.reason }));
   if (divergent.length) {

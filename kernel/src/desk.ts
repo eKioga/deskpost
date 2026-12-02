@@ -42,10 +42,12 @@ import {
   assertSeatClaimHeld,
   getSeatClaimState,
   launcherProofDetail,
+  orphanedSeatPhrase,
   readSeatActivity,
   readSeatBinding,
   writeSeatActivity,
 } from './seatclaim.ts';
+import { powerShellQuoted } from './lifecycle.ts';
 import { writeAtomicText } from './fsx.ts';
 import { notebookQuarantineInventory } from './notebook.ts';
 import { readMarker } from './workspace.ts';
@@ -180,6 +182,20 @@ function maintainedBy(workspace: string, stateDirectory: string, slug: string): 
     const former = retired.find((record) => record.seat_id === id);
     return former ? `${former.seat} (retired)` : `${names[at] ?? id} (unknown seat)`;
   });
+}
+
+/**
+ * AN ORPHANED SEAT, SAID FROM INSIDE ONE LIBRARY (kickoffs/s234): `orphanedSeatPhrase`, with a stale record's release run
+ * in `workspace`, as the lifecycle label does, so a reader whose shell resolves another Library releases this one's seat.
+ * A live agent's words are unchanged: no release is offered for an agent that may still be running.
+ * The path is made absolute, so a hook given a relative --workspace names the Library it resolved, and it is put in by a
+ * function, so a `$&` or `$1` in a folder name is text, not replacement syntax.
+ */
+export function orphanedSeatPhraseIn(claim: { seat: string; agentPid: number; agentAbsent: boolean }, workspace: string): string {
+  const phrase = orphanedSeatPhrase(claim);
+  if (!claim.agentAbsent || !workspace) return phrase;
+  const here = `deskpost seat release ${claim.seat} --workspace ${powerShellQuoted(path.resolve(workspace))} --preflight`;
+  return phrase.replace(`deskpost seat release ${claim.seat} --preflight`, () => here);
 }
 
 /** What to do about a missing open Book, in the full-text search's words (`fulltext.ts`). */
@@ -455,8 +471,12 @@ export function deskOverview(options: DeskOptions): Record<string, PsJsonValue> 
     // A LAUNCHER-HELD SEAT SAYS SO HERE TOO (the S60 report, #1), in the field that already carries the claim's story,
     // so `this_agent: false` -- no ADR-0018 binding -- is not read as "this seat is not yours".
     state_note:
+      // A STALE RECORD IS NOT REPAIRED BY RE-ENTERING (kickoffs/s234): its agent is in no process list, so the note
+      // names the release preview; the seat stays orphaned, and every write refuses, until that release is approved.
       thisClaim.state === 'orphaned'
-        ? `agent ${thisClaim.agentPid} alive, claim holder gone; re-enter this seat to repair it`
+        ? thisClaim.agentAbsent
+          ? `seat '${seat}' ${orphanedSeatPhraseIn(thisClaim, workspace)}`
+          : `agent ${thisClaim.agentPid} alive, claim holder gone; re-enter this seat to repair it`
         : launcherHeld
           ? 'held for this session by the deskpost launcher that started it; there is nothing to bind'
           : launcherProof === 'unchecked'
@@ -501,6 +521,9 @@ export function deskOverview(options: DeskOptions): Record<string, PsJsonValue> 
   // ITS INBOUND POLICY, only while held (1.3.1, kickoffs/s79 row 3, ruling 3): what the seat's own file says, never the
   // effective value, which managed and user settings and both sessions' permission modes also decide.
   if (thisClaim.state === 'held') thisSeat['inbound_policy'] = seatInboundPolicy(stateDirectory, seat);
+  // ITS PENDING LETTERS, HELD OR NOT (kickoffs/s236 row 16): the count `seat cards` gives every seat, by the same rule,
+  // with no title or text; `letters_for_this_seat` keeps its detail for the held seat alone.
+  thisSeat['pending_letters'] = pendingLetterCounts(workspace).get(seat) ?? 0;
   // THE LETTERS WAITING FOR THIS SEAT (kickoffs/s79 row 2, ADR-0062), only while it is held: its pending notes addressed
   // to it by the recipient predicate (kickoffs/s98 row 0), in any capture Book, and no other seat's. Counts and the oldest date only, as the capture
   // Books above are said: a letter's title and text still need its Book opened.
@@ -529,8 +552,8 @@ export function deskOverview(options: DeskOptions): Record<string, PsJsonValue> 
         }
       : { count: 0 };
   })();
-  // THE LETTERS THIS SEAT SENT THAT ARE STILL PENDING (kickoffs/s99 row 4, ruling 2), only while it is held, in the same
-  // shape with no route: the ones it started (`isStartedBy`; a route stays its first asker's). A letter also addressed
+  // THE LETTERS THIS SEAT SENT THAT ARE STILL PENDING (kickoffs/s99 row 4, ruling 2), only while it is held:
+  // the ones it started (`isStartedBy`; a route stays its first asker's). A letter also addressed
   // to this seat is counted above only, so `letters_for_this_seat.count` keeps meaning the letters this seat may close.
   const lettersFromThisSeat: PsJsonValue | null = ((): PsJsonValue | null => {
     if (thisClaim.state !== 'held') return null;
@@ -668,7 +691,16 @@ export function deskOverview(options: DeskOptions): Record<string, PsJsonValue> 
   let trainRead: ReturnType<typeof readTrain> = null, trainError: string | null = null;
   try { trainRead = readTrain(workspace); }
   catch (error) { trainError = error instanceof Error ? error.message : String(error); }
-  const trainRecord = trainRead;
+  // THE TRAIN ONLY FOR SEATS ON IT (kickoffs/s236 row 16): the register has no owner field, so the train is the department
+  // of the seat that opened its front car, fixed when the car opens (`opened_by`), and a seat of another department (a
+  // games seat beside the Deskpost train) is not shown it. An open car opened before `opened_by` takes the seat that last
+  // changed the register as its keeper (kickoffs/s239 row 3). No open car, or a keeper with no department, leaves it
+  // shown to every seat as before.
+  const front = trainRead === null ? null : frontCar(trainRead);
+  const opener = trainRead === null || front === null ? undefined : front.opened_by ?? trainRead.changed_by;
+  const keeperDepartment = opener === undefined ? null : metadataFor(projection, opener).department;
+  const onTrain = keeperDepartment === null || opener === seat || own.department === keeperDepartment;
+  const trainRecord = onTrain ? trainRead : null;
   const train: Record<string, PsJsonValue> | null = trainError !== null ? { unreadable: trainError } : trainRecord === null ? null : {
     changed_at: trainRecord.changed_at,
     open_items: trainRecord.items.filter(item => item.status === 'open').length,
@@ -699,6 +731,9 @@ export function deskOverview(options: DeskOptions): Record<string, PsJsonValue> 
     this_seat: thisSeat,
     ...(lettersForThisSeat !== null ? { letters_for_this_seat: lettersForThisSeat } : {}),
     ...(lettersFromThisSeat !== null ? { letters_from_this_seat: lettersFromThisSeat } : {}),
+    // THE LIST FOR THEM (kickoffs/s236 row 7), beside the count and not inside it, whose shape stays count, by_book and
+    // oldest_pending; only while any are pending.
+    ...(lettersFromThisSeat !== null && Number((lettersFromThisSeat as Record<string, PsJsonValue>)['count']) > 0 ? { letters_from_this_seat_route: 'deskpost letters list --sent' } : {}),
     ...(asksThisWeek !== null ? { asks_this_week: asksThisWeek } : {}),
     ...(train !== null ? { train } : {}),
     ...(staleRecoveryGuards.length ? { stale_recovery_guards: staleRecoveryGuards } : {}),
@@ -1193,6 +1228,26 @@ export interface DeskWriteOptions {
   claimToken?: string | undefined;
   /** An `open` that takes this entry's place, in the same locked write (`shared promote`'s swap, kickoffs/s193 row 3). */
   replacing?: string | undefined;
+  /**
+   * The shared Books Catalog as read through the Basic Memory connection, which `desk open book --location shared`
+   * passes when the connection records no storage folder (kickoffs/s241 row 1). Without it such a connection leaves
+   * the check to the reader, as `basic-memory open` (which reads the Book's own page first) and seat defaults need.
+   * It names the connection it was read through (and `desk open` passes the connection it saw when that records a
+   * storage folder, or null when it saw none), so a connection added, removed or changed since then refuses instead
+   * of being judged by another Catalog or none.
+   */
+  sharedCatalog?: SharedCatalogRead | null | undefined;
+}
+
+/**
+ * The connection `desk open` saw (`url`, `collection_id`, `storage`) and, when it records no storage folder, the shared
+ * Books Catalog's text read through it. With a storage folder the Desk write reads that folder's Catalog itself.
+ */
+export interface SharedCatalogRead {
+  text?: string | undefined;
+  url: string;
+  collectionId: string;
+  storage: string;
 }
 
 /** One seat's open Book roots as its Desk file lists them, written by nobody; empty when it has none. */
@@ -1273,7 +1328,15 @@ export function deskWrite(options: DeskWriteOptions): Record<string, PsJsonValue
       openBooks = [];
       openProjects = [];
     } else if (options.kind === 'book') {
-      const connected = local && markerConnection(workspace) !== null;
+      const connection = local ? markerConnection(workspace) : null;
+      // `desk open` NAMES THE CONNECTION IT SAW, OR NONE (kickoffs/s241 row 1): one added, removed or changed since then
+      // refuses, before the place is chosen from it, so the Catalog that was read is the one the place's check judges by.
+      const seen = options.action === 'open' && options.location === 'shared' ? options.sharedCatalog : undefined;
+      if (seen !== undefined && (seen === null ? connection !== null : connection === null || connection.url !== seen.url ||
+        connection.collection_id !== seen.collectionId || connection.storage !== seen.storage)) {
+        refuse(`The Basic Memory connection changed while Book '${options.slug}' was being checked, so the Desk was not changed. Run the command again.`);
+      }
+      const connected = connection !== null;
       const place =
         options.location === 'shelf' ? 'shelf' : options.location === 'shared' && (!local || connected) ? 'shared' : 'collection';
       const bookRoot = rootForPlace(place, options.shelf, options.slug, local);
@@ -1281,7 +1344,7 @@ export function deskWrite(options: DeskWriteOptions): Record<string, PsJsonValue
       const before = openBooks.slice();
       if (options.action === 'open') {
         reopened = bookRoot;
-        assertDeskBookExists(workspace, bookRoot, localCollection?.root);
+        assertDeskBookExists(workspace, bookRoot, localCollection?.root, options.replacing !== undefined, options.sharedCatalog);
         const at = options.replacing === undefined ? -1 : openBooks.indexOf(options.replacing);
         if (at >= 0) openBooks = openBooks.includes(bookRoot) ? openBooks.filter((entry) => entry !== options.replacing) : openBooks.map((entry, index) => (index === at ? bookRoot : entry));
         else if (!openBooks.includes(bookRoot)) openBooks.push(bookRoot);
@@ -1390,7 +1453,7 @@ export function validateDeskBookRoot(workspace: string, root: string): void {
   assertDeskBookExists(workspace, root, local ? openCollection(workspace).root : undefined);
 }
 
-function assertDeskBookExists(workspace: string, root: string, collectionRoot?: string): void {
+function assertDeskBookExists(workspace: string, root: string, collectionRoot?: string, afterPromote = false, sharedCatalog?: SharedCatalogRead | null): void {
   const book = splitBookRoot(root);
   const wiki = book.wikiRoot;
   if (book.form === 'shelf' && !fs.existsSync(path.join(workspace, ...wiki.split('/')))) {
@@ -1398,6 +1461,37 @@ function assertDeskBookExists(workspace: string, root: string, collectionRoot?: 
   }
   if (book.form === 'books' && collectionRoot && !fs.existsSync(path.join(collectionRoot, ...wiki.split('/')))) {
     refuse(`No Book '${book.slug}' exists in this workspace's local collection at collection/${wiki}.`);
+  }
+  // A SHARED BOOK IS LOOKED UP IN THE SHARED CATALOG (kickoffs/s236 row 11): a slug its Books Catalog does not list is
+  // refused before the Desk is written, and a Shelf Book of that slug is named. A recorded storage folder whose Catalog
+  // cannot be read (empty, missing or unreadable) refuses too, since the slug cannot be checked (kickoffs/s239 row 1); only
+  // a whole `[[books/<slug>/wiki/_book]]` link, titled or not, lists it. A connection that records no storage folder at all
+  // is checked against the Catalog `desk open` read through the connection (`sharedCatalog`, kickoffs/s241 row 1); without
+  // one it leaves the check to the reader (`basic-memory open` and seat defaults write the Desk through here too, and a
+  // Library may record none). `shared promote`'s swap (`replacing`) follows its own completed publish, so it is not checked.
+  const shared = book.form === 'shared' && book.shelf === 'active' && !afterPromote;
+  // With `desk open`'s connection (already compared with the recorded one by the Desk write), its storage folder decides.
+  const seen = shared && sharedCatalog ? sharedCatalog : null;
+  const storage = seen ? seen.storage : shared ? markerConnection(workspace)?.storage ?? '' : '';
+  let text = seen && !storage ? seen.text : undefined;
+  if (seen && !storage && text === undefined) refuse(`The shared collection's Book Catalog was not read, so Book '${book.slug}' could not be checked and the Desk was not changed.`);
+  if (storage) {
+    const catalog = path.join(storage, 'books', 'README.md');
+    try {
+      text = readUtf8(catalog);
+    } catch (error) {
+      refuse(`The shared collection's Book Catalog cannot be read at ${catalog} (${(error as Error).message}), so Book '${book.slug}' ` +
+        `could not be checked and the Desk was not changed. Correct the connection's storage folder with deskpost basic-memory setup --storage <folder>.`);
+    }
+  }
+  if (text !== undefined) {
+    // A whole link on one line as written, whose title holds no `[[` or `]]`.
+    const entry = new RegExp(`\\[\\[books/${book.slug}/wiki/_book(?:\\|(?:(?!\\[\\[|\\]\\])[^\\r\\n])*)?\\]\\]`);
+    if (!entry.test(text)) {
+      const onShelf = fs.existsSync(path.join(workspace, 'shelf', book.slug, 'wiki'));
+      refuse(`The shared collection's Book Catalog lists no Book '${book.slug}', so the Desk was not changed.` +
+        (onShelf ? ` A Shelf Book '${book.slug}' exists: deskpost desk open book ${book.slug} --location shelf.` : ''));
+    }
   }
 }
 
