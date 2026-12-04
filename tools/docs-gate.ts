@@ -467,8 +467,9 @@ function resetVocabulary(index: Index): Outcome {
 
 function hitIsALocation(index: Index): Outcome {
   const check = 'retrieval.hit-is-a-location (document half)';
-  const declared = /\$script:SearchHitRuleStem\s*=\s*'([^']+)'/.exec(index.text('tools/SearchBoundaries.ps1') ?? '');
-  if (!declared) return { check, status: 'fail', detail: 'tools/SearchBoundaries.ps1 declares no hit rule stem this gate can read.' };
+  const source = 'kernel/src/hooksearchhit.ts';
+  const declared = /const SEARCH_HIT_REMINDER\s*=\s*'([^':]+):/.exec(index.text(source) ?? '');
+  if (!declared) return { check, status: 'fail', detail: source + ' declares no search-hit rule stem.' };
   const stem = declared[1]!.toLowerCase();
   const surfaces = ['CLAUDE.md', 'docs/librarian-voice-and-wayfinding.md', '.claude/skills/library-help/SKILL.md'];
   index.load(surfaces);

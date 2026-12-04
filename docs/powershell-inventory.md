@@ -1084,3 +1084,160 @@ documents (plans, review logs, ADRs) stay as written.
   `Guard-SettingsIntegrity.ps1` 155; `Guard-ShelfBookRead.ps1` 307; `Guard-ShellShelfRead.ps1` 294;
   `HookContext.ps1` 277; `ProgramRoot.ps1` 87; `Restore-CompactedGuidance.ps1` 141; `ShelfBoundary.ps1` 243;
   `install.ps1` 156; `library.ps1` 219. Total 4,272.
+
+
+## 2026-12-02 ? c214 script retirement
+
+The root Windows bootstrap remains. The two public tree selectors and the archive builder
+exclude the reader adapter, hooks, dispatcher and helper scripts even when a checkout still has them.
+The existing rows above are dated migration evidence.
+
+| Behavior | Current home |
+| --- | --- |
+| Public selection, release build, release preparation and deployment scans | `tools/public-tree.json`, `tools/build-release.ts`, `tools/release-prepare.ts`, `tools/scan.ts`, sections 91, 117, 118, 162, 227, 570, 1972 and 1997 |
+| Install, rollback, repair and recovery | `library.exe install`, `library.exe rollback`, `install.sh`, sections 132, 137 and 1641, and `tools/test-built-release.ts` |
+| Development and release proof launch checks | `tools/gate.ts`, `tools/gate-no-powershell-proof.ts`, sections 1980, 1988 and 1989 |
+| Init, older registration recognition, workspace moves and doctor | `kernel/src/init.ts`, `kernel/src/installs.ts`, `kernel/src/doctor.ts`, `deskpost library move`, sections 1010 and 1641?1645 |
+| Notebook, quarantine and raw search | `deskpost notebook`, `deskpost reset restore`, `deskpost raw search`; older raw batch ownership and synchronization helpers are retired |
+| Seat start, claim, binding and retirement | `deskpost seat start`, `deskpost seat hold`, `deskpost seat enter`, `deskpost seat retire` |
+| Book creation, capture, reading, searching, publication and discovery | `deskpost shelf`, `deskpost book`, `deskpost capture`, `deskpost mcp serve`, `deskpost publish`, section 1398 |
+| Bulk external wiki import and overlap record editing | Retired; the reader and doctor still recognize saved overlap records |
+| Project Hub setup, editing, migration and capture triage | `deskpost hub`, `deskpost desk`, `deskpost triage batch`, sections 1522 and 1543 |
+| Workspace and plugin hooks | `deskpost hook` and the kernel hook configuration templates, with former command names retained as migration data |
+
+### Removed tracked paths
+
+- `.claude/adapters/Validated-BookReader.ps1`
+- `.claude/hooks/Add-SearchHitReminder.ps1`
+- `.claude/hooks/Get-SeatStartContext.ps1`
+- `.claude/hooks/Get-VirtualDeskContext.ps1`
+- `.claude/hooks/Guard-BasicMemoryRead.ps1`
+- `.claude/hooks/Guard-SettingsIntegrity.ps1`
+- `.claude/hooks/Guard-ShelfBookRead.ps1`
+- `.claude/hooks/Guard-ShellShelfRead.ps1`
+- `.claude/hooks/HookContext.ps1`
+- `.claude/hooks/ProgramRoot.ps1`
+- `.claude/hooks/Restore-CompactedGuidance.ps1`
+- `.claude/hooks/ShelfBoundary.ps1`
+- `library.ps1`
+- `tools/Add-CatalogEntry.ps1`
+- `tools/Add-ShelfBookPage.ps1`
+- `tools/Add-ShelfBookTopic.ps1`
+- `tools/Add-ShelfNote.ps1`
+- `tools/Archive-ProjectHub.ps1`
+- `tools/Archive-SharedBook.ps1`
+- `tools/Archive-ShelfBook.ps1`
+- `tools/AtomicFile.ps1`
+- `tools/BookDiscovery.ps1`
+- `tools/BookFullText.ps1`
+- `tools/BookManifest.ps1`
+- `tools/BookManifestStore.ps1`
+- `tools/BookManifestTransaction.ps1`
+- `tools/BookRootSchema.ps1`
+- `tools/BookWriteGuard.ps1`
+- `tools/Build-KernelRelease.ps1`
+- `tools/CodexBindings.ps1`
+- `tools/CodexHome.ps1`
+- `tools/CollectionOwnership.ps1`
+- `tools/Compile-RawBatchToNotebook.ps1`
+- `tools/Copy-LocalPagesToProject.ps1`
+- `tools/DeploymentScan.ps1`
+- `tools/Edit-ProjectHub.ps1`
+- `tools/Enter-LibrarySeat.ps1`
+- `tools/Export-CollectionToVault.ps1`
+- `tools/Export-MirrorOpsRepo.ps1`
+- `tools/Export-PublicTree.ps1`
+- `tools/Find-ShelfDuplicateTopics.ps1`
+- `tools/Get-BookCurrency.ps1`
+- `tools/Get-DeskOverview.ps1`
+- `tools/Get-LibraryTriageInventory.ps1`
+- `tools/Get-MeterStatus.ps1`
+- `tools/Get-TokenBaseline.ps1`
+- `tools/Get-WikiMigrationInventory.ps1`
+- `tools/GitSource.ps1`
+- `tools/HookRegistry.ps1`
+- `tools/Import-ExternalWikiToShelf.ps1`
+- `tools/Initialize-CodexLibrary.ps1`
+- `tools/Initialize-LibraryWorkspace.ps1`
+- `tools/Invoke-LibraryChecks.ps1`
+- `tools/Invoke-LibraryTriage.ps1`
+- `tools/Invoke-SeatClaimHolder.ps1`
+- `tools/LibraryDeployment.ps1`
+- `tools/LibraryOutput.ps1`
+- `tools/LibrarySeat.ps1`
+- `tools/MaintenanceBarrier.ps1`
+- `tools/ManifestJournal.ps1`
+- `tools/McpDirectoryListing.ps1`
+- `tools/McpToolInventory.ps1`
+- `tools/Move-LibraryFolder.ps1`
+- `tools/New-HubMigrationSnapshot.ps1`
+- `tools/New-ProjectHub.ps1`
+- `tools/New-ShelfBook.ps1`
+- `tools/NotebookIndex.ps1`
+- `tools/NotebookOwnership.ps1`
+- `tools/PluginPackage.ps1`
+- `tools/PublicTreeAllowlist.ps1`
+- `tools/Publish-BookCopy.ps1`
+- `tools/Publish-SharedBookCandidate.ps1`
+- `tools/Publish-ShelfBookBatchToShared.ps1`
+- `tools/Publish-ShelfBookToShared.ps1`
+- `tools/RawBatchOwnership.ps1`
+- `tools/RawSearch.ps1`
+- `tools/Remove-MemoryProject.ps1`
+- `tools/Remove-NotebookQuarantine.ps1`
+- `tools/Remove-SeatArchive.ps1`
+- `tools/Remove-SharedEntry.ps1`
+- `tools/Remove-ShelfBook.ps1`
+- `tools/Rename-ShelfBook.ps1`
+- `tools/Reset-LocalNotebook.ps1`
+- `tools/Restore-BookSource.ps1`
+- `tools/Restore-NotebookQuarantine.ps1`
+- `tools/Retire-Seat.ps1`
+- `tools/Search-RawBatch.ps1`
+- `tools/SearchBoundaries.ps1`
+- `tools/SeatConversation.ps1`
+- `tools/SeatCreation.ps1`
+- `tools/SeatPicker.ps1`
+- `tools/Set-CollectionOwner.ps1`
+- `tools/Set-NotebookTopicOwner.ps1`
+- `tools/Set-RawBatchOwner.ps1`
+- `tools/Set-ShelfBookPageStub.ps1`
+- `tools/Set-TopicOverlap.ps1`
+- `tools/Set-VirtualDesk.ps1`
+- `tools/SharedBookSource.ps1`
+- `tools/SharedCollectionFiles.ps1`
+- `tools/ShelfCatalog.ps1`
+- `tools/ShelfNoteCommon.ps1`
+- `tools/SourcesBlock.ps1`
+- `tools/Start-LibrarySeat.ps1`
+- `tools/Sync-RawUpstream.ps1`
+- `tools/Test-AllowlistRuleParity.ps1`
+- `tools/Test-ArchiveSearchCoverage.ps1`
+- `tools/Test-BookCurrencyShelfPath.ps1`
+- `tools/Test-BuiltRelease.ps1`
+- `tools/Test-CodexPortability.ps1`
+- `tools/Test-HubMigrationAcceptance.ps1`
+- `tools/Test-InstallLifecycle.ps1`
+- `tools/Test-InstallOnboarding.ps1`
+- `tools/Test-InstallProof.ps1`
+- `tools/Test-KernelUpgrade.ps1`
+- `tools/Test-LibraryFolderMove.ps1`
+- `tools/Test-LibraryHelpers.ps1`
+- `tools/Test-LibraryHooks.ps1`
+- `tools/Test-ManifestBackfill.ps1`
+- `tools/Test-McpHelpers.ps1`
+- `tools/Test-NotebookRenderLock.ps1`
+- `tools/Test-NotebookSweep.ps1`
+- `tools/Test-RecoveryRoutes.ps1`
+- `tools/Test-SeatLifecycle.ps1`
+- `tools/Test-SharedManifestBackfill.ps1`
+- `tools/Test-ShelfNoteBoundary.ps1`
+- `tools/Test-ShelfWriterRouting.ps1`
+- `tools/Test-TwoSeatAcceptance.ps1`
+- `tools/Test-VaultExport.ps1`
+- `tools/TriagePlanCommon.ps1`
+- `tools/Update-BookManifests.ps1`
+- `tools/Update-SharedBookManifests.ps1`
+- `tools/WorkspaceRegistry.ps1`
+
+### End of removed tracked paths

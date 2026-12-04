@@ -3127,7 +3127,7 @@ async function section1539(): Promise<void> {
 }
 
 async function section1522(): Promise<void> {
-  // kickoffs/s213 row 29 (s213-r5 row 7): both Now seeds say a dev Hub's items are pointers, byte for byte the same.
+  // Both kernel Hub templates put the short-pointer guidance in Now.
   const { projectRootBody } = await import('../../src/collection.ts');
   const sentence = 'On a dev Hub each item is a short pointer to its record; `hub status` shows the live state.';
   for (const dev of [false, true]) {
@@ -3136,15 +3136,12 @@ async function section1522(): Promise<void> {
     const nowOf = (body: string) => /^## Now\n\n([\s\S]*?)\n\n## Next$/m.exec(body)?.[1] ?? '';
     check(nowOf(kernel).includes(sentence), `1522 (dev ${dev}): the kernel's Now seed holds the sentence: ${nowOf(kernel).slice(-200)}`);
   }
-  // The comparison with New-ProjectHub.ps1's body, run through PowerShell, retired (kickoffs/s225): the script's own
-  // source still says it, with PowerShell's doubled backticks.
-  const source = fs.readFileSync(path.join(PROGRAM_ROOT, 'tools', 'New-ProjectHub.ps1'), 'utf8');
-  check(source.includes(sentence.replace(/`/g, '``')), '1522: tools/New-ProjectHub.ps1 holds the sentence in its $nowSeed');
+
 }
 
 async function section1543(): Promise<void> {
   // kickoffs/s213-r6 row 2: the dev seed's Decisions template line is a comment, as every placeholder a reader must remove
-  // is (s213-r5 row 8), and New-ProjectHub.ps1's Decisions seed is byte for byte the kernel's.
+  // is (s213-r5 row 8).
   const { projectRootBody } = await import('../../src/collection.ts');
   const { shownText, toLines } = await import('../../src/hubedit.ts');
   const template = '- **<date> -- <what was decided>.** <where its record lives>';
@@ -3157,10 +3154,7 @@ async function section1543(): Promise<void> {
   check(!shown.some(line => line.startsWith('- **<')), '1543: no shown line of the seed\'s ## Decisions is a template item: ' + JSON.stringify(shown));
   check(decisions.includes(`<!-- ${template} -->`), '1543: the template line is kept as a comment: ' + decisions.slice(0, 300));
   check(shown.some(line => line.startsWith('Pointers only:')), '1543: the guidance text stays shown');
-  // The comparison with New-ProjectHub.ps1's body, run through PowerShell, retired (kickoffs/s225): the script's own
-  // source holds the commented line.
-  const source = fs.readFileSync(path.join(PROGRAM_ROOT, 'tools', 'New-ProjectHub.ps1'), 'utf8');
-  check(source.includes(`"<!-- ${template} -->\`n\`n"`), '1543: tools/New-ProjectHub.ps1 holds the commented line in its $decisionsSeed');
+
 }
 
 async function section1544(): Promise<void> {

@@ -109,16 +109,15 @@ graduation — it is additive, and there is no bounded helper that removes a She
 
 Graduating a whole topic in one call needed more than repeating this write per article: see
 [Graduating a whole topic into a Shelf Book](topic-graduation.md), which adds a bound manifest, a
-progress journal, and resume — and composes with `Add-ShelfBookPage.ps1` rather than replacing it.
+progress journal, and resume — and uses the same Shelf page-writing path.
 
 ## Key Takeaways
 
-- `tools/Add-ShelfBookPage.ps1` adds one page to a Shelf Book that is **open on the Desk**. Additive
+- `deskpost book add-page` adds one page to a Shelf Book that is **open on the Desk**. Additive
   only, applies directly, no `plan_id`.
-- Capture Books are refused: `Add-ShelfNote.ps1` is for those, and the two paths stay distinct.
+- Use `deskpost capture` for capture Books, and the two paths stay distinct.
 - The reader map is regenerated from disk only when it still has the generated shape. A curated map
   is appended to instead, and `reader_map_unlisted` reports the drift regeneration would have
   prevented.
 - The per-Book lock covers every writer for that Book — capture, triage, graduation, and rename.
-- Run `tools/Test-LibraryHelpers.ps1` and `tools/Test-ShelfNoteBoundary.ps1` after any change to
-  `Add-ShelfBookPage.ps1`, `Add-ShelfNote.ps1`, `Invoke-LibraryTriage.ps1`, or `ShelfNoteCommon.ps1`.
+- Kernel self-test section 1398 exercises writing and reading an open Shelf Book.

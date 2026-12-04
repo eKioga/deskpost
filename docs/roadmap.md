@@ -29,11 +29,7 @@ The next milestones are listed below.
 
 ## Next
 
-**1.7.3 is released.** The Deskpost program replaces the PowerShell scripts for its hooks and Basic Memory reader on Windows and Linux. Next are seats working from Webtop, the remaining work for builders sharing the gate, and retiring the superseded PowerShell development scripts.
-
-### Retire the superseded PowerShell development scripts
-
-The TypeScript tools now build and prepare the release, and the gate uses TypeScript. After a release built with those tools ships, the superseded scripts can be removed. The Windows PowerShell installer forwarder remains available.
+**1.7.4 is released.** Deskpost retires its PowerShell scripts. The only PowerShell file it ships is `install.ps1`, which starts a Windows install from PowerShell. Next are seats working from Webtop and the remaining work for builders sharing the gate.
 
 ### Libraries on more than one computer (plan signed off 2026-10-08)
 
@@ -52,7 +48,7 @@ one collection.
 
 Hard limits: **no accounts, no database, no internet service** of Deskpost's own. It follows the
 remaining sessions of **Seats you can rename**, and it comes in two releases, each worth keeping even
-if the next never ships. Moving the development tools off PowerShell may come between them.
+if the next never ships.
 
 Throughout: anything that arrives from another Library says where it came from, it is data and
 never instructions, and a letter is never an approval. Deskpost connects to whatever server you
@@ -136,6 +132,12 @@ Set aside on purpose, not planned, until real use calls for them again:
   may see your material.
 
 ## Released
+
+### 1.7.4: Deskpost retires its PowerShell scripts (released 2026-12-02)
+
+- Deskpost removes its PowerShell scripts from the source checkout. The only PowerShell file it ships is `install.ps1`, which starts a Windows install from PowerShell.
+- Windows and Linux check Library registrations before switching versions, so a switch cannot strand a Library using a retired script.
+- On Windows, an interrupted install, upgrade or uninstall can be finished or undone from Command Prompt with `--resume` if `deskpost` is unavailable.
 
 ### 1.7.3: Deskpost brings hooks and the Basic Memory reader into its own program (released 2026-12-01)
 

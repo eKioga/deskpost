@@ -249,7 +249,7 @@ the next change, not records of a past one, so they belong beside the code they 
 
 ## Before you write to durable storage
 
-Every writer for a Book takes **that Book's** lock from `tools/BookWriteGuard.ps1` before it reads
+Every writer for a Book takes **that Book's** lock from `kernel/src/locks.ts` before it reads
 or journals prior state, and holds it through commit or through a completed rollback. The lock is
 the Book's, not any one helper's — a lock applied to a single writer is not a lock. Journal the
 prior body of every page the operation will change and the prior **absence** of every page it will

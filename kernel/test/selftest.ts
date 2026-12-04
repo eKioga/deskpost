@@ -8716,19 +8716,16 @@ async function section90(): Promise<void> {
 }
 if (selected(90)) await section90();
 
-// --- 91. THE RELEASE FIXTURES TEST THE RELEASE'S OWN INSTALLER (S74 row 2) ----------------------------------------
-// Test-InstallLifecycle fell back to the checkout's install.ps1 when given no -Installer, and Test-BuiltRelease never
-// gave one, so the installer a release ships was never the one its upgrade fixture ran. The fixtures take a built
-// release and cannot run here, so this reads the two scripts: the runner passes the release's installer, and the
-// fixture's last line, the one the runner's table shows, names the installer it ran.
+// --- 91. Both built-release routes use the installer and archive belonging to each fixture. ---
 async function section91(): Promise<void> {
-  const runner = fs.readFileSync(path.join(PROGRAM_ROOT, 'tools', 'Test-BuiltRelease.ps1'), 'utf8');
-  const lifecycleEntry = runner.split(/\r?\n/).find((line) => line.includes("file = 'Test-InstallLifecycle.ps1'")) ?? '';
-  check(/'-Installer',\s*'\{release\}\\install\.ps1'/.test(lifecycleEntry), `Test-BuiltRelease does not pass the release's own install.ps1 to Test-InstallLifecycle: ${lifecycleEntry.trim()}`);
-  const fixture = fs.readFileSync(path.join(PROGRAM_ROOT, 'tools', 'Test-InstallLifecycle.ps1'), 'utf8');
-  const lines = fixture.split(/\r?\n/).filter((line) => line.trim().length > 0);
-  const summary = lines.find((line) => /^"\$passed of \$\(\$results\.Count\) passed/.test(line.trim())) ?? '';
-  check(summary.includes('(installer: $installer)'), `Test-InstallLifecycle's summary line does not name the installer it ran: ${summary.trim()}`);
+  if (!prerequisite(91, () => !isCompiled(), 'requires the source release proof')) return;
+  const source = fs.readFileSync(path.join(PROGRAM_ROOT, 'tools/test-built-release.ts'), 'utf8');
+  check(source.includes("child('/bin/sh', [input.installer]") && source.includes("DESKPOST_RELEASE: input.root"),
+    '91: the Linux proof runs the release fixture?s own shell installer and archives');
+  check(source.includes("const { executable, localRelease } = bootstrap(input)") &&
+    source.includes("child(executable, ['install', '--release', localRelease"), '91: Windows runs the fixture?s extracted native bootstrap');
+  check(source.includes("formatProofReceipt('Windows', a.version, b.version)") &&
+    source.includes("formatProofReceipt('Linux', a.version, b.version)"), '91: both receipts identify the releases that ran');
 }
 if (selected(91)) await section91();
 
@@ -10913,13 +10910,9 @@ if (selected(116) && prerequisite(116, () => process.platform === 'win32' && KER
 }
 
 // --- 117: a release ships only what runs (kickoffs/s83 row 3, PLAN-no-powershell-runtime.md D9, ruling 5) ----------------
-// Judged over a BUILT tree: LIBRARY_SELFTEST_KERNEL names the release's own bin/library.exe (a tree Build-KernelRelease.ps1
-// built from a clean clone, extracted), and the tree is the folder above bin/. It must hold no PowerShell outside the
-// installer and the reader adapter's closure, and none of the root launchers; the closure it does hold must be complete
-// (every script a closure file dot-sources is there); and an init from it must register no `powershell` in a Claude
-// workspace -- Codex's own `powershell.exe -Command` launcher is the named exception, so .codex/ is not read.
+// The compiled archive carries only the optional Windows bootstrap and registers kernel commands on init.
 if (selected(117) && prerequisite(117, () => KERNEL_COMMAND.length === 1 && fs.existsSync(path.join(path.dirname(path.dirname(KERNEL_COMMAND[0]!)), 'release.json')), 'requires compiled release tree')) {
-  const { adapterClosure, disallowedScripts, dotSourcedTools, ADAPTER } = await import('../src/releasefiles.ts');
+  const { disallowedScripts, WINDOWS_BOOTSTRAP } = await import('../src/releasefiles.ts');
   const tree = path.dirname(path.dirname(path.resolve(KERNEL_COMMAND[0]!)));
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-release-tree-')));
   try {
@@ -10932,24 +10925,9 @@ if (selected(117) && prerequisite(117, () => KERNEL_COMMAND.length === 1 && fs.e
       }
     };
     walk(tree);
-    const read = (relative: string) => {
-      try {
-        return fs.readFileSync(path.join(tree, ...relative.split('/')), 'utf8');
-      } catch {
-        return null;
-      }
-    };
-    const disallowed = disallowedScripts(files, read);
-    check(disallowed.length === 0, `the built release carries ${disallowed.length} PowerShell file(s) or launcher(s) outside the allowlist: ${disallowed.slice(0, 12).join(', ')}`);
-    check(files.includes('install.ps1'), 'the built release has no install.ps1 beside its files');
-    // THE ROOT LAUNCHERS ARE GONE, THE EXTENSIONLESS `library` TOO (S90 row 7, PLAN D10): install.sh no longer `chmod`s
-    // it, so a release does not carry the dead launcher (S83 row 5 had kept it for that `chmod` alone).
-    const launchers = ['library', 'library.cmd', 'library.ps1'].filter((file) => files.includes(file));
-    check(launchers.length === 0, `the built release still carries a root launcher: ${launchers.join(', ')}`);
-    const closure = adapterClosure(read);
-    check(closure.includes(ADAPTER) && closure.length > 1, `the built release does not carry the reader adapter and its closure: ${closure.join(', ')}`);
-    const unresolved = closure.flatMap((file) => dotSourcedTools(read(file) ?? '').filter((needed) => !files.includes(needed)).map((needed) => `${file} needs ${needed}`));
-    check(unresolved.length === 0, `the reader adapter's closure in the built release is incomplete: ${unresolved.join('; ')}`);
+    const disallowed = disallowedScripts(files);
+    check(disallowed.length === 0, `the built release carries retired scripts or launchers: ${disallowed.join(', ')}`);
+    check(files.includes(WINDOWS_BOOTSTRAP), 'the built release has no Windows bootstrap');
 
     const registry = path.join(root, 'reg');
     const workspace = path.join(root, 'ws');
@@ -10991,22 +10969,10 @@ if (selected(117) && prerequisite(117, () => KERNEL_COMMAND.length === 1 && fs.e
 }
 
 // --- 118: advice names only what ships (kickoffs/s83 row 4, PLAN-no-powershell-runtime.md D4, amendment 1) --------------
-// Every sentence in the kernel's source that names a `tools/*.ps1` helper, passed through hostRemedies as an installed
-// Windows kernel says it, must name no `.ps1` the release does not carry: D9's allowlist is the installer and the reader
-// adapter's closure, computed by the same module the build uses. Pure, so it judges the rewrite table on every host.
+// Judge emitted Windows advice against the installer-only release policy.
 async function section118(): Promise<void> {
   const { hostRemedies } = await import('../src/remedy.ts');
-  const { allowedScripts } = await import('../src/releasefiles.ts');
-  const allowed = new Set(
-    [...allowedScripts((relative) => {
-      try {
-        return fs.readFileSync(path.join(PROGRAM_ROOT, ...relative.split('/')), 'utf8');
-      } catch {
-        return null;
-      }
-    })].map((file) => path.posix.basename(file).toLowerCase()),
-  );
-  check(allowed.has('install.ps1') && allowed.has('validated-bookreader.ps1'), `the allowlist does not hold the installer and the adapter: ${[...allowed].join(', ')}`);
+  const { WINDOWS_BOOTSTRAP } = await import('../src/releasefiles.ts');
   const source = path.join(PROGRAM_ROOT, 'kernel', 'src');
   let sentences = 0;
   const offenders: string[] = [];
@@ -11016,7 +10982,7 @@ async function section118(): Promise<void> {
       sentences += 1;
       const said = hostRemedies(line.slice(line.search(/tools\/[A-Za-z-]+\.ps1/)), 'win32-compiled', String.raw`C:\p\current`);
       for (const named of said.matchAll(/([A-Za-z0-9_-]+)\.ps1/g)) {
-        if (!allowed.has(`${named[1]!.toLowerCase()}.ps1`)) offenders.push(`${name}: ${named[0]} in "${said.slice(0, 140)}"`);
+        if (named[0] !== WINDOWS_BOOTSTRAP) offenders.push(`${name}: ${named[0]} in "${said.slice(0, 140)}"`);
       }
     }
   }
@@ -12309,48 +12275,6 @@ async function section132(): Promise<void> {
       if (registryBefore === null) fs.rmSync(registry, { force: true });
       else fs.writeFileSync(registry, registryBefore);
 
-      // install.ps1 RUN AS A FILE over a committed repair with a Library finding (finding 4, ruling 3): exit 1 and no
-      // exception; -Json gives one object; dot-sourced, the `exit` branch is never taken, so the caller goes on.
-      const release = releaseFolderOf(treeA, path.join(root, 'rel'));
-      const forwarder = path.join(release.folder, 'install.ps1');
-      fs.copyFileSync(path.join(PROGRAM_ROOT, 'install.ps1'), forwarder);
-      const prog3 = path.join(root, 'prog3');
-      const lib3 = path.join(root, 'lib3');
-      const asFile = (args: string[]) => {
-        const ran = spawnSync(process.env['DESKPOST_INSTALLER_POWERSHELL'] || 'powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', forwarder, '-Release', release.folder, '-InstallRoot', prog3, '-Library', lib3, '-NoPathChange', ...args], { cwd: root, env: fixtureInstallEnv(root), encoding: 'utf8', timeout: 300000, input: '' });
-        return { exit: ran.status ?? -1, stdout: ran.stdout ?? '', stderr: ran.stderr ?? '' };
-      };
-      const thrown = /Exception|CategoryInfo|FullyQualifiedErrorId|At line:|\.ps1:\d+/;
-      const first = asFile(['-Yes']);
-      equal(first.exit, 0, `the forwarder run as a file did not install: ${first.stderr.slice(-300)}`);
-      fs.mkdirSync(path.join(lib3, 'notebook', 'orphan-topic'), { recursive: true });
-      fs.writeFileSync(path.join(lib3, 'notebook', 'orphan-topic', 'page.md'), '# A page\n');
-      const fileRun = asFile(['-Yes', '-Repair']);
-      check(fileRun.exit === 1 && /inside a Library/.test(fileRun.stdout) && !thrown.test(fileRun.stdout + fileRun.stderr), `the forwarder run as a file over a committed repair with a Library finding did not exit 1 without an exception: exit ${fileRun.exit} ${fileRun.stdout.slice(-300)} ${fileRun.stderr.slice(-300)}`);
-      const shown = asFile(['-Repair', '-DryRun', '-Json']);
-      let shownPlan: Record<string, unknown> = {};
-      try {
-        shownPlan = JSON.parse(shown.stdout.trim()) as Record<string, unknown>;
-      } catch {
-        shownPlan = {};
-      }
-      const jsonRun = asFile(['-Repair', '-Json', '-PlanId', String(shownPlan['plan_id'] ?? '')]);
-      const jsonLines = jsonRun.stdout.split(/\r?\n/).filter((line) => line.trim());
-      let jsonResult: Record<string, unknown> = {};
-      try {
-        jsonResult = JSON.parse(jsonLines[0] ?? '') as Record<string, unknown>;
-      } catch {
-        jsonResult = {};
-      }
-      check(jsonRun.exit === 1 && jsonLines.length === 1 && jsonResult['status'] === 'repaired' && (jsonResult['closing'] as Record<string, unknown> | undefined)?.['failed'] === 'library' && !thrown.test(jsonRun.stdout + jsonRun.stderr), `under -Json the file run's stdout is not one object, or an exception followed: exit ${jsonRun.exit} ${jsonRun.stdout.slice(0, 300)} ${jsonRun.stderr.slice(-300)}`);
-      const dotted = spawnSync(process.env['DESKPOST_INSTALLER_POWERSHELL'] || 'powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ". $env:S132_PS1 -Release $env:S132_REL -InstallRoot $env:S132_PROG -Library $env:S132_LIB -NoPathChange -Yes -Repair; [Console]::Out.WriteLine('AFTER ' + $LASTEXITCODE)"], {
-        cwd: root,
-        env: { ...fixtureInstallEnv(root), S132_PS1: forwarder, S132_REL: release.folder, S132_PROG: prog3, S132_LIB: lib3 },
-        encoding: 'utf8',
-        timeout: 300000,
-        input: '',
-      });
-      check(/^AFTER 1\s*$/m.test(dotted.stdout ?? '') && !thrown.test(`${dotted.stdout ?? ''}${dotted.stderr ?? ''}`), `dot-sourced, the forwarder took the exit branch or threw: ${(dotted.stdout ?? '').slice(-300)} ${(dotted.stderr ?? '').slice(-300)}`);
     } catch (error) {
       failures.push(`section 132 stopped early: ${(error as Error).message}`);
     } finally {
@@ -12759,16 +12683,8 @@ if (selected(136) && prerequisite(136, () => releaseTreeUnderTest() !== null, 'r
   }
 }
 
-// SECTION 137. CROSS-FINISH WITH THE PUBLISHED 1.3.4 install.ps1 (kickoffs/s90 row 6, ruling 5; PLAN D9 bullet 4, D5).
-// LIBRARY_SELFTEST_PREVIOUS_INSTALLER names an unchanged copy of the published v1.3.4 `install.ps1` (no network
-// fetch); it is the only PowerShell this section runs, as test setup. Against a compiled release tree: an upgrade A to B
-// begun by the 1.3.4 script and faulted after `staged` is finished by `library install --resume finish`; and one begun
-// by the kernel and faulted after `activated` is finished by the 1.3.4 script run non-JSON (`:645` refuses -Json with a
-// pending). Each ends with the receipt committed, no .pending, and current.json naming B. THE REAL USER PATH IS NEVER
-// WRITTEN: the 1.3.4 script writes HKCU\Environment itself, so every run passes --no-path-change, and the script is
-// run over a pending transaction only when that transaction records `path_change: false`.
-const PREVIOUS_INSTALLER = (process.env['LIBRARY_SELFTEST_PREVIOUS_INSTALLER'] ?? '').trim();
-if (selected(137) && prerequisite(137, () => releaseTreeUnderTest() !== null && PREVIOUS_INSTALLER && fs.existsSync(PREVIOUS_INSTALLER), 'requires compiled release tree and previous installer')) {
+// SECTION 137. Resume interrupted native upgrades before and after activation.
+if (selected(137) && prerequisite(137, () => releaseTreeUnderTest() !== null, 'requires Windows compiled release tree')) {
   const treeA = releaseTreeUnderTest()!;
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-cross-finish-')));
   try {
@@ -12782,10 +12698,6 @@ if (selected(137) && prerequisite(137, () => releaseTreeUnderTest() !== null && 
       const ran = spawnSync(exe, ['install', '--release', release, '--install-root', prog, '--library', 'none', '--no-path-change', '--yes', ...args], { cwd: root, env: fixtureInstallEnv(root, extra), encoding: 'utf8', timeout: 300000, input: '' });
       return { exit: ran.status ?? -1, said: `${ran.stdout ?? ''} ${ran.stderr ?? ''}`.replace(/\s+/g, ' ').trim().slice(-600) };
     };
-    const script = (prog: string, release: string, args: string[], extra: Record<string, string> = {}) => {
-      const ran = spawnSync(process.env['DESKPOST_INSTALLER_POWERSHELL'] || 'powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', PREVIOUS_INSTALLER, '-Release', release, '-InstallRoot', prog, '-Library', 'none', '-NoPathChange', '-Yes', ...args], { cwd: root, env: fixtureInstallEnv(root, extra), encoding: 'utf8', timeout: 300000, input: '' });
-      return { exit: ran.status ?? -1, said: `${ran.stdout ?? ''} ${ran.stderr ?? ''}`.replace(/\s+/g, ' ').trim().slice(-600) };
-    };
     const receiptOf = (prog: string) => JSON.parse(fs.readFileSync(path.join(prog, 'install-receipt.json'), 'utf8').replace(/^﻿/, '')) as { pending: Record<string, unknown> | null; owned: Record<string, unknown>[] };
     const versionOf = (prog: string) => String((JSON.parse(fs.readFileSync(path.join(prog, 'current.json'), 'utf8').replace(/^﻿/, '')) as Record<string, unknown>)['version']);
     const ended = (prog: string, label: string) => {
@@ -12795,26 +12707,25 @@ if (selected(137) && prerequisite(137, () => releaseTreeUnderTest() !== null && 
       equal(versionOf(prog), releaseB.version, `${label}: current.json does not name B`);
     };
 
-    // 1. BEGUN BY THE 1.3.4 SCRIPT, FAULTED AFTER `staged`, FINISHED BY THE KERNEL.
+    // 1. Finish an upgrade faulted after staging.
     const prog1 = path.join(root, 'prog1');
     equal(kernel(prog1, path.join(treeA, 'bin', 'library.exe'), releaseA.folder, []).exit, 0, 'the kernel did not install A for the first cross-finish');
-    const begun = script(prog1, releaseB.folder, [], { DESKPOST_INSTALL_FAULT_AFTER: 'staged' });
+    const begun = kernel(prog1, path.join(treeA, 'bin', 'library.exe'), releaseB.folder, [], { DESKPOST_INSTALL_FAULT_AFTER: 'staged' });
     const pending1 = receiptOf(prog1).pending;
-    check(begun.exit !== 0 && pending1?.['phase'] === 'staged' && pending1?.['operation'] === 'upgrade', `the 1.3.4 script's upgrade did not stop after 'staged': ${begun.said}`);
+    check(begun.exit !== 0 && pending1?.['phase'] === 'staged' && pending1?.['operation'] === 'upgrade', `the native upgrade did not stop after 'staged': ${begun.said}`);
     const finished = kernel(prog1, path.join(prog1, 'current', 'bin', 'library.exe'), releaseB.folder, ['--resume', 'finish']);
-    equal(finished.exit, 0, `library install --resume finish did not finish the 1.3.4 script's upgrade: ${finished.said}`);
-    ended(prog1, 'begun by the 1.3.4 script, finished by the kernel');
+    equal(finished.exit, 0, `library install --resume finish did not finish the native upgrade: ${finished.said}`);
+    ended(prog1, 'finished after staging');
 
-    // 2. BEGUN BY THE KERNEL, FAULTED AFTER `activated`, FINISHED BY THE 1.3.4 SCRIPT RUN NON-JSON.
+    // 2. Finish an upgrade faulted after activation.
     const prog2 = path.join(root, 'prog2');
     equal(kernel(prog2, path.join(treeA, 'bin', 'library.exe'), releaseA.folder, []).exit, 0, 'the kernel did not install A for the second cross-finish');
     const faulted = kernel(prog2, path.join(prog2, 'current', 'bin', 'library.exe'), releaseB.folder, [], { DESKPOST_INSTALL_FAULT_AFTER: 'activated' });
     const pending2 = receiptOf(prog2).pending;
     check(faulted.exit !== 0 && pending2?.['phase'] === 'activated', `the kernel's upgrade did not stop after 'activated': ${faulted.said}`);
-    if (pending2?.['path_change'] !== false) throw new Error(`the kernel's pending transaction records path_change ${String(pending2?.['path_change'])}; the 1.3.4 script is not run over it, since it would write HKCU\\Environment`);
-    const byScript = script(prog2, releaseB.folder, ['-Resume', 'finish']);
-    equal(byScript.exit, 0, `the 1.3.4 script did not finish the kernel's upgrade: ${byScript.said}`);
-    ended(prog2, 'begun by the kernel, finished by the 1.3.4 script');
+    const resumed = kernel(prog2, path.join(treeA, 'bin', 'library.exe'), releaseB.folder, ['--resume', 'finish']);
+    equal(resumed.exit, 0, `native recovery did not finish the upgrade: ${resumed.said}`);
+    ended(prog2, 'finished after activation');
     check(waitFor(() => libraryProcessCount(root) <= processesBefore, 30000), `library.exe processes left running: ${libraryProcessCount(root)} after, ${processesBefore} before`);
   } catch (error) {
     failures.push(`section 137 stopped early: ${(error as Error).message}`);
@@ -15438,9 +15349,11 @@ async function section162(): Promise<void> {
     check(refusal('../scout').startsWith("Unknown seat template '../scout'."), `a path was taken for a template name: ${refusal('../scout')}`);
 
     // THE RELEASE KEEPS THEM: the file filter, and the public tree's include root (read as text, never run).
-    const kept = releaseFiles(['templates/seats/orchestrator.json', 'templates/seats/performer.json', 'templates/workspace-instructions.md', 'tools/Stray.ps1'], () => null);
+    const kept = releaseFiles(['templates/seats/orchestrator.json', 'templates/seats/performer.json', 'templates/workspace-instructions.md', 'tools/Stray.ps1']);
     equal(kept.join(','), 'templates/seats/orchestrator.json,templates/seats/performer.json,templates/workspace-instructions.md', 'the release file filter does not keep templates/seats/*.json');
-    check(/^\s*'templates',\s*$/m.test(fs.readFileSync(path.join(checkout, 'tools', 'PublicTreeAllowlist.ps1'), 'utf8')), 'templates is no longer an include root of the public tree');
+    const { publicTreeFiles } = await import('../../tools/build-release.ts');
+    const publicFiles = publicTreeFiles(checkout);
+    check(kept.every(file => publicFiles.includes(file)), 'the public tree includes workspace and seat templates');
   } catch (error) {
     failures.push(`section 162 stopped early: ${(error as Error).message}`);
   } finally {
@@ -22550,25 +22463,22 @@ async function section226(): Promise<void> {
 }
 if (selected(226)) await section226();
 
-// --- 227. C8: built-release runner launches every fixture with empty PATH and refuses incomplete proof -----
-// Read from tools/Test-BuiltRelease.ps1's own text: its run through powershell.exe retired (kickoffs/s225), and U3 of
-// PLAN-powershell-retirement.md replaces the runner. What stays checked: every listed fixture exists, each is started
-// by an absolute powershell.exe path (so an empty PATH still runs it), a failing fixture is a FAIL row, an empty or
-// short run is refused, and the success line comes only after both refusals.
-if (selected(227) && prerequisite(227, () => !isCompiled(), "requires the source checkout's tools folder")) {
-  try {
-    const source = fs.readFileSync(path.join(PROGRAM_ROOT, 'tools', 'Test-BuiltRelease.ps1'), 'utf8');
-    const names = [...source.matchAll(/file\s*=\s*'([^']+\.ps1)'/g)].map(match => match[1]!);
-    check(names.length > 0, 'release runner declared no fixtures');
-    for (const name of names) check(fs.existsSync(path.join(PROGRAM_ROOT, 'tools', name)), `release runner lists ${name}, which tools/ does not hold`);
-    check(source.includes("& (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot $fixture.file)"), 'runner no longer starts each fixture by an absolute powershell.exe path, so an empty PATH could not run it');
-    check(source.includes('"FAIL ($exit)"'), 'a failing fixture is no longer a FAIL row');
-    const short = source.indexOf('if (-not $script:Fixtures.Count -or $rows.Count -ne $script:Fixtures.Count) { throw');
-    const failed = source.indexOf("$bad = @($rows | Where-Object { $_.result -ne 'PASS' })");
-    const passed = source.indexOf('"All $($rows.Count) release fixtures passed against $Release."');
-    check(short > 0 && source.slice(short).includes('a nonempty complete run is required'), 'an empty or short run is no longer refused');
-    check(short > 0 && failed > short && passed > failed, 'the success line is no longer printed only after the empty-run and failed-fixture refusals');
-  } catch (error) { failures.push('section 227 stopped early: ' + (error as Error).message); }
+// --- 227. The built-release proof requires the complete, ordered fixture roster. ---
+if (selected(227) && prerequisite(227, () => !isCompiled(), 'requires the source release proof')) {
+  const { requireComplete, requireStampRefusal } = await import('../../tools/test-built-release.ts');
+  const cases = ['isolated-install', 'discovered-upgrade', 'older-doctor', 'references-after-removal', 'conflicting-stamp'];
+  const { throws } = await import('node:assert/strict');
+  for (const platform of ['Linux', 'Windows'] as const) {
+    requireComplete(cases, platform);
+    for (const incomplete of [[], cases.slice(0, -1), [...cases].reverse()]) {
+      throws(() => requireComplete(incomplete, platform), /incomplete/);
+    }
+    check(true, '227: ' + platform + ' refuses empty, incomplete or reordered evidence');
+  }
+  throws(() => requireStampRefusal({ status: 0, stdout: '', stderr: '' }), /refuse/);
+  throws(() => requireStampRefusal({ status: 1, stdout: '', stderr: 'unrelated fixture failure' }), /refuse/);
+  requireStampRefusal({ status: 1, stdout: '', stderr: 'differs from the release' });
+  check(true, '227: only a named installer refusal passes the conflict fixture');
 }
 
 // --- 228. K2: developer/planner templates and their effects through the new-seat wizard ------------------
@@ -38798,22 +38708,20 @@ async function section569(): Promise<void> {
 if (selected(569)) await section569();
 
 
-// --- 570. RELEASE BUILDS REFUSE BUN WITH COMPROMISED ROOTS (c80 row 0b) -----------------------------------
-// Read from tools/Build-KernelRelease.ps1's own text: its run through powershell.exe retired (kickoffs/s225), and U3 of
-// PLAN-powershell-retirement.md replaces the builder. What stays checked: the floor is 1.4.4, the Bun version is read
-// with --version before the target is checked, and the refusal names the executable, the version found, the minimum
-// and the reason.
+// --- 570. RELEASE BUILDS REFUSE BUN BELOW THE CERTIFICATE-ROOT FLOOR. ---
 async function section570(): Promise<void> {
-  if (!prerequisite(570, () => !isCompiled(), "requires the source checkout's tools folder")) return;
-  try {
-    const source = fs.readFileSync(path.join(PROGRAM_ROOT, 'tools/Build-KernelRelease.ps1'), 'utf8');
-    check(source.includes("$minimumBunVersion = [version]'1.4.4'"), '570: the Bun floor is no longer 1.4.4');
-    check(source.includes(`$foundVersion = if ($bunVersion) { $bunVersionText } else { "unreadable '$bunVersionText'" }`), '570: an unreadable version is no longer named as unreadable');
-    const refusal = 'throw "Bun $Bun has version $foundVersion; a release requires Bun $minimumBunVersion or later: its certificate list trusts roots that were compromised in 2026-10.';
-    check(source.includes(refusal), '570: the refusal no longer names executable, version, minimum and reason');
-    const read = source.indexOf('(& $Bun --version'), target = source.indexOf('throw "unknown target');
-    check(read > 0 && target > read, `570: the Bun version is no longer read before the target is checked (${read}, ${target})`);
-  } catch (error) { failures.push(`section 570 stopped early: ${(error as Error).message}`); }
+  if (!prerequisite(570, () => !isCompiled(), 'requires the source release builder')) return;
+  const { requireReleaseBun } = await import('../../tools/build-release.ts');
+  for (const reported of ['1.4.3', 'unreadable']) {
+    let refusal = '';
+    try { requireReleaseBun('fixture-bun', reported); }
+    catch (error) { refusal = String(error); }
+    check(refusal.includes('fixture-bun') && refusal.includes(reported) && refusal.includes('1.4.4') &&
+      refusal.includes('certificate'), '570: Bun refusal names executable, report, floor and reason');
+  }
+  requireReleaseBun('fixture-bun', '1.4.4');
+  requireReleaseBun('fixture-bun', '2.0.0');
+  check(true, '570: the floor and later versions are accepted');
 }
 if (selected(570)) await section570();
 
@@ -43331,7 +43239,23 @@ async function section649(): Promise<void> {
       fs.cpSync(path.join(PROGRAM_ROOT,'kernel/src'),path.join(root,'kernel/src'),{recursive:true});
       fs.copyFileSync(path.join(PROGRAM_ROOT,'kernel/package.json'),path.join(root,'kernel/package.json'));
       fs.symlinkSync(path.join(PROGRAM_ROOT,'kernel/node_modules'),path.join(root,'kernel/node_modules'),'junction');
-      for (const folder of ['.agents','.claude','.codex','.codex-plugin','.claude-plugin']) fs.cpSync(path.join(PROGRAM_ROOT,folder),path.join(root,folder),{recursive:true});
+      for (const folder of ['.agents','.claude','.codex-plugin','.claude-plugin']) fs.cpSync(path.join(PROGRAM_ROOT,folder),path.join(root,folder),{recursive:true});
+      const codex = path.join(root, '.codex');
+      const state = path.join(root, '.claude');
+      fs.mkdirSync(codex);
+      for (const file of ['config.template.toml', 'hooks.template.json']) {
+        fs.copyFileSync(path.join(PROGRAM_ROOT, '.codex', file), path.join(codex, file));
+      }
+      const { newCodexWorkspaceConfigDocument, newCodexHooksDocument } = await import('../src/init.ts');
+      const config = newCodexWorkspaceConfigDocument(path.join(codex, 'config.template.toml'), '', state, root, true, '', {
+        win32: true,
+        userConfig: { path: path.join(root, 'user-codex', 'config.toml'), state: 'absent', tables: null },
+        date: '2026-12-03',
+      }, { mcpUrl: 'http://fixture.invalid/mcp', basicMemory: true });
+      fs.writeFileSync(path.join(codex, 'config.toml'), config);
+      fs.writeFileSync(path.join(codex, 'hooks.json'), newCodexHooksDocument(
+        path.join(codex, 'hooks.template.json'), path.join(state, 'hooks'), root, root, true,
+      ));
       for (const file of ['.codex/hooks.template.json','.codex-plugin/hooks.json','.claude-plugin/hooks/hooks.json']) {
         const target=path.join(root,file), original=fs.readFileSync(target,'utf8');
         fs.writeFileSync(target,'{broken');
@@ -43339,7 +43263,7 @@ async function section649(): Promise<void> {
         check(bad.some((row: {status:string})=>row.status==='fail'),`649: malformed ${file} passed: ${JSON.stringify(bad)}`);
         fs.writeFileSync(target,original);
         const good=await gate.settingsChecks(root,[file]);
-        check(good.length>0 && good.every((row: {check:string;status:string;detail:string})=>row.status==='pass'||row.status==='warn'||row.check==='codex.project-access-config'&&row.status==='skip'&&row.detail.includes('both rendered Codex files are absent')),`649: valid ${file} failed: ${JSON.stringify(good)}`);
+        check(good.length>0 && good.every((row: {status:string})=>row.status==='pass'||row.status==='warn'),`649: valid ${file} failed: ${JSON.stringify(good)}`);
       }
     }
   } catch(error) { failures.push(`section 649 stopped early: ${(error as Error).message}`); }

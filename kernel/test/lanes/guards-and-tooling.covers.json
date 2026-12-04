@@ -129,6 +129,9 @@
     "1987": [],
     "1988": ["kernel/src/win32proc.ts"],
     "1989": [],
-    "1992": ["kernel/src/ownership.ts"]
+    "1991": ["kernel/src/doctor.ts", "kernel/src/init.ts", "kernel/src/scriptnames.ts"],
+    "1992": ["kernel/src/ownership.ts"],
+    "1996": [],
+    "1997": ["kernel/src/releasefiles.ts"]
   }
 }

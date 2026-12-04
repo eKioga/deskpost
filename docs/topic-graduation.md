@@ -120,6 +120,4 @@ bounded helper that removes a Shelf page again.
   write.
 - Editing a source between attempts changes the manifest digest, which retires the old journal
   rather than resuming against moved material.
-- Run `tools/Test-LibraryHelpers.ps1` after any change to `Add-ShelfBookTopic.ps1`,
-  `Add-ShelfBookPage.ps1`, or the shared `ConvertTo-ShelfPageBody` / `ConvertTo-BookPagePath` in
-  `ShelfNoteCommon.ps1`.
+- Use the kernel graduation and Shelf writer tests for changes to these routes.

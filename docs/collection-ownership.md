@@ -4,15 +4,15 @@ A collection can be attached to more than one workspace. Exactly one of them may
 that role is acquired rather than assumed. Every other attachment is read-only, which is the
 default.
 
-This is the reference for `tools/Set-CollectionOwner.ps1`, for the refusals a shared write can
+This is the reference for `deskpost collection owner`, for the refusals a shared write can
 return, and for the record the role leaves in the collection. The rulings behind it are
 [ADR-0030](adr/0030-a-collection-has-one-layout-and-two-backends.md) and
 [ADR-0015](adr/0015-the-desk-is-per-seat-one-library-many-seats.md); the implementation is
-`tools/CollectionOwnership.ps1`.
+`kernel/src/ownership.ts`.
 
 ## Why the role exists
 
-Book locks live **under each workspace**, in `internal/book-locks/` (`tools/BookWriteGuard.ps1`). So
+Book locks live **under each workspace**, in `internal/book-locks/` (`kernel/src/locks.ts`). So
 two workspaces attached to one collection take two *different* locks over the same page: exclusion
 that looks present and is absent. That is the split-lock defect ADR-0015 rejected when it refused
 "clone the checkout per topic" — and `library init`, which arrived in step 20 of the public-release
@@ -35,34 +35,34 @@ shared write in the Library on the day it shipped. Absence means *the invariant 
 The first successful acquire arms it permanently: nothing deletes a claim record, so a collection
 that has had an owner can never read `unowned` again.
 
-`tools/Set-CollectionOwner.ps1 -Status` says which state a collection is in, and says so in the
+`deskpost collection owner --status` says which state a collection is in, and says so in the
 words a refused write would use.
 
 ## The three verbs
 
-```powershell
-tools/Set-CollectionOwner.ps1 -Status
-tools/Set-CollectionOwner.ps1 -Acquire
-tools/Set-CollectionOwner.ps1 -Release
+```text
+deskpost collection owner --status
+deskpost collection owner --acquire
+deskpost collection owner --release
 ```
 
-**`-Status`** is the default and never writes. It reports the backend state, the collection's
+**`--status`** is the default and never writes. It reports the backend state, the collection's
 filesystem root, who holds the role, at which incarnation, since when and on which machine — and the
 refusal a shared write would receive.
 
-**`-Acquire`** is additive, reversible and idempotent: it writes one claim record, removes nothing,
+**`--acquire`** is additive, reversible and idempotent: it writes one claim record, removes nothing,
 and a second run by the same workspace reports the incarnation it already has. The role belongs to
 the **workspace**, not to the process that took it, so every session on that machine holds it. What
 it will not do is take a role another workspace holds; that refusal names both remedies.
 
-**`-Acquire -Force`** displaces another workspace, and is the only operation here that the affected
+**`--acquire --force`** displaces another workspace, and is the only operation here that the affected
 party cannot undo from where they are sitting: their next shared write is refused wherever it runs.
-So `-Force` on its own is a **preflight** — it reports exactly what it would displace and writes
-nothing — and applies only with `-UserConfirmed`. Use it when that workspace is genuinely gone. If
-it is merely idle, `-Release` run *there* is the correct route and leaves no forced-takeover record
+So `--force` on its own is a **preflight** — it reports exactly what it would displace and writes
+nothing — and applies only with `--user-confirmed`. Use it when that workspace is genuinely gone. If
+it is merely idle, `--release` run *there* is the correct route and leaves no forced-takeover record
 behind.
 
-**`-Release`** refuses while this workspace holds **any** Book lock. That refusal is the handoff's
+**`--release`** refuses while this workspace holds **any** Book lock. That refusal is the handoff's
 whole safety: a release states that no write of ours is in flight, and the next owner starts writing
 immediately. The lock files are read off disk rather than from an in-process ledger, because the
 writer may be a session in another window.
@@ -160,6 +160,6 @@ the backend.
   say out loud.
 - The commit-time re-check is wired into the multi-step publication path. A one-shot edit is checked
   on entry only, and the residual window is one operation wide.
-- A crashed owner leaves `held` with no release, which is visible in `-Status` and is what `-Force`
+- A crashed owner leaves `held` with no release, which is visible in `--status` and is what `--force`
   is for. Nothing expires a claim on a timer: a role that quietly lapsed would be a second writer
   arriving without anyone deciding.

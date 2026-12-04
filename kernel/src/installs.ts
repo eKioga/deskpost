@@ -101,9 +101,10 @@ export function libraryKernelBinaries(library: string): string[] {
 }
 
 /** Script registrations in the Library's own files, with their hook event or server named. */
-export function libraryScriptRegistrations(library: string): { label: string; entry: unknown; file: string }[] {
+export function libraryScriptRegistrations(library: string, staged?: ReadonlyMap<string, string>): { label: string; entry: unknown; file: string }[] {
   const found: { label: string; entry: unknown; file: string }[] = [];
   const seen = new Set<string>();
+  const read = (relative: string) => staged?.get(relative) ?? fs.readFileSync(path.join(library, relative), 'utf8');
   const add = (node: unknown, label: string) => {
     // A Codex hook's `commandWindows` is its own `{ command }` view (U4 item 2a; s228 row 1), never merged with the
     // entry's `command` or `args`, so served discovery and doctor, which reparse the entry, read what it runs.
@@ -123,12 +124,12 @@ export function libraryScriptRegistrations(library: string): { label: string; en
     for (const [key, value] of Object.entries(node)) walk(value, `${label} ${key}`);
   };
   for (const relative of ['.claude/settings.local.json', '.claude/settings.json', '.mcp.json', '.codex/hooks.json']) {
-    try { walk(JSON.parse(fs.readFileSync(path.join(library, relative), 'utf8').replace(/^\uFEFF/, '')), relative); }
+    try { walk(JSON.parse(read(relative).replace(/^\uFEFF/, '')), relative); }
     catch { /* Unreadable files are reported by the existing doctor checks. */ }
   }
   // Init renders TOML commands and argument arrays as JSON strings, one key per line.
   try {
-    const text = fs.readFileSync(path.join(library, '.codex/config.toml'), 'utf8');
+    const text = read('.codex/config.toml');
     let entry: Record<string, unknown> | null = null;
     let label = '';
     for (const raw of [...text.split(/\r?\n/), '[end]']) {
@@ -144,6 +145,18 @@ export function libraryScriptRegistrations(library: string): { label: string; en
     }
   } catch { /* An absent config registers nothing. */ }
   return found;
+}
+
+/** Registrations that depend on scripts distributed by this install. */
+export function installScriptRegistrations(library: string, root: string, staged?: ReadonlyMap<string, string>) {
+  const stored = libraryScriptRegistrations(library, staged);
+  return stored.flatMap(row => {
+    const file = row.file.replace(/\\/g, '/');
+    const marker = file.lastIndexOf('/.claude/');
+    if (marker < 0 || !isThisInstallsEntry(row.entry, root)) return [];
+    const by = installRootByShape(path.join(file.slice(0, marker), 'bin', 'library'));
+    return by !== null && sameFolder(by, root) ? [{ ...row, relative: file.slice(marker + 1) }] : [];
+  });
 }
 
 /** A TOML basic string's value, or null when the text is not one. Only the escapes a rendered path can hold. */
@@ -202,10 +215,19 @@ export function registeredLibraries(registryRoot?: string): { reached: string[];
     if (!row || typeof row !== 'object') continue;
     const written = String((row as Record<string, unknown>)['path'] ?? '');
     const root = toWorkspaceRoot(written);
-    if (root && fs.existsSync(root)) reached.push(root);
+    if (root && canReadLibraryFolder(root)) reached.push(root);
     else if (written.trim()) unreached.push(root ?? written);
   }
   return { reached, unreached };
+}
+
+function canReadLibraryFolder(root: string): boolean {
+  try {
+    fs.accessSync(root, fs.constants.R_OK | fs.constants.X_OK);
+    return fs.statSync(root).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 /** The registered Libraries' folders that are there, as the registry holds them. */
@@ -224,13 +246,7 @@ export function librariesServedByRoot(root: string, registryRoot?: string): { se
     libraryKernelBinaries(library).some((binary) => {
       const by = installRootByShape(binary);
       return by !== null && sameFolder(by, root);
-    }) || libraryScriptRegistrations(library).some(({ entry, file }) => {
-      const marker = file.replace(/\\/g, '/').lastIndexOf('/.claude/');
-      if (marker < 0) return false;
-      const program = file.replace(/\\/g, '/').slice(0, marker);
-      const by = installRootByShape(path.join(program, 'bin', 'library'));
-      return by !== null && sameFolder(by, root) && isThisInstallsEntry(entry, root);
-    }),
+    }) || installScriptRegistrations(library, root).length > 0,
   );
   return { served, unreached };
 }

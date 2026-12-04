@@ -13,7 +13,8 @@
  *   3. Stage on the destination: the pending transaction recorded FIRST, then the tree copied to
  *      versions\.incoming-<txn> and re-hashed, or a version already there from the same archive reused.
  *   4. Plan from the staged tree, kept in <root>\.pending until the transaction completes or is undone.
- *   5. Place: versions\<v>, `current` switched in four named substeps, current.json, the two shims, the PATH entry.
+ *   5. Place: versions\<v>, refresh registrations required by that version, switch `current`, write current.json,
+ *      the two shims, and the PATH entry.
  *   6. Apply: `current\bin\library.exe setup --apply`, then the transaction moves into `owned` and `.pending` goes,
  *      both inside the lock.
  *   7. The closing doctor or refresh, the owner relinquished on any failure, and the welcome fork.
@@ -32,7 +33,8 @@ import { randomUUID } from 'node:crypto';
 import { parseArguments } from './argv.ts';
 import { argumentTable } from './verbs.ts';
 import { psConvertToJson, type PsJsonValue } from './psjson.ts';
-import { writeAtomicText } from './fsx.ts';
+import { writeAtomicBytes, writeAtomicText } from './fsx.ts';
+import type { LibraryInitPlan } from './init.ts';
 import { programRoot, releaseTuple } from './programroot.ts';
 import { askAtTerminal } from './prompt.ts';
 import { COMMAND_NAME, resolveOnPath } from './machine.ts';
@@ -48,7 +50,9 @@ import {
   planId,
   planText,
   planView,
+  refreshBeforeActivation,
   refreshServedText,
+  requireSafeRegistrationSwitch,
   setupAsk,
   setupPlan,
   SETUP_QUIT,
@@ -324,7 +328,10 @@ export function setCurrentLink(root: string, targetGiven: string, tag: string): 
   if (!present(fresh)) fs.symlinkSync(target, fresh, 'junction');
   else if (!fs.existsSync(fresh) || !sameText(linkTarget(fresh), target)) throw new Error(`${fresh} does not point at ${target}; it is not this transaction's. Move it aside and re-run.`);
   // A PRESENT current IS MOVED ASIDE EVEN WHEN ITS TARGET IS GONE: a dangling link still holds the name.
-  if (there) fs.renameSync(current, old);
+  if (there) {
+    fs.renameSync(current, old);
+    pauseForTerminationProof('current-moved-aside');
+  }
   fs.renameSync(fresh, current);
   removeLink(old);
 }
@@ -359,6 +366,15 @@ function setPendingMark(state: RunState, root: string, phase: string, fields: Re
     writeReceipt(root, receipt);
   });
   faultAfter(phase);
+}
+
+// The compiled fixture waits for this child's marker and terminates it from outside. A thrown fault
+// would run the restore handler. The deadline keeps a missed fixture handshake from hanging an installer.
+function pauseForTerminationProof(point: string): void {
+  if (process.env['DESKPOST_INSTALL_PAUSE_AT'] !== point) return;
+  fs.writeSync(1, `Deskpost installer paused: ${point} (PID ${process.pid})\n`);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000);
+  throw new Error(`Installer termination fixture did not stop this process at ${point}.`);
 }
 
 /** DESKPOST_INSTALL_FAULT_AFTER: a stop right after a named mark, as a crash would leave it. */
@@ -419,6 +435,34 @@ function addToOwnPath(bin: string): void {
 
 // --- Place, Apply, Undo -----------------------------------------------------------------------------------------------
 
+function installLibraryPlans(plan: SetupPlan): LibraryInitPlan[] {
+  return [plan.library, ...(plan.refresh ?? []).map(entry => entry.plan)].filter(entry => entry != null);
+}
+
+function refreshForSwitch(state: RunState, root: string, target: string, pending: Pending): void {
+  const plan = readJsonFile(path.join(root, '.pending', 'plan.json')) as unknown as SetupPlan;
+  if (plan.answers.install_state === 'new') return;
+  const libraries = installLibraryPlans(plan);
+  const required = new Set(requireSafeRegistrationSwitch(root, target, libraries).map(entry => entry.workspace));
+  const started = pending['registration_refresh'];
+  if (Array.isArray(started)) for (const workspace of started) required.add(String(workspace));
+  if (required.size) {
+    // Persist the affected Libraries before writing so a resume finishes the same plans and an undo restores them.
+    const previous = text(pending['previous_target']);
+    if (!previous || !fs.existsSync(path.join(previous, 'bin', 'library.exe'))) {
+      throw new Error('The previous program needed to restore the registrations is unavailable. Nothing was switched.');
+    }
+    setPendingMark(state, root, 'refreshing-registrations', { registration_refresh: [...required] });
+    refreshBeforeActivation(root, libraries.filter(entry => required.has(entry.workspace)));
+  }
+  // Check registrations on disk immediately before switching. A planned write is never evidence of a safe switch.
+  requireSafeRegistrationSwitch(root, target, []);
+  if (required.size) {
+    setPendingMark(state, root, 'registrations-refreshed');
+    pauseForTerminationProof('registrations-refreshed');
+  }
+}
+
 /** Pass 5, every step idempotent: a re-run after an interruption goes on from where it stopped (`:462-491`). */
 function place(state: RunState, root: string, pending: Pending): void {
   const versions = path.join(root, 'versions');
@@ -437,10 +481,17 @@ function place(state: RunState, root: string, pending: Pending): void {
     }
   }
   setPendingMark(state, root, 'placed-version');
-  setCurrentLink(root, target, text(pending['id']));
   const recordVersion = text(pending['previous_version']);
   const previous = recordVersion && recordVersion !== version ? recordVersion : text(pending['previous_previous']) || null;
-  writeCurrentRecord(root, version, previous, text(pending['archive_sha256']));
+  try {
+    refreshForSwitch(state, root, target, pending);
+    setCurrentLink(root, target, text(pending['id']));
+    pauseForTerminationProof('current-swapped');
+    writeCurrentRecord(root, version, previous, text(pending['archive_sha256']));
+  } catch (error) {
+    restoreFailedActivation(root, readReceipt(root).pending!, error);
+    throw error;
+  }
   setPendingMark(state, root, 'activated');
   setShims(root);
   setPendingMark(state, root, 'shims');
@@ -516,41 +567,71 @@ function removePendingFolder(root: string): void {
   fs.rmSync(path.join(root, '.pending'), { recursive: true, force: true });
 }
 
-/**
- * Reverse what this transaction did (`:527-581`). A Library file is restored from the plan's saved text only while it
- * still holds this transaction's new content; one someone has changed since is left, and named. A running image in the
- * version being removed -- the bootstrap, run from `current\bin\library.exe` -- is moved aside and its delete handed on
- * (ADR-0067); `handedOn` names where it went.
- */
+/** Restore the saved bytes only while a file still holds this transaction's content. */
+function undoLibraryWrites(plan: LibraryInitPlan, left: string[]): void {
+  for (const write of plan.writes) {
+    if (!fs.existsSync(write.path)) continue;
+    const actual = sha256File(write.path);
+    if (actual === write.old_sha256) continue;
+    if (actual !== write.new_sha256) {
+      left.push(write.path);
+      continue;
+    }
+    if (write.old_sha256 === null) fs.rmSync(write.path, { force: true });
+    else if (write.old_base64 !== undefined) writeAtomicBytes(write.path, Buffer.from(write.old_base64, 'base64'));
+    else writeAtomicText(write.path, write.old_text ?? '');
+  }
+  // Remove empty folders created by the plan, including parents of new files. Keep the Library folder itself.
+  const workspace = full(plan.workspace);
+  const made = new Map<string, string>();
+  for (const directory of plan.directories) made.set(directory.toLowerCase(), directory);
+  for (const write of plan.writes.filter((item) => item.old_sha256 === null)) {
+    for (let parent = path.dirname(write.path); parent && parent.length > workspace.length; parent = path.dirname(parent)) made.set(parent.toLowerCase(), parent);
+  }
+  for (const directory of [...made.values()].sort((a, b) => b.length - a.length)) {
+    if (fs.existsSync(directory) && !isLink(directory) && !fs.readdirSync(directory).length) fs.rmdirSync(directory);
+  }
+}
+
+function undoPlannedLibraries(root: string, pending: Pending, includePrimary: boolean, left: string[]): void {
+  const planFile = path.join(root, '.pending', 'plan.json');
+  if (!fs.existsSync(planFile)) return;
+  const frozen = readJsonFile(planFile) as unknown as SetupPlan;
+  const refreshed = pending['registration_refresh'];
+  for (const library of installLibraryPlans(frozen)) {
+    if ((includePrimary && library === frozen.library) || (Array.isArray(refreshed) && refreshed.includes(library.workspace))) {
+      undoLibraryWrites(library, left);
+    }
+  }
+}
+
+/** A failed refresh or cutover returns to the previous program and backs out the writes this transaction made. */
+function restoreFailedActivation(root: string, pending: Pending, failure: unknown): void {
+  if (!Array.isArray(pending['registration_refresh'])) return;
+  const previous = text(pending['previous_target']);
+  const id = text(pending['id']);
+  const left: string[] = [];
+  try {
+    if (!fs.existsSync(path.join(previous, 'bin', 'library.exe'))) throw new Error(`the previous program at ${previous} is missing`);
+    const current = path.join(root, 'current');
+    setCurrentLink(root, previous, `restore${id}`);
+    removeLink(`${current}.new-${id}`);
+    removeLink(`${current}.old-${id}`);
+    const recordPath = path.join(root, 'current.json');
+    const record = text(pending['previous_record']);
+    if (!record) fs.rmSync(recordPath, { force: true });
+    else if (!fs.existsSync(recordPath) || fs.readFileSync(recordPath, 'utf8') !== record) writeAtomicText(recordPath, record);
+    undoPlannedLibraries(root, pending, false, left);
+  } catch (error) {
+    throw new Error(`${(failure as Error).message}\nRestoring the previous activation also failed: ${(error as Error).message}. The pending transaction is available to finish or undo.`);
+  }
+  if (left.length) throw new Error(`${(failure as Error).message}\nRestored the previous program. Files edited during the transaction were left in place: ${left.join(', ')}.`);
+}
+
+/** Reverse the pending transaction. A still-running version is moved aside for deletion (ADR-0067). */
 function undo(root: string, pending: Pending, keepPath: boolean): { left: string[]; handedOn: string[]; pathKept: string | null } {
   const left: string[] = [];
   const handedOn: string[] = [];
-  const planFile = path.join(root, '.pending', 'plan.json');
-  if (fs.existsSync(planFile)) {
-    const frozen = readJsonFile(planFile) as unknown as SetupPlan;
-    if (frozen.library !== null && frozen.library !== undefined) {
-      for (const write of frozen.library.writes) {
-        if (!fs.existsSync(write.path)) continue;
-        if (sha256File(write.path) !== write.new_sha256) {
-          left.push(write.path);
-          continue;
-        }
-        if (write.old_sha256 === null) fs.rmSync(write.path, { force: true });
-        else writeAtomicText(write.path, text((write as unknown as Record<string, unknown>)['old_text']));
-      }
-      // THE FOLDERS THIS TRANSACTION MADE, planned or made on the way to a created file (post-build inspection #6): each
-      // removed only when empty. The Library folder itself is kept: it may be the empty folder the reader ran from.
-      const workspace = full(frozen.library.workspace);
-      const made = new Map<string, string>();
-      for (const directory of frozen.library.directories) made.set(directory.toLowerCase(), directory);
-      for (const write of frozen.library.writes.filter((item) => item.old_sha256 === null)) {
-        for (let parent = path.dirname(write.path); parent && parent.length > workspace.length; parent = path.dirname(parent)) made.set(parent.toLowerCase(), parent);
-      }
-      for (const directory of [...made.values()].sort((a, b) => b.length - a.length)) {
-        if (fs.existsSync(directory) && !isLink(directory) && !fs.readdirSync(directory).length) fs.rmdirSync(directory);
-      }
-    }
-  }
   const current = path.join(root, 'current');
   const id = text(pending['id']);
   for (const name of fs.readdirSync(root)) {
@@ -567,6 +648,8 @@ function undo(root: string, pending: Pending, keepPath: boolean): { left: string
     const bin = path.join(root, 'bin');
     if (fs.existsSync(bin) && !fs.readdirSync(bin).length) fs.rmdirSync(bin);
   }
+  // Restore registrations only after the old program is back to serve their script paths.
+  undoPlannedLibraries(root, pending, true, left);
   // A --no-path-change GIVEN NOW WINS (ruling 4): the entry this transaction added stays, and is named.
   const pathKept = pending['path_added'] === true && keepPath ? path.join(root, 'bin') : null;
   if (pending['path_added'] === true && !keepPath) removeUserPath(path.join(root, 'bin'));
@@ -970,6 +1053,7 @@ async function transaction(state: RunState, inputs: TransactionInputs): Promise<
   const currentLink = path.join(root, 'current');
   const plan = (resources: string): SetupPlan => {
     const made = setupPlan({ answers, resources, registerAs: currentLink });
+    if (made.answers.install_state !== 'new') requireSafeRegistrationSwitch(root, resources, installLibraryPlans(made));
     made.plan_id = planId(made, { archiveSha256: args.archiveSha256, scriptSha256: args.scriptSha });
     made.view = planView(made, undefined, args.dryRun);
     return made;

@@ -5,13 +5,10 @@ This reference is intentionally not part of the Library's always-on reader instr
 
 ## AI Library development
 
-For an explicit AI Library development task, always use the collection this workspace is attached
-to. Every helper resolves it for itself through `tools/LibraryDeployment.ps1` -- an explicit
-`-ProjectId`, then `AI_LIBRARY_PROJECT_ID`, then the generated `.claude/.library-project` -- so it
-is not written down here or anywhere else in the tree, and a workspace with none configured is
-refused with the three routes named. The workspace hook blocks direct Basic Memory content
+For explicit AI Library development, use the collection attached to this workspace.
+`deskpost basic-memory status` reports its connection. The workspace hook blocks direct Basic Memory content
 readers and search for normal reader work: use the validated reader for Books and Projects and
-the bounded PowerShell helpers for shared changes. For an explicit active-Project write or edit,
+the bounded kernel commands for shared changes. For an explicit active-Project write or edit,
 use the exact `projects/<slug>/...` target and read back that exact path. Never make a destructive
 Basic Memory change without the user's clear approval.
 
@@ -23,12 +20,6 @@ use the whole-diff review required by the signed loop.
 Delegation is a call the Librarian makes, not a transfer of authority. Read
 [Model Division of Labor](model-division-of-labor.md) first — it defines which work is worth
 delegating, and how the return value is kept small enough to be worth reading.
-
-**Step 0, before the rest: does the delegate have window left?** Run
-`tools/Get-MeterStatus.ps1`. If the window is nearly spent, the cheapest decision is not to delegate
-at all — a run that dies partway costs a salvage pass and buys nothing. Read `used_percent` together
-with `reading_age_minutes`: the reading is last-known and only refreshes when Codex runs, so an old
-figure understates what has been spent since.
 
 Preflight, in order:
 
@@ -59,7 +50,7 @@ with no Library guard at all and nothing reports the absence. Measured 2026-09-0
 in the identical home carrying this flag was refused by `Guard-ShellShelfRead`. The flag's
 documented purpose is this case -- "intended only for automation that already vets hook sources" --
 and this workspace's hook source is tracked in git and rendered from a tracked template by
-`tools/Initialize-CodexLibrary.ps1`. Full record:
+`deskpost init`. Full record:
 [Hook-Enforced Boundaries](hook-enforced-boundaries.md).
 
 For a repository-only helper, verify by climbing the ladder, no further than it needs to go:
@@ -86,17 +77,17 @@ acquire that authority.
 Read and synthesize the requested batch first; the helper does not do that reasoning. Put the
 finished Markdown in a temporary or other non-Notebook file, beginning with one H1 and including
 `## Key Takeaways`. Name every raw source file actually used, relative to the batch, then run
-`tools/Compile-RawBatchToNotebook.ps1 ... -Preflight`. The preview binds the draft, source hashes,
+`deskpost compile <batch> ... --preflight`. The preview binds the draft, source hashes,
 destination article, and both Notebook indexes, and reports no shared write.
 
-A new article is additive: rerun without `-Preflight`. A divergent existing article needs explicit
-`-ReplaceExisting`; show its exact `plan_id`, wait for one clear approval, then rerun with
-`-UserConfirmed -ApprovedPlanId <that exact plan_id>`. Never handwrite the generated `## Sources`
+A new article is additive: rerun without `--preflight`. A divergent existing article needs explicit
+`--replace-existing`; show its exact `plan_id`, wait for one clear approval, then rerun with
+`--plan-id <id>`. Never handwrite the generated `## Sources`
 section or use this helper to copy raw text wholesale. The returned `article_path` is ready for the
 triage plan below. Full contract: [Compile a raw batch into the Notebook](raw-to-notebook-compilation.md).
 
 When the user asks what reset would remove, what is already copied, or asks to make a Library copy,
-start with `tools/Get-LibraryTriageInventory.ps1 -WorkspacePath .`. It reports both local buffers
+start with `deskpost triage inventory`. It reports both local buffers
 separately and never sums them: the Notebook counters answer *what a reset deletes*, and the
 `holding_*` counters are material that already **survives** one. It is local journal evidence, not a
 NAS scan or automatic classifier, and it returns a report even when a source is absent — a workspace
@@ -148,23 +139,18 @@ is refused at plan validation, because a misclassified overwrite has no rollback
 `holding` action — needs no open Book at all. Any action whose *source* is a capture Book needs that
 Book open, and a `shelf-book` action sourced from the Holding Shelf needs **both** Books open.
 
-### One note
+### Plan and apply a batch
 
-```powershell
-tools/Invoke-LibraryTriage.ps1 -Source Holding -MatchText "<text>" -To Notebook -Topic <slug>
+For one note, put one action in the same plan used for a batch. Use `source_page` to name the
+Holding Shelf note exactly.
+
+```text
+deskpost triage batch --actions-path <plan.json> --preflight
 ```
 
-`-To` takes `Notebook`, `Holding`, `ShelfBook`, `Project`, `Book`, `Review`, or `Discard`. Review,
-notebook, holding and shelf-book run on one call and ask for nothing; discard, project and book take
-a preflight, the exact `plan_id`, and one approval. One note writes no plan record and no journal.
-
-### A batch
-
-`tools/Invoke-LibraryTriage.ps1 -ActionJson <json> -Preflight` validates every action, computes each
-one's canonical write set, refuses two actions that would create the same path, and returns the
-`plan_id`. Show the selected pages, destinations, write sets, anything in a `delete_set`, and that
-`plan_id`. After one clear approval, rerun with `-UserConfirmed -ApprovedPlanId <that exact plan_id>`.
-A preflight writes nothing; the confirmed run writes the plan record it was approved against.
+Show the selected pages, destinations, write sets, any `delete_set`, and the `plan_id`. Apply an
+ungated plan with `--plan-id <id>` in place of `--preflight`. For a gated plan, get one clear
+approval and apply with `--user-confirmed --plan-id <id>`.
 
 Reading the result honestly matters here:
 
@@ -205,60 +191,32 @@ regenerated on the return. A recalled Book cannot go through `publish batch`. Th
 collection only: an archived collection Book, and a Book reached through a Basic Memory connection, are refused by
 name.
 
-Before publishing a Book, run
-`tools/Publish-BookCopy.ps1 -Destination Shared ... -Preflight`. Show the source, Book name,
-manifest digest, `plan_id`, and pages that would be created. After a clear yes, rerun with
-`-UserConfirmed -ApprovedPlanId <that exact plan_id>`. The helper preserves local source, journals
-created and reused pages locally, resumes only a matching interrupted copy, reads back every planned
-page, and adds the Catalog entry only after the Book is readable.
-The source page's own frontmatter is absorbed by the shared store and is not what readback verifies.
+To publish a curated Shelf Book, open it with `deskpost desk open book <slug> --location shelf`,
+then preview the publication.
 
-To publish a curated Shelf Book and remove the local copy, open it on the Desk before preflight.
-Capture Books cannot use this path. The composite preview shows both child plans and deletion is
-part of the one approval:
-
-```powershell
-tools/Set-VirtualDesk.ps1 -Action Open -Location Shelf -Slug <slug>
-$plan = tools/Publish-ShelfBookToShared.ps1 -ShelfBookSlug <slug> -BookSlug <shared-slug> -BookTitle "<title>" -Summary "<summary>" -Preflight
+```text
+deskpost publish <slug> --book-slug <shared-slug> --title <title> --summary <summary> --preflight
 ```
 
-After showing that plan and receiving a clear yes, run the matching confirmed command with no source
-or metadata changes:
+Show the source Book, destination, pages, and plan identifier. After one clear yes, rerun with
+`--user-confirmed --plan-id <id>` in place of `--preflight`. A publication removes the working
+Shelf copy after verified readback. Use `deskpost publish refresh` when refreshing an existing Book
+and keeping the Shelf copy. See [Publish a Shelf Book to the shared collection](shelf-to-shared-publication.md).
 
-```powershell
-tools/Publish-ShelfBookToShared.ps1 -ShelfBookSlug <slug> -BookSlug <shared-slug> -BookTitle "<title>" -Summary "<summary>" -UserConfirmed -ApprovedPlanId $plan.plan_id
-```
+For a refresh, curate updates in the Shelf Book and preview them with
+`deskpost publish refresh <slug> --title <title> --summary <summary> --preflight`. Use the resulting
+`refresh_plan_id` for the confirmed run. Use `--collection` only after the reader chooses it.
 
-The Shelf Book's root `_book.md` and `_index.md` are replaced by generated shared records; all other
-Markdown pages keep their paths relative to `wiki/`. The local Book is deleted only after every
-shared page and the shared Catalog entry read back successfully. See
-[Publish a Shelf Book to the shared collection](shelf-to-shared-publication.md).
+Check the publication's `discovery_manifest` verdict where reported. If the manifest needs a rebuild,
+use `deskpost collection rebuild`.
 
-If the reader explicitly wants the local Book preserved, use the lower-level
-`Publish-BookCopy.ps1 -Destination Shared -FromShelf` flow instead. That is a copy, not the ordinary
-Shelf exit.
+### Manifest lag found on 2026-09-10
 
-For a refresh, start with the question at hand—not automatically with `raw/`. Update the Notebook
-from relevant session context, selected Notebook notes, a changed `raw/` repository, specific web
-research, or a combination. Then use the same preflight and confirmed run with `-ReplaceExisting`.
-Only the planned reader pages are replaced; unlinked historical shared pages are left intact. Use a
-Book collection (`Projects`, `Reference`, or `Workflows`) only after the user has chosen it.
-**Changing a published Book's collection is a `-ReplaceExisting` run**, because `collection` is one
-of the Book-root metadata keys a refresh compares, and it re-files the Catalog entry as well as the
-root — see `catalog_entry_state` below.
+The old collection-wide currency check reported `orca-ide` as `not anchored` from a five-day-old
+manifest while every published article carried a fresh upstream pin.
 
-**A refresh has two more steps after the publish, and the first one is easy to miss.**
+### Check the Catalog
 
-- **Rebuild the Book's Discovery manifest**: `tools/Update-SharedBookManifests.ps1 -Book <slug>
-  -Rebuild`. A publish does not regenerate it, so `Get-BookCurrency.ps1 -All` keeps answering from the
-  manifest generation that predates the refresh — on 2026-09-10 it reported `orca-ide` `not anchored`
-  from a five-day-old manifest while every published article already carried a fresh upstream pin. It
-  writes only local manifest stores, **but it still needs approval, and this step is where a refresh
-  fails if you take the write set as the gate.** `confirmation_required` is computed from the SCOPE —
-  true whenever at least one CLOSED Book is in it — because generating a manifest reads closed-Book
-  page bodies over MCP. Publishing does not open the Book on the Desk, so the Book this step names is
-  always closed and this rebuild always requires approval. Run `-Preflight -Json`, then rerun with
-  `-UserConfirmed -ApprovedPlanId <that exact plan_id>`. Confirm with `-All` rather than assuming.
 - **Read what the publisher says about the Catalog.** Since 2026-09-10 a refresh replaces the entry
   it owns rather than leaving a stale summary in place, and since 2026-09-18 a **changed
   `-Collection` moves that entry** instead of rewriting it where it already sat.
@@ -278,49 +236,22 @@ root — see `catalog_entry_state` below.
 
 ## Import an external workspace wiki to the Shelf
 
-When the user wants to migrate a different workspace's `wiki/` folder, begin with the read-only
-inventory:
-
-```powershell
-tools/Get-WikiMigrationInventory.ps1 -SourceWikiPath <external-wiki-folder>
-```
-
-The inventory lists exact page paths, first headings, top-level folders, and internal or unresolved
-links. It does not decide what is Project material or reusable tool/reference material. Use those
-facts to propose either one Book or a small split. Show every page selected for each Book. Do not
-silently move, rewrite, or delete any source page. A selected Book must be self-contained: include
-every selected page's local link target. When the same tool page supports two reader purposes, it
-may be copied into both Shelf Books rather than leaving a broken link.
-
-For each user-approved Shelf Book, preflight the exact copy:
-
-```powershell
-tools/Import-ExternalWikiToShelf.ps1 -SourceWikiPath <external-wiki-folder> -BookSlug <slug> -BookTitle <title> -Summary <summary> -Topics <topics> -IncludePage <relative-page>,... -Preflight
-```
-
-Show the source, selected pages, Shelf destination, manifest digest, and `plan_id`. After one clear
-approval, rerun the same command with `-UserConfirmed -ApprovedPlanId <that exact plan_id>`. The
-helper verifies every copied Markdown file before it moves the Book into `shelf/<slug>/wiki/` and
-adds the Shelf catalog entry. It refuses an existing destination and leaves a named staging folder
-for inspection if copying fails. The original workspace stays unchanged. A later shared-Catalog
-publication remains a separate deliberate action; do not treat this Shelf import as permission to
-publish or delete the original.
+The dedicated inventory and bulk import helpers are retired. To curate selected pages, use
+`deskpost shelf new` and `deskpost book add-page`. Review the selected pages and their links with
+the reader before copying and keep the originals in the external workspace.
 
 ## Copy local pages into a Project Hub
 
-**Which collection this serves (S67).** Everything below is for a Library attached to Basic Memory. On a Library
-with its own local collection, `Copy-LocalPagesToProject.ps1` and `deskpost hub copy-pages` refuse, and a page goes
-into a local Hub with `deskpost hub edit <slug> --mode new-page --page notes/<yyyy-mm-dd>-<name> --content-path <file>`:
-additive, no approval, journalled, and refused if the page exists. A Notebook page carried whole that way is recorded
-as copy evidence, so triage reads it as covered.
+For a local Project Hub, use
+`deskpost hub edit <slug> --mode new-page --page notes/<yyyy-mm-dd>-<name> --content-path <file>`.
+The write is additive and journalled. A Notebook page carried whole that way is recorded as copy
+evidence for triage.
 
-Sending finished local pages to an active Hub is a **shared write**, so it takes a preflight, an
-exact `plan_id`, and one approval. `tools/Copy-LocalPagesToProject.ps1` is the only route: a
-Claude session has no direct Basic Memory write tool, and `Edit-ProjectHub.ps1` refuses a page
-that does not exist yet.
+The following copy procedure applies to legacy Basic Memory servers with writable Project Hubs.
+Preview the shared write and get one approval for the exact `plan_id`.
 
-```powershell
-tools/Copy-LocalPagesToProject.ps1 -SourcePath notebook/<topic> -ProjectSlug <slug> -Title <t> -Purpose <p> -Preflight
+```text
+deskpost hub copy-pages <slug> --source notebook/<topic> --title <title> --purpose <purpose> --preflight
 ```
 
 **Where the pages land is a parameter, never a guess.** Three destinations:
@@ -328,27 +259,27 @@ tools/Copy-LocalPagesToProject.ps1 -SourcePath notebook/<topic> -ProjectSlug <sl
 | | Destination | Use it for |
 | --- | --- | --- |
 | *(default)* | `projects/<slug>/notes/**` | working notes and narrative — the common case |
-| `-DestinationDirectory <dir>` | `projects/<slug>/<dir>/**` | a page that belongs at a named path, `decisions/` above all |
-| `-AtProjectRoot` | one file beside `_project` | a single page that is not narrative; refuses a folder |
+| `--destination-directory <dir>` | `projects/<slug>/<dir>/**` | a page that belongs at a named path, `decisions/` above all |
+| `--at-project-root` | one file beside `_project` | a single page that is not narrative; refuses a folder |
 
-`-DestinationDirectory` is what makes ADR-0003's `decisions/NNNN-slug.md` shape reachable for a
+`--destination-directory` is what makes ADR-0003's `decisions/NNNN-slug.md` shape reachable for a
 subject with no repository of its own. It is **never inferred from the source folder's name**: a
 source folder called `decisions` still lands under `notes/` unless the parameter says otherwise,
 which is the failure that would read as success. Each segment must be lowercase letters, digits
 and single hyphens — that whitelist is what keeps the write inside `projects/<slug>/`, rather than
 a blocklist of traversals — and the two switches are mutually exclusive.
 
-**`_project`, `connections` and `README` are refused on every route.** `New-ProjectHub.ps1` seeds
-those three, and only `Edit-ProjectHub.ps1` rewrites the root: it journals the previous body, holds
+**`_project`, `connections` and `README` are refused on every route.** `deskpost hub new` seeds
+those three, and only `deskpost hub edit` rewrites the root: it journals the previous body, holds
 the `projects/<slug>` lock and verifies the readback, none of which a copy does.
-`Guard-BasicMemoryRead.ps1` refuses a direct `write_note` to a Hub root for the same reason, so a
+The Basic Memory hook refuses a direct `write_note` to a Hub root for the same reason, so a
 copy that could land there would be a side door around one boundary rather than a second one.
 
 **The source must be local and permitted, which is a step to plan rather than discover.**
 `Resolve-LocalSourceRoot` allows `notebook/` and one note under a capture Book's `wiki/notes/`, and
 nothing else — so a page bound for `decisions/` is authored in the Notebook first, and a Notebook
 write needs the reader's request. A **new** `notebook/<topic>/` also owes the rendered master index
-(commit it through `Invoke-NotebookRender`) and a `tools/Set-NotebookTopicOwner.ps1` record, which
+(commit it through `Invoke-NotebookRender`) and an earlier Notebook ownership record, which
 no gate checks but the Library Reset preflight requires. That helper became **claim-gated** on
 2026-09-09 (ADR-0019): it needs the acting session's own live seat claim, and it refuses to move a
 topic away from another seat whose agent is still running.
@@ -371,14 +302,14 @@ Detail: [Project Hub Design](project-hub-design.md), *The subject-follows rule*.
 **On a local collection (S67)** the same modes edit `collection/projects/<slug>/`, and `--mode new-page` makes a
 page that does not exist yet -- the dated `notes/` page ADR-0013 sends history to. Its page path is lowercase letters,
 digits and hyphens, and it never replaces a page. On Basic Memory a new page goes through
-`tools/Copy-LocalPagesToProject.ps1` instead.
+`deskpost hub copy-pages` instead.
 
 Filling in `Now`, `Connected knowledge`, or any other section of a Hub is ordinary work, not a
-ceremony. Use `tools/Edit-ProjectHub.ps1` with the exact open Project slug and page; `_project` is
+ceremony. Use `deskpost hub edit` with the exact open Project slug and page; `_project` is
 the default page.
 
-```powershell
-tools/Edit-ProjectHub.ps1 -ProjectSlug <slug> -Mode AppendSection -Section 'Now' -ContentPath <local-markdown-file>
+```text
+deskpost hub edit <slug> --mode append-section --section Now --content-path <local-markdown-file>
 ```
 
 The Project must be open on the Virtual Desk, and only an active `projects/<slug>` Hub is editable;
@@ -386,25 +317,25 @@ an archived Hub is read-only. Seven modes exist:
 
 | Mode | Use it for | Gate |
 | --- | --- | --- |
-| `AddSection` | a section the page does not have yet | applies directly |
-| `AppendSection` | adding to the end of a section | applies directly |
-| `CheckItem` | ticking (or with `-Uncheck`, unticking) one checklist item | applies directly |
-| `ReplaceItem` | rewriting one list item or line | preflight `plan_id` + `-UserConfirmed` |
-| `ReplaceSection` | rewriting a whole section | preflight `plan_id` + `-UserConfirmed` |
-| `RemoveSection` | deleting a whole section | preflight `plan_id` + `-UserConfirmed` |
-| `ReplaceBody` | rewriting the whole page | preflight `plan_id` + `-UserConfirmed` |
+| `add-section` | a section the page does not have yet | applies directly |
+| `append-section` | adding to the end of a section | applies directly |
+| `check-item` | ticking (or with `--uncheck`, unticking) one checklist item | applies directly |
+| `replace-item` | rewriting one list item or line | preflight `plan_id` + `--user-confirmed` |
+| `replace-section` | rewriting a whole section | preflight `plan_id` + `--user-confirmed` |
+| `remove-section` | deleting a whole section | preflight `plan_id` + `--user-confirmed` |
+| `replace-body` | rewriting the whole page | preflight `plan_id` + `--user-confirmed` |
 
 The three direct modes cannot lose text: the two additive ones are checked to preserve every
-existing line, and `CheckItem` is checked to alter nothing but one checkbox marker. For the four
-gated modes, run `-Preflight` first, show the before and after with the returned `plan_id`, and
-rerun with `-UserConfirmed -ApprovedPlanId <that exact plan_id>` after one clear yes.
+existing line, and `check-item` is checked to alter nothing but one checkbox marker. For the four
+gated modes, run `--preflight` first, show the before and after with the returned `plan_id`, and
+rerun with `--user-confirmed --plan-id <id>` after one clear yes.
 
-`RemoveSection` takes neither `-Content` nor `-MatchText`, and refuses `Purpose`, `Now` and `Next`
-by name as structural. **There is no remove-item mode:** `ReplaceItem` requires non-empty content,
-so retiring one closed `Now` entry means a `ReplaceSection` that rewrites the section without it.
+`remove-section` takes neither `--content` nor `--match-text`, and refuses `Purpose`, `Now` and `Next`
+by name as structural. **There is no remove-item mode:** `replace-item` requires non-empty content,
+so retiring one closed `Now` entry means a `replace-section` that rewrites the section without it.
 
-`CheckItem` and `ReplaceItem` find their target with `-MatchText`, text that appears in exactly one
-item, matched case-sensitively; an ambiguous match is refused and lists what it hit. `-Section` is
+`check-item` and `replace-item` find their target with `--match-text`, text that appears in exactly one
+item, matched case-sensitively; an ambiguous match is refused and lists what it hit. `--section` is
 required for the section modes and optional for the item modes, where it narrows the search. A
 wrapped item counts as one item: its indented continuation lines travel with it.
 
@@ -412,7 +343,7 @@ wrapped item counts as one item: its indented continuation lines travel with it.
 the helper re-reads the page and compares its digest to the one the plan was built from; a page that
 changed in between is a refusal with nothing written, and the message says the text you were editing
 is no longer what is there. Until 2026-09-07 only the four gated modes checked that — through their
-`plan_id` — so `AddSection`, `AppendSection` and `CheckItem` applied with no precondition at all and
+`plan_id` — so `add-section`, `append-section` and `check-item` applied with no precondition at all and
 reported success. The `projects/<slug>` lock is taken before that final re-read and held through the
 write, the readback and the journal: released earlier, another helper's perfectly correct write could
 land in between and make this run report a failed verification for an edit that succeeded.
@@ -424,16 +355,16 @@ excludes Library helpers rather than every writer. It closes the window that is 
 Every run reads the page at its exact canonical path, refuses a substituted path, journals the
 previous body to `internal/publication-journals/` before writing, and verifies the readback against
 the approved text. An edit that would change nothing reports `unchanged` and writes nothing.
-`-Preflight` works on every mode, including the direct ones, and is a safe way to preview a long
-append. Prefer `-ContentPath` over `-Content` for prose: it keeps punctuation and long text out of
+`--preflight` works on every mode, including the direct ones, and is a safe way to preview a long
+append. Prefer `--content-path` over `--content` for prose: it keeps punctuation and long text out of
 the command line.
 
 **A `ReplaceBody` whose `-ContentPath` is a file under `notebook/` records copy evidence for that
 Notebook page, and no other edit does** (2026-09-18). This is the route for a Hub page whose
-Notebook source has **drifted**, because triage cannot do it: `Invoke-LibraryTriage.ps1` is
+Notebook source has **drifted**, because triage cannot do it: `deskpost triage batch` is
 create-and-additive only and rejects `replace_existing` at plan validation, so a destination that
 already exists is refused. Until this was fixed the edit bound nothing, and the page went on
-reading `known-copy-drifted` in `Get-LibraryTriageInventory.ps1` and in the reset's copy advisory —
+reading `known-copy-drifted` in `deskpost triage inventory` and in the reset's copy advisory —
 which named it as one to act on while the only additive tool refused it, a closed loop. **The
 narrowness is deliberate:** only a whole-body replace makes the page carry the whole source, so an
 append, a section replace, an inline `-Content` edit, and a `-ContentPath` outside `notebook/`
@@ -464,14 +395,13 @@ since 2026-09-07:
 
 Detail: [Hook-Enforced Boundaries](hook-enforced-boundaries.md).
 
-`tools/Edit-ProjectHub.ps1 -SelfTest` checks the section and fence handling offline, with no NAS
-access and no shared write.
+Kernel self-tests cover section and fence handling offline.
 
 ## Archive a Book or Project
 
 To archive a Book, preflight
-`tools/Archive-SharedBook.ps1 -BookSlug <slug> -Preflight`, show the move from `books/<slug>/` to
-`archive/<slug>/`, and ask once for approval. Rerun with `-UserConfirmed` only after a clear yes.
+`deskpost shared archive <slug> --kind book --preflight`, show the move from `books/<slug>/` to
+`archive/<slug>/`, and ask once for approval. Rerun with `--user-confirmed --plan-id <id>` only after a clear yes.
 The helper uses a native move, verifies the root, reader map, and linked pages at the archive path,
 records the Book in `archive/README.md`, and removes the active Catalog entry. It preserves local
 working material.
@@ -486,41 +416,39 @@ approval.
 
 Listing that entry is also what repairs the archive catalog's pilot-era emptiness sentence: one
 `find_replace` of one verbatim sentence, run last, never able to remove an entry, and reported as
-`emptiness_claim` on the result. Until an archive runs, `Invoke-LibraryChecks.ps1 -IncludeShared`
-warns through `shared.archive-catalog-consistency` — a known state, not a defect to chase, and not
+`emptiness_claim` on the legacy Basic Memory result. The former shared check warned through `shared.archive-catalog-consistency` — a known state, not a defect to chase, and not
 grounds for correcting the live page around the Desk guard. Detail:
 [Book Archive Model](book-archive-model.md).
 
 To remove a Shelf Book without publishing it, preflight
-`tools/Remove-ShelfBook.ps1 -BookSlug <slug> -Preflight`. Show every file, the Catalog and Desk
+`deskpost shelf remove <slug> --preflight`. Show every file, the Catalog and Desk
 changes, the source-reference lists, and that deletion is permanent and creates no local archive
-copy. After one clear approval, rerun with `-UserConfirmed` and the exact `-ApprovedPlanId`.
+copy. After one clear approval, rerun with `--plan-id <id>`.
 
-`Archive-ShelfBook.ps1` remains a compatibility helper for Books already placed in
+`deskpost shelf restore <slug>` remains available for Books already placed in
 `shelf/_archive/`; it is not part of the active two-exit Shelf lifecycle. Do not route new Shelf
 cleanup through it.
 
 To retire a **duplicated topic** rather than a whole Book, follow
 [Duplicate Topic Resolution](duplicate-topic-resolution.md) — read every page of the losing copy
 first, carry anything genuinely unique into the canonical Book, and only then stub. Stubbing is
-`tools/Set-ShelfBookPageStub.ps1` with the Book open: preflight, show the reader the exact
+`deskpost shelf stub <slug> <page> --canonical <book>/<page> --preflight` with the Book open: preflight, show the reader the exact
 replacement text, one approval bound to the page's current content. Never delete the losing copy
-outright; a stub preserves the path and the honest record that duplicate coverage existed. Record the
-resolution with `tools/Set-TopicOverlap.ps1` afterwards. Full detail:
+outright; a stub preserves the path and the honest record that duplicate coverage existed. Full detail:
 [Retiring Shelf Material](shelf-book-retirement.md).
 
 To archive a Project, preflight
-`tools/Archive-ProjectHub.ps1 -ProjectSlug <slug> -Preflight`, show the move from
-`projects/<slug>/` to `archive/projects/<slug>/`, and ask once for approval. Rerun with
-`-UserConfirmed` only after a clear yes. The helper validates moved notes, updates exact root
+`deskpost hub archive <slug> --preflight`, show the move from
+`projects/<slug>/` to `archive/projects/<slug>/` on Basic Memory, and ask once for approval. Rerun with
+`--user-confirmed` only after a clear yes. The helper validates moved notes, updates exact root
 self-links and both Project Catalogs, and never changes related Books or a Vikunja board.
 It removes the emptied `projects/<slug>/` directory afterwards and reports `source_tree_removed` the
 same way; read it the same way.
 
-**Neither archiver can see a leftover directory over MCP, and neither can any other check.** Basic
+**Earlier archive verification (2026-08-29).** Neither archiver could see a leftover directory over MCP. Basic
 Memory indexes notes, so an emptied directory is invisible to `list_directory`, to both Catalogs, and
 to Discovery -- on 2026-08-29 six of them accumulated while five index-backed surfaces all reported
-the collection clean. `Invoke-LibraryChecks.ps1 -IncludeShared` now WARNs through
+the collection clean. The former shared check reported it through
 `shared.archive-leaves-no-husk`, which is the only check that looks at the collection's filesystem.
 If it warns, remove the named directories there; they hold no files. Detail:
 [Book Archive Model](book-archive-model.md).
@@ -531,17 +459,16 @@ If it warns, remove the named directories there; they hold no files. Detail:
 `notebook.master-index-renders` or `shelf.catalog-renders-from-entries` failing, the file on disk
 disagrees with what it is derived from — usually because something edited it by hand. Re-render it:
 
-```powershell
-tools/NotebookIndex.ps1 -Render -WorkspacePath .
-tools/ShelfCatalog.ps1 -Render -WorkspacePath .
+```text
+deskpost notebook render
+deskpost shelf render
 ```
 
 Neither check repairs what it finds, deliberately: a check that fixed the drift would report a
 healthy Library on every run while the writer that caused it stayed broken. A render that refuses
 names the topic or Book it cannot render and what to repair — most often a topic directory whose
 `_index.md` is missing or carries no single column-zero H1, or a Shelf Book with no
-`_catalog-entry.md`. A Shelf that predates the split needs
-`tools/ShelfCatalog.ps1 -Migrate -WorkspacePath .` once; `-Preflight` shows what it would write.
+`_catalog-entry.md`. The old migration helper for Shelves that predate the entry files is retired.
 
 **One other route reaches the same repair, and it names it for you.** A failed compile, rename,
 archive or Shelf deletion rolls itself back and then *re-derives* the index rather than restoring
@@ -556,12 +483,12 @@ A **seat** is a named place to work, carrying its own Desk and bound to exactly 
 checkout, one collection, one Shelf, one Notebook, N Desks (ADR-0015). Three research topics at once
 means three seats, not three clones.
 
-```powershell
-tools/Start-LibrarySeat.ps1 -Seat <name> -Project <project-slug>
+```text
+deskpost seat start <name> --project <project-slug>
 ```
 
 It creates the seat if it is new, migrates a pre-seat Desk into it, holds the seat's exclusive
-session claim for the life of the session, and starts the agent there. **With no `-Seat` it is a
+session claim for the life of the session, and starts the agent there. **The bare `deskpost` command opens the
 picker** (2026-09-10): one numbered entry per seat with its Project, whether anyone is at it, when it
 was last active and what its last conversation was called — a row on a wide terminal, a card of one
 field per line below 120 columns (2026-09-11), with the same numbers either way; a number resumes
@@ -579,10 +506,10 @@ misconfiguration — a default would be the seat an unset `LIBRARY_SEAT` silentl
 since a seat holds live work, anything that lost its seat would join someone else's. When a helper
 refuses for want of a seat, the refusal names the fix; pass it on rather than working around it.
 
-**Reads never need the claim; changes always do.** `Set-VirtualDesk -Action List`, the Catalogs and
+**Reads never need the claim; changes always do.** `deskpost desk`, the Catalogs and
 every reader tool work without one. Opening a Book, compiling, editing a Hub and resetting do not.
 
-**One session per seat.** A second session at an occupied seat is refused. `Get-DeskOverview.ps1`
+**One session per seat.** A second session at an occupied seat is refused. `deskpost desk`
 reports this seat's Desk in full and one line per other seat — its open counts, whether it is
 claimed, and an advisory last-activity time. Another seat's open Books are deliberately not listed:
 naming them would put material on this reader's Desk that they did not open.
@@ -595,29 +522,24 @@ summary with what it says about **this** seat; another seat's conversation is no
 rule that keeps its open Books off it. Detail: [Seats](seats.md), *What the Desk overview says about a
 seat*.
 
-**Retiring a seat is gated and recoverable.** Preflight `tools/Retire-Seat.ps1 -Seat <name>
--Preflight`, show the reader the Desk it will archive **and the `records_to_archive` line beside it**,
-and rerun with `-UserConfirmed` and the exact `-ApprovedPlanId` after one clear yes. It refuses a seat
-with a live session, because retirement is what makes a seat's material eligible for a whole-tree
-reset. The Desk is archived to `internal/seat-archive/`, never discarded: it is the only durable
-record of what was open. Since 2026-09-10 the seat's own records travel with it — its conversation
-history, its binding, and any holder attempt — because retirement deletes the seat directory and
-`conversations.json` is the only copy of which conversations sat there.
+**Retiring a seat is gated.** Run `deskpost seat retire <name> --preflight`. Show what the plan
+archives and rerun with `--plan-id <id>` after one clear yes. A live seat is refused. The Desk goes
+to `internal/seat-archive/`. Since 2026-09-10 the seat's conversation history, binding, and holder
+attempt travel with it because retirement removes the seat directory.
 
 **The archive record IS the retirement, and a deleted seat directory is not one** (2026-09-10).
 Nothing infers retirement from a missing `.claude/seats/<name>` folder any more: `seat.json` names
 the seat *and its incarnation*, and that record plus absence from the registry is what makes a
 seat's Notebook topics reachable by a whole-tree reset and its name reusable by a new seat. So when
 a seat folder has been deleted by hand, do not work around it — **retire the seat**, which works on
-a seat whose Desk files are gone. `Get-DeskOverview.ps1` reports the disagreement in a
+a seat whose Desk files are gone. `deskpost desk` reports the disagreement in a
 `seat_consistency` block naming the route for each state, and `desk.seat-retirement-identity` fails
 the gate on it. A slug may be reused after a real retirement; it is refused while an ownership row
 names an incarnation no retirement record accounts for, and the refusal names that row.
 
-**A retired seat's Desk can be put back, and its archive can be destroyed** (2026-09-10). Both are in
-*Recover from a reset or a retirement* below: `-RestoreDeskFromArchive` on this same launcher, and
-`tools/Remove-SeatArchive.ps1`, which refuses when deleting a retirement record would leave Notebook
-material nothing can account for. Read that section before quoting either.
+**Earlier recovery routes (2026-09-10).** The launcher could restore a retired Desk and the archive
+purge helper refused when removal would leave Notebook material unaccounted for. Both operations
+are retired.
 
 **A cross-seat operation consults every seat.** Rename, archive and remove ask whether material is in
 play anywhere, not just here; rename rewrites the entry at every seat that holds it. A missed seat
@@ -627,7 +549,7 @@ would be left pointing at a slug a future Book could occupy. Detail: [Seats](sea
 
 A request to **reset** or **clear my workspace/notebook** means the bounded local-notebook reset
 unless the user explicitly names another target. First run
-`tools/Reset-LocalNotebook.ps1 -WorkspacePath . -Preflight`. Show the `notebook/` target, item
+`deskpost reset --preflight`. Show the `notebook/` target, item
 count, the topics it would quarantine, **`loose_files_to_quarantine`**, the open-Book/open-Project
 advisory, and the internal-journal-based Library-copy advisory. Explain that the advisory does not
 verify NAS state and cannot protect excluded or uncertain material.
@@ -640,7 +562,7 @@ Per row: **`pages_without_current_copy` is the number to act on**, because only
 and binds no content, and a drifted one binds another version. **`known_books` and
 `known_projects` are reported separately and must not be merged when you relay them**: both are
 out of a reset's reach, so neither is safer, but the reader opens them with
-`Set-VirtualDesk.ps1 -Kind Book` against `-Kind Project` and reads them with different tools.
+`deskpost desk open book` and `deskpost desk open project` and reads them with different tools.
 A row with an empty `topic` is the loose files directly under `notebook/`, which a reset also
 quarantines. These rows describe the Notebook as it was read **before** any move; after a
 completed run, `remaining_in_notebook` is what is actually left.
@@ -662,7 +584,7 @@ cleanup** rather than taking the destructive reading.
 verb that reads as optional — so say it, rather than assuming the reader knows the Notebook is what
 disappears. Reset is nonetheless separate from triage: never chain a shared write into this
 confirmation. After a clear yes, run
-`tools/Reset-LocalNotebook.ps1 -WorkspacePath . -UserConfirmed -ApprovedPlanId <that exact plan_id>`.
+`deskpost reset --plan-id <id>`.
 It moves this
 seat's topics into `internal/notebook-reset-quarantine/<stamp>/` and rebuilds only `notebook/`,
 preserving `docs/`, `raw/`, `output/`, `internal/`, configuration, tools, and the shared Library.
@@ -680,7 +602,7 @@ and whose it is — `owned_by_this_seat`, `owned_by_other_seats`, `protected`,
 where they do the second one is the true one: a `-WholeTree` run quarantines a retired seat's topic,
 so the prediction still names it and the Notebook no longer holds it. **`owned_by_this_seat` should
 be empty** — a topic this seat owns that is still there is a move that did not happen, and
-`left_in_place` says why. `tools/Get-DeskOverview.ps1` answers the same question at any time, with
+`left_in_place` says why. `deskpost desk` answers the same question at any time, with
 each Notebook topic labelled `yours (<seat>)`, `seat <other>`, `shared`, `excluded` or `unmapped`.
 
 **A refused `plan_id` is the guard working, not an error to route around.** The selection is
@@ -735,11 +657,10 @@ is busy and the sweep named it; its incarnation is retired and that is `-WholeTr
 declared out of scope and nothing here reaches it. **Say which reason applies to which topic**, and
 say plainly that "empty" is not something a reset delivers on its own.
 
-**The route past an `excluded` topic is a deliberate ownership change, and it is not a step in the
-reset.** `tools/Set-NotebookTopicOwner.ps1` moves the topic off `excluded`, and only then does a
-reset see it. Offer that as its own decision rather than as the next thing to do, and **ask what the
-declaration is protecting** before helping anyone undo it: an `excluded` row is somebody's deliberate
-assertion that a topic is precious, and lifting it is the reader's call.
+Notebook ownership changes through the old helper are retired. See the data-model migration in
+[ADR-0029](adr/0029-the-notebook-belongs-to-the-seat.md) for the current seat-scoped layout.
+
+### Notebook ownership and reset, historical record
 
 **But the declaration has to be earned, and since 2026-09-18 the helper checks it
 ([ADR-0025](adr/0025-a-protected-topic-states-whether-it-can-be-rebuilt.md)).**
@@ -799,14 +720,12 @@ a Shelf Book, a Project Hub, or a new shared Book.
 
 ## Recover from a reset or a retirement
 
-Three routes, added 2026-09-10, for the material a reset or a retirement set aside. Two of them
-destroy things permanently; read which is which before quoting a command.
+Use `deskpost reset restore` to inspect and recover quarantined Notebook material.
 
-**See what is recoverable first.** `tools/Restore-NotebookQuarantine.ps1 -WorkspacePath . -List`
+**See what is recoverable first.** `deskpost reset restore --list`
 names every quarantine with the seat that made it, when, and the topics and loose files it holds.
 This one is a **read** and needs no seat, which matters: a reader whose session has lost its seat is
-exactly the reader asking what survived. `tools/Remove-SeatArchive.ps1 -List` does the same for
-retired seats' archives.
+exactly the reader asking what survived. The old retirement-archive listing command is retired.
 
 **Read `whole_tree` and `all_idle_seats` together, never one of them.** Each row reports both, because
 either can be the reason one quarantine holds material belonging to more than one seat — and a sweep's
@@ -816,8 +735,8 @@ was a sweep.
 
 **Then name the articles in one of them** (2026-09-15). A topic is a folder, so the roster's topic
 list does not answer *"is the page I lost in there?"* —
-`tools/Restore-NotebookQuarantine.ps1 -WorkspacePath . -Quarantine <name> -Show` does, with one row
-per topic carrying its articles, its `article_count` and its `file_count`. It is a read like `-List`
+`deskpost reset restore --quarantine <name> --show` does, with one row
+per topic carrying its articles, its `article_count` and its `file_count`. It is a read like `--list`
 and needs no seat either; it names files and never page content. `file_count` above `article_count`
 means the topic holds something this listing does not name — an attachment, a stray file — rather
 than nothing.
@@ -836,87 +755,46 @@ and `quarantined_utc` stays empty — the journal's field is never filled in fro
 **`quarantined_by` is empty in exactly those cases too, and is not guessed from the directory
 prefix**: the seat decides whether a restore may act, so it comes from the record or not at all.
 
-**`tools/Get-DeskOverview.ps1` says how many quarantines there are without being asked**, under
+**`deskpost desk` says how many quarantines there are without being asked**, under
 `notebook.quarantine`: the count, the topics they hold between them, the oldest with its age, and
 `undated_count` for any nothing can date. It is the count and the route, never the contents — and
 the Desk **throws without a seat** while both reads above need none, so when a reader has lost their
-seat, quote them the `-List` command rather than the overview.
+seat, quote them the `--list` command rather than the overview.
 
-**Restore quarantined Notebook material.** `tools/Restore-NotebookQuarantine.ps1 -WorkspacePath .
--Quarantine <name> -Preflight`, then rerun with `-UserConfirmed` and the exact `-ApprovedPlanId`
+**Restore quarantined Notebook material.** `deskpost reset restore --quarantine <name> --preflight`, then rerun with `--plan-id <id>`
 after one clear yes. Show the reader `topics_to_restore` **with the ownership disposition beside each
 one** — `keep`, `record` or `adopt` — because that is what they are approving besides the move.
-`-Topic <names>` narrows it to some of the topics; loose files travel only with a whole-quarantine
+`--topic <names>` narrows it to some of the topics; loose files travel only with a whole-quarantine
 restore, and the plan says which ones it is leaving. It never writes over a topic that exists in
 `notebook/` again: that is newer material, and the quarantined copy is left for the reader to merge.
 
-**A row naming another incarnation needs `-Adopt`, and a live seat's is refused outright.** A reset
+**A row naming another incarnation needs `--adopt`, and a live seat's is refused outright.** A reset
 leaves each quarantined topic's ownership row citing the seat that owned it, and since slugs may be
 reused that row can name an incarnation that is not this seat's. Adopting is taking the material
 over, so it is asked for rather than assumed. If the refusal names a seat that is still registered,
-the answer is to restore from that seat or reassign the topic first — not to pass `-Adopt`, which
+the answer is to restore from that seat or reassign the topic first — not to pass `--adopt`, which
 does not lift that one.
 
-**Purge a quarantine.** `tools/Remove-NotebookQuarantine.ps1 -WorkspacePath . -Quarantine <name>
--Preflight`, same confirmation shape. **This is not recoverable**: nothing stages it, nothing
-journals it, and `internal/` is not tracked, so no Git command brings it back. Say that plainly and
-offer the restore first. It removes each destroyed topic's ownership row in the same operation —
-leaving a row citing material that exists nowhere would block that seat's slug forever, and no reset
-could ever clear it.
-
-**Purge a retired seat's archive — and expect this one to refuse.**
-`tools/Remove-SeatArchive.ps1 -Archive <name> -Preflight`. An archive is the **retirement record**,
-not a keepsake: deleting it un-retires the incarnation it names, so that incarnation's Notebook
-topics become `unaccounted`, every whole-tree reset refuses them, and the slug stops being reusable —
-permanently, because retirement acts on a registry entry and there would no longer be one. The
-preflight computes every ownership row's status twice, as things stand and against the records that
-would remain, and refuses on any row that would change. Pass its refusal on with the three routes it
-names; do not work around it. It also destroys the only durable copy of that seat's Desk, its
-conversation history and its binding, so the preflight lists all of it.
-
-**Restore a retired seat's Desk.** `tools/Start-LibrarySeat.ps1 -Seat <name>
--RestoreDeskFromArchive <archive> -Preflight`, then `-UserConfirmed -ApprovedPlanId <that id>`. It is
-**additive**: it opens what that Desk had open and closes nothing. The archive's conversation history
-travels only when the archive records that same seat slug — a conversation record says which seat a
-conversation sat at, and copying it onto another name would make a claim that is not true; the plan
-reports `history` as `merge`, `skipped` or `none` with the reason. The seat must already exist: there
-is one approval per run and creating a seat already owns it, so create with `-NoLaunch` first and the
-refusal spells out both commands.
+The old commands for purging quarantines and retirement archives or restoring a retired Desk
+are retired.
 
 ## Capture and triage a Shelf note
 
 Capture is ordinary work, not a ceremony. When the user wants a finding kept without sorting it now,
-run `tools/Add-ShelfNote.ps1 -Title <title> -ContentPath <local-markdown-file>` with optional
-`-Tags`, `-SourcePaths`, and `-SourceProject`. It needs no confirmation and no open Book because it
+run `deskpost capture holding --title <title> --content-path <local-markdown-file>` with optional
+`--tags`, `--source-paths`, and `--source-project`. It needs no confirmation and no open Book because it
 can only create a new page; it writes the note, reads it back byte-for-byte, and regenerates the
 Book's reader map from what is on disk. A Book accepts notes only when its `shelf/_catalog.md` entry
 carries `- **Kind:** capture`, so raw material can never land in a curated Book.
 
-Triage names individual notes, so it requires the capture Book open on the Virtual Desk. Read the
-notes through `mcp__validated-book-reader__read_open_book_page`, then use
-`tools/Invoke-LibraryTriage.ps1 -Source Holding`:
-
-| `-To` | Use it for | Gate |
-| --- | --- | --- |
-| `Notebook -Topic <slug>` | copying a note into `notebook/<topic>/` to work on, marking the Shelf copy reviewed | the source Book open |
-| `Review` | marking a note reviewed, or reopening it with `-Reopen` | the source Book open |
-| `ShelfBook -Slug <s> -PagePath <p>` | graduating a note straight into a curated Book | **both** Books open |
-| `Project -Slug <s> -Title <t> -Purpose <p>` | sending a note to an active Project Hub | source Book open, plus `plan_id` + `-UserConfirmed` |
-| `Book -Slug <s> -Title <t> -Summary <s>` | making a note a new shared Book | source Book open, plus `plan_id` + `-UserConfirmed` |
-| `Discard` | deleting one note permanently | preflight `plan_id` + `-UserConfirmed` |
-
-`Notebook` copies rather than moves, so the durable Shelf record survives the next reset. The other
-destinations leave the note where it is, and separate its capture frontmatter from the body — that
-block is Holding Shelf bookkeeping, not content. Name the note with `-MatchText` (case-sensitive, and
-an ambiguous match is refused with the list of hits) or `-Page notes/<basename>`; the match is
-resolved when the plan is made, so a note captured afterwards cannot change what an approval meant.
-The discard `plan_id` covers the note's current content, so an edited note invalidates a stale
-approval.
+To triage a captured note, open the capture Book and read the note through
+`read_open_book_page`. Use its exact page path as the plan's `source_page`, then follow the
+[triage batch procedure](#plan-and-apply-a-batch).
 
 ## Move a Library folder under the cutover protocol
 
-A folder that holds the reader's own material is moved by `tools/Move-LibraryFolder.ps1` and by
-nothing else. It exists because a plain copy-and-delete loses work in a way that looks like success:
+Use `deskpost library move <destination>` for a Library folder. Preview the move with `--preflight`.
+The following cutover notes describe the earlier mover. It exists because a plain copy-and-delete loses work in a way that looks like success:
 a writer can change the source *after* its copy was verified, finish, and leave no lock for an
 idleness check to find, so the new path silently lacks that writer's completed work.
 
@@ -926,11 +804,11 @@ refuse on. For the length of the run, at every seat, nobody can open or close a 
 compile, triage, reset, restore a quarantine or a Book source, delete an open Shelf Book, set a topic
 owner, start a session, or sit down at a seat. Reading is unaffected, and so are the writers that go
 through neither door: **editing a Hub and adding a Holding Shelf note still work**, because
-`Edit-ProjectHub.ps1` and `Add-ShelfNote.ps1` are not claim-gated and the barrier reaches nothing
+`deskpost hub edit` and `deskpost capture holding` are not claim-gated and the barrier reaches nothing
 else. (Until 2026-09-19 this paragraph said a Hub edit was refused. It never was.) That is not a side
 effect to mention afterwards; it is the reader's whole Library stopping, and they decide when.
 
-**The route.**
+### Earlier procedure for the folder mover
 
 1. `tools/Move-LibraryFolder.ps1 -Action Status` first, any time, from any session. It needs no seat
    and changes nothing: it reports whether a barrier is up, which seats are live, which Book locks
@@ -1003,7 +881,9 @@ it only lets work start again.
 Layout rules for the destination root: [Library Organization Model](library-organization.md), *The
 `D:\deskpost\` root*.
 
-## Mirror the collection into the vault
+## Mirror the collection into the vault, historical record
+
+The vault exporter has been retired.
 
 `tools/Export-CollectionToVault.ps1` copies the collection's `books/` and `projects/` -- and with
 them the two catalogs -- into the reader's Obsidian vault at `40-Resources/Library`, one way, byte

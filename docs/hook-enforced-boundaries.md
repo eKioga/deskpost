@@ -290,7 +290,7 @@ no "untrusted hook skipped" string at all, only `skipping empty/async/prompt/age
 reasons. So a fresh checkout's Library hooks are inert until someone trusts them once, and
 `--dangerously-bypass-hook-trust` is the non-interactive escape used for the verification above.
 Nothing in this repository can assert that trust has been granted; it is a per-machine step, and it
-belongs in whatever onboarding note tells a reader to run `tools/Initialize-CodexLibrary.ps1`.
+belongs with the onboarding instructions for `deskpost init`.
 
 **Servers and plugins load in layers too.** Codex merges `$CODEX_HOME/config.toml` underneath a
 Library's `.codex/config.toml`, so every MCP server and plugin the reader turned on there would be
@@ -351,7 +351,7 @@ the refusal itself:
 ```
 Blocked by hook
 This patch writes 'shelf/holding/__no_such_page__.md'. Shelf Book 'holding' is closed. Open it with
-tools/Set-VirtualDesk.ps1 -Action Open -Location Shelf -Slug holding, then read its pages with
+deskpost desk open book holding --location shelf, then read its pages with
 mcp__validated-book-reader__read_open_book_page.
 ```
 
@@ -428,7 +428,7 @@ and no check in this repository can assert that one happened. Pinning `CODEX_HOM
 command would work on this machine and nowhere else. So the delegation recipe now carries
 `--dangerously-bypass-hook-trust`, whose documented purpose is this case exactly -- "intended only
 for automation that already vets hook sources" -- and this workspace's hook source is tracked in git
-and rendered from a tracked template by `tools/Initialize-CodexLibrary.ps1`.
+and rendered from a tracked template by `deskpost init`.
 `codex.delegation-runs-hooks` asserts the flag is present on every documented delegation command,
 because a recipe is the only place this fix can live and a recipe loses a flag in an ordinary edit
 without anything failing.
@@ -610,8 +610,8 @@ repeating the message — into a reader's first turn. Reading the code would not
 whatever their arguments, independently of the Shelf guards and without requiring an open Desk.
 
 Both plugins use `^(mcp__computer-use__.*|mcp__remote-devices__computer.*|Bash|PowerShell|exec)$`.
-The canonical `.codex-plugin/hooks.json` generates Claude's registration through
-`tools/PluginPackage.ps1 -Write`. The Codex workspace template uses `^(Bash|exec)$`, rendered to
+The canonical `.codex-plugin/hooks.json` supplies Claude's registration through
+`tools/gate-checks.ts`. The Codex workspace template uses `^(Bash|exec)$`, rendered to
 the same kernel verb. Codex's own computer-use plugins remain disabled by workspace configuration.
 
 The default is off, including a missing, unreadable or malformed setting and an unresolved seat.

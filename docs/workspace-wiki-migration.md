@@ -14,20 +14,13 @@ as disposable before its copy has been checked.
 
 ## Reader workflow
 
-The reader can ask in plain language to turn a named external `wiki/` folder into a Book. The
-Librarian performs these bounded steps:
+The bulk external wiki importer has been retired. For a manual import, show the reader the proposed
+page list and reuse the current Shelf commands. Create and open a curated Book with `deskpost shelf new`
+and `deskpost desk open book <slug> --location shelf`, then add the agreed pages with
+`deskpost book add-page <slug> <page> --content-path <file>`. Check internal links in the resulting
+Book. Keep the external source read-only.
 
-1. Run `tools/Get-WikiMigrationInventory.ps1 -SourceWikiPath <source-wiki>`.
-2. Use its page paths, first headings, top-level groups, and link map to propose either one Book
-   or a small project/reference split.
-3. Show the exact pages in each proposed Book. The Librarian never silently decides that a page is
-   “project” or “tool” documentation.
-4. Preflight each approved Shelf Book with `tools/Import-ExternalWikiToShelf.ps1 ... -Preflight`.
-   The preflight returns an exact page manifest and `plan_id`.
-5. After one clear approval, rerun that same import with `-UserConfirmed -ApprovedPlanId <plan_id>`.
-
-The original workspace is read-only throughout. Migration does not authorize its deletion,
-renaming, or cleanup; the reader decides that separately after inspecting the Shelf Book.
+The design below records how the retired bulk importer validated selections and planned its writes.
 
 ## Split safety
 

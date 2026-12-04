@@ -170,8 +170,7 @@ core.autocrlf=false`) in the session's scratch folder:
    For Linux, use the `deskpost-clean` procedure below with the same two releases.
 3. The compiled self-test sections (115-117, 129-138, 143, 144 with its built-release half, 146-151; also
    10, 25-36, 40, 59, 60, 68, 85, 86, 97, 221-227, 229, 230, 232-239 and 1954) with
-   `LIBRARY_SELFTEST_KERNEL` naming the release's own extracted `library.exe` (Windows' `tar.exe -xf`) and
-   `LIBRARY_SELFTEST_PREVIOUS_INSTALLER` a copy of `<pf>\v<prev>\rel\install.ps1`; `DESKPOST_UPDATE_CHECK` unset; a
+   `LIBRARY_SELFTEST_KERNEL` naming the release's own extracted `library.exe` (Windows' `tar.exe -xf`); `DESKPOST_UPDATE_CHECK` unset; a
    count of `library.exe` and `selftest-win.exe` processes before and after.
 
 **Every install line's run is fenced.** The child's environment sets `DESKPOST_PATH_KEY` to a twin registry key (made
@@ -183,7 +182,7 @@ real run, its dry run must name the fixture's `install_root`; if it names the re
 substituted line. Nothing installs, upgrades, rolls back or repairs the real install or the real Library.
 
 **The upgrade from `<prev>`**, in a fixture laid out as a long-time reader's install: `<prev>` installed by
-`<pf>\v<prev>\rel\install.ps1` at a non-default root, its `bin` on the twin key; a Library with Hubs, a Shelf Book with
+the previous release's `library.exe install --release <pf>/v<prev>/rel` at a non-default root, its `bin` on the twin key; a Library with Hubs, a Shelf Book with
 a topic folder, a Claude seat and a Codex seat, each made by `seat start <name> --project <slug> --no-launch` and then
 given its assistant by `seat settings <name> --assistant <claude|codex>`, read back with `seat settings <name> --json`
 (`seat start --assistant` picks it for one launch and saves nothing), one with `added-dirs.json`, one
@@ -192,34 +191,24 @@ department, and the Library's own keys in `.claude/settings.local.json`; a copy 
 
 - **`deskpost upgrade`** from the fixture's own `bin` (`<prev>`'s binary doing the upgrade): dry run, `--yes`, then the
   same again, which must give the same-version answer;
-- **the bare `| iex` line** in one `powershell.exe` child, run twice in the same shell, with `Get-Variable` before and
-  after (no variable added but the check script's own).
+- **the Command Prompt bootstrap** with the release files staged under a fixture folder. Run the
+  extracted `library.exe install` first with `--dry-run --json`, then with the returned `--plan-id`.
 
 Each checked item by item: exactly one "Upgrading Deskpost `<prev>` to `<new>` at `<root>`." in each dry run and
 `--yes`; each Library brought up to date once; `current.json` names `<new>`, previous `<prev>`; `versions` and the
 shims as the previous release left them plus `<new>`; the twin key's entry present once; the Library's own keys
-untouched; the registry unchanged unless the release means to change it. **Then the hooks:** every hook and
-status-line command in the fixture Library's `.claude/settings.json` and `.claude/settings.local.json`, and
-`.codex/hooks.json`'s (on Windows Codex runs each hook's `commandWindows`, not its `command`: run that PowerShell
-string through `powershell.exe -NoProfile -Command`; the checkpoint hooks' `command` is the POSIX form), each run twice
-with the same JSON payload of that event's real shape and `LIBRARY_SEAT` set to a fixture seat for that child only
-(a seatless run is refused by design): against the installed `<prev>` before the upgrade, and against `<new>` after
-it. **Each pair must agree** on exit and decision (`"permissionDecision":"deny"`, `"decision":"block"`, or neither);
-a refusal or block from `<new>` that `<prev>` did not give is release-blocking. In a local fixture with no Desk pin,
-the Basic Memory read guard refuses under both by design (`Virtual Desk configuration is missing .library-project`,
-read from `.claude/.library-project`): a matching pair, not a blocker (c18 parked on it as "None may be refused";
-c19 matched all 17 pairs). Record each command, its two exits and its two decisions. Then the Kickoff's own reads. From Git Bash with the fixture's
-`bin` first on PATH (the `/c/...` form), `deskpost --version` prints `<new>`. Then two forwarder dry runs with
-`DESKPOST_LIBRARY=<A>`: without `-Library` the plan's Library row names A, with `-Library <B>` it names B. The
-installer is then at the same version as the install, so each dry run takes `-Repair -DryRun` to print a plan (plain
-`-DryRun` answers "already at `<new>`"); the repair is never applied. **Rollback
+untouched; the registry unchanged unless the release means to change it. **Then the hooks:** read each registered command and invoke its kernel verb directly with Node or
+the compiled executable. Replay the captured payload for its event against both versions, with the
+fixture seat set for that child. Record exit codes and decisions for each pair. From the fixture
+Command Prompt run `deskpost --version` and verify the new version. Check that a native installer
+dry run reports the chosen Library and that an explicit `--library` takes precedence. **Rollback
 to `<prev>` last** (the first copy, `versions\<new>\bin\library.exe rollback --yes --json`), and `library desk` and
 doctor under `<prev>` on what `<new>` wrote: each exit and its first refusal or WARN line. A `<prev>` that refuses is
 not a blocker; it is a "How to upgrade" line and a morning item.
 
 **Built-release proofs for R.** Preparation stages the runner and its relative source dependencies from the reviewed
 commit. It holds the previous release once and uses the same previous and candidate bytes for both launches.
-On Windows, the native cases use fresh copies and run the shipped installer with `-NoPathChange`. Preparation also
+On Windows, the native cases use fresh copies and run the native installer with `--no-path-change`. Preparation also
 transfers the staged sources and both releases over standard input into `deskpost-clean`. It verifies the transferred
 hashes and runs Linux Node from a disposable Linux-native directory. If the Linux route is unavailable, preparation
 reports the reason and the destination `prepare R on Linux in deskpost-clean on the Windows release PC with Linux-native paths`.
@@ -509,14 +498,13 @@ finished, then gives the reader the upgrade steps, starting with `deskpost upgra
 
 ## Proving an install in a build session
 
-A build session has no version bump, so a build of `HEAD` reports the same version as `-PreviousRelease`, and
-`Test-InstallLifecycle` refuses two equal versions. The recipe (S89, S94):
+A build session has no version bump, so a build of `HEAD` reports the same version as `-PreviousRelease`, and the built-release proof requires distinct versions. The recipe (S89, S94):
 
 1. Clone `HEAD` cleanly (`git clone -c core.autocrlf=false`, `* -text` in `.git/info/attributes`) into the scratchpad,
    and make ONE commit there setting `<version>-s<NN>` in both plugin manifests, `.claude-plugin/marketplace.json`,
    `kernel/package.json` and `llms-install.md`. The clone is never pushed.
-2. Build it with `Build-KernelRelease.ps1 -SourceRoot <clone>`, then run `Test-BuiltRelease.ps1 -PreviousRelease
-   <the previous release's rel folder>`, with every PATH entry holding a `deskpost` shim dropped first.
+2. Build it with `node tools/build-release.ts --source-root <clone> --destination <release folder> --target win-x64`.
+   Run `node tools/test-built-release.ts --release <release folder> --previous-release <previous release folder> --work <fixture>`.
 3. Self-test sections 116, 117 and 130-133 run only with `LIBRARY_SELFTEST_KERNEL` naming the extracted release's
    `bin\library.exe` (`tar.exe -xf`); the `-Fast` gate skips them.
 4. The suffixed version breaks sections 143, 144, 146 and 147 (they compare or bump versions), so judge them, and any

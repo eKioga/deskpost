@@ -50,7 +50,8 @@ import {
 } from './workspace.ts';
 import { codexHookShapeFaults, codexRegistrationProblems, HOOK_VERB_FOR_SCRIPT } from './hookregistry.ts';
 import { COMMAND_NAME, entryInvocation, sourceKernelScript, isKernelBinary, programOfBinary, programRelation, powerShellScript, type Invocation } from './machine.ts';
-import { codexTurnedOn, codexUserConfig, deskpostScripts, readCodexConfigTables, type CodexConfigTables } from './doctor.ts';
+import { codexTurnedOn, codexUserConfig, readCodexConfigTables, type CodexConfigTables } from './doctor.ts';
+import { deskpostScripts } from './scriptnames.ts';
 import { PROGRAM_ROOT_PROOF } from './programroot.ts';
 import { localDate } from './localdate.ts';
 import { SKILL_MANIFEST, skillPlans } from './skillcopy.ts';

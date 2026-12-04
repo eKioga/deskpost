@@ -168,8 +168,8 @@ From 1.7.3, Deskpost uses its own program for its hooks and Basic Memory reader 
 These guides describe the Library that the `deskpost` program installs. A Library that is still run
 by the repository's PowerShell tools has **one shared Notebook** whose topics seats own. That is the
 layout before ADR-0029. Its reset and ownership rules are the ones in
-[`docs/seats.md`](../seats.md), not the ones here. From 1.3.2 an installed release no longer ships
-those tools: they are in the source checkout only.
+[`docs/seats.md`](../seats.md). Installed releases stopped shipping those tools in 1.3.2.
+Deskpost 1.7.4 also removes them from the source checkout.
 
 ## Where everything else lives
 

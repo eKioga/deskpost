@@ -1,5 +1,4 @@
 /** Identity (index bytes) and deployment (product working files) scans.
- * DeploymentScan.ps1 remains the oracle until the PowerShell retirement.
  * Exit 0: pass/warn, 1: a finding or required denylist missing, 2: scan failed.
  */
 import fs from 'node:fs';
@@ -182,7 +181,7 @@ export function deploymentScan(root: string, requested?: string[]): Scan {
   }
   const missing = ['.library-mcp-url', '.library-project', '.library-shared-root'].map(name => path.join(denyRoot, '.claude', name)).filter(file => !fs.existsSync(file));
   const uncovered = deny.length ? '' : `; configured-value part not run: zero configured values; missing configuration files: ${missing.join(', ') || 'none (existing configuration files provided no values)'}`;
-  return { status: hits.length ? 'fail' : 'pass', hits, detail: (hits.length ? `${hits.length} deployment default(s) in product files: ${sorted(hits.map(hit => `${hit.file}:${hit.line} [${hit.kind}] ${hit.match}`)).join('; ')}. These ship. Move the value into generated state and resolve it through tools/LibraryDeployment.ps1.` : `${files.length} staged product document(s) clean against ${deny.length} configured value(s) from ${denyRoot} and the structural detectors`) + uncovered };
+  return { status: hits.length ? 'fail' : 'pass', hits, detail: (hits.length ? `${hits.length} deployment default(s) in product files: ${sorted(hits.map(hit => `${hit.file}:${hit.line} [${hit.kind}] ${hit.match}`)).join('; ')}. These ship. Move the value into generated state and resolve it through the kernel deployment settings.` : `${files.length} staged product document(s) clean against ${deny.length} configured value(s) from ${denyRoot} and the structural detectors`) + uncovered };
 }
 function main(args: string[]): number {
   let identity = false, deployment = false, secrets = false, json = false, root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), message = '', termRoot: string | undefined, files: string[] | undefined;

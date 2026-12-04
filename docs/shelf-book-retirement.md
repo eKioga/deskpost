@@ -146,7 +146,7 @@ have needed one.
 
 The answer names **both** archives, because they are separate and a reader asking what is archived
 should not have to already know that: the shared archive opens with `Set-VirtualDesk -Location
-Archive`, and the local Shelf archive is listed with `tools/Archive-ShelfBook.ps1 -Action List`.
+Archive`, and `deskpost browse --archived` lists archived Books.
 
 **Verified live**, not only against fixtures: the real `read_book_catalog` call over the real MCP
 channel returned `archive/README.md`, which reads *"The initial pilot has no archived content."* —
@@ -210,7 +210,7 @@ where it resolves again.
   requires both the directory and its `_archived.json`, so a Book absent from it has no archive
   record at all. The active sweep insists on two signals because its roster is a *file* that can
   disagree with the disk; the archive's roster **is** the disk.
-## Evidence
+## Evidence from the 2026-08-20 retirement rollout
 
 - `tools/Test-LibraryHelpers.ps1` — 373 checks, including the stub writer's refusals, its
   preflight/approval binding, its idempotence, its prior-body rollback, and the archive helper's

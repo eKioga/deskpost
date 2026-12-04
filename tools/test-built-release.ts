@@ -1,19 +1,21 @@
 // Run the shipped installers in a disposable home and Library.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parseArgs } from 'node:util';
+import { pathToFileURL } from 'node:url';
 import { readZipEntries } from '../kernel/src/releaseaudit.ts';
 
 const systemPath = '/usr/bin:/bin';
 const registrations = ['.claude/settings.local.json', '.codex/hooks.json', '.codex/config.toml', '.mcp.json'];
+const hardStopPoints = ['registrations-refreshed', 'current-moved-aside', 'current-swapped'] as const;
 const expectedCases = ['isolated-install', 'discovered-upgrade', 'older-doctor', 'references-after-removal', 'conflicting-stamp'];
 
-function child(file: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
+function child(file: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, input = '') {
   console.log(JSON.stringify({ file, args, cwd }));
-  const result = spawnSync(file, args, { cwd, env, encoding: 'utf8', input: '', timeout: 180_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true });
+  const result = spawnSync(file, args, { cwd, env, encoding: 'utf8', input, timeout: 180_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true });
   if (result.stdout) process.stdout.write(result.stdout);
   if (result.stderr) process.stdout.write(result.stderr);
   if (result.error) throw result.error;
@@ -62,7 +64,7 @@ export function overlaps(a: string, b: string) {
   return contains(a, b) || contains(b, a);
 }
 
-function release(folder: string, platform: string) {
+function release(folder: string, platform: string, candidate = false) {
   const root = fs.realpathSync(folder);
   const sums = path.join(root, 'SHA256SUMS');
   const installer = path.join(root, platform.startsWith('win-') ? 'install.ps1' : 'install.sh');
@@ -81,6 +83,15 @@ function release(folder: string, platform: string) {
   assert.equal(createHash('sha256').update(fs.readFileSync(archive)).digest('hex'), sha, archive + ': checksum mismatch');
   const member = name.slice(0, -4) + '/release.json';
   const entries = readZipEntries(archive);
+  if (candidate) {
+    const prefix = name.slice(0, -4) + '/';
+    assert(entries.every(entry => entry.path.startsWith(prefix)), archive + ': a member is outside the release root');
+    const scripts = entries.filter(entry => /\.ps(?:1|m1|d1)$/i.test(entry.path));
+    assert.deepEqual(scripts.map(entry => entry.path), [prefix + 'install.ps1'], archive + ': unexpected PowerShell archive members');
+    const bootstrap = scripts[0]!.bytes.toString('utf8');
+    assert(/['"]bin\\library\.exe['"]/.test(bootstrap) && /['"]install['"]/.test(bootstrap) &&
+      /Invoke-Program \$exe \$arguments/.test(bootstrap), archive + ': Windows bootstrap does not forward to library.exe install');
+  }
   const manifests = entries.filter((entry) => entry.path === member);
   const [entry] = manifests;
   assert(manifests.length === 1 && entry, archive + ': expected exactly one ' + member);
@@ -94,7 +105,7 @@ function release(folder: string, platform: string) {
     assert(members.length === 1 && members[0], archive + ': expected exactly one ' + memberPath);
     return members[0].bytes.toString('utf8');
   });
-  return { root, installer, sha, version, manifest, sources };
+  return { root, archive, installer, sha, version, manifest, sources };
 }
 
 type Fields = {
@@ -443,15 +454,15 @@ export function readReferences(workspace: string, install: string, expected: Reg
 export function proofOptions(args: string[]) {
   const { values } = parseArgs({ args, options: {
     release: { type: 'string', multiple: true }, 'previous-release': { type: 'string', multiple: true },
-    work: { type: 'string', multiple: true },
+    work: { type: 'string', multiple: true }, 'windows-hard-stop': { type: 'boolean' },
   } });
-  function exactlyOne(option: keyof typeof values) {
+  function exactlyOne(option: 'previous-release' | 'release' | 'work') {
     const entries = values[option];
     const value = entries?.[0];
     assert(entries?.length === 1 && value, 'expected exactly one nonempty --' + option);
     return value;
   }
-  return { previousRelease: exactlyOne('previous-release'), release: exactlyOne('release'), work: exactlyOne('work') };
+  return { previousRelease: exactlyOne('previous-release'), release: exactlyOne('release'), work: exactlyOne('work'), ...(values['windows-hard-stop'] ? { windowsHardStop: true } : {}) };
 }
 
 export function resolveWork(requested: string) {
@@ -530,7 +541,7 @@ function linuxFixture(work: string) {
   return { install, workspace, shim, current, record, marker, hooks, installer, deskpost, active, references, init };
 }
 
-function run() {
+async function run() {
   const options = proofOptions(process.argv.slice(2));
   const windows = process.platform === 'win32';
   assert(windows ? process.arch === 'x64' : process.platform === 'linux' && ['x64', 'arm64'].includes(process.arch),
@@ -538,7 +549,7 @@ function run() {
   const { work, parent } = resolveWork(options.work);
   const platform = windows ? 'win-x64' : 'linux-' + process.arch;
   const a = release(options.previousRelease, platform);
-  const b = release(options.release, platform);
+  const b = release(options.release, platform, true);
   assert(a.version !== b.version && !overlaps(a.root, b.root), 'expected distinct releases in separate directories');
   assert(!overlaps(work, a.root) && !overlaps(work, b.root), 'work overlaps a release input');
   for (let ancestor = parent; ; ancestor = path.dirname(ancestor)) {
@@ -546,7 +557,11 @@ function run() {
     if (path.dirname(ancestor) === ancestor) break;
   }
   compareRegistrationSources(a, b);
-  if (windows) return runWindows(work, a, b);
+  if (windows) {
+    const systemRoot = windowsProofSystemRoot(work);
+    return options.windowsHardStop ? runWindowsHardStops(work, a, b, systemRoot) : runWindows(work, a, b, systemRoot);
+  }
+  assert(!options.windowsHardStop, '--windows-hard-stop requires Windows');
   for (const dir of systemPath.split(':')) {
     for (const executable of ['deskpost', 'library']) {
       assert(!fs.existsSync(path.join(dir, executable)), 'foreign ' + executable + ' on system PATH in ' + dir);
@@ -635,7 +650,7 @@ function run() {
   console.log(formatProofReceipt('Linux', a.version, b.version));
 }
 
-function windowsFixture(work: string, systemRoot: string, system32: string, powerShell: string) {
+function windowsFixture(work: string, systemRoot: string, system32: string) {
   const home = path.join(work, 'home'), appData = path.join(work, 'local'), tmp = path.join(work, 'tmp');
   const cwd = path.join(work, 'neutral'), registry = path.join(work, 'registry');
   const install = path.join(work, 'program'), bin = path.join(install, 'bin');
@@ -650,24 +665,60 @@ function windowsFixture(work: string, systemRoot: string, system32: string, powe
   const env = {
     SystemRoot: systemRoot, WINDIR: systemRoot, ComSpec: path.join(system32, 'cmd.exe'), PATHEXT: '.COM;.EXE;.BAT;.CMD',
     HOME: home, USERPROFILE: home, LOCALAPPDATA: appData, APPDATA: home, TEMP: tmp, TMP: tmp,
-    PATH: [bin, system32, powerShell].join(';'), LIBRARY_WORKSPACES: registry,
+    PATH: [bin, system32].join(';'), LIBRARY_WORKSPACES: registry,
     LIBRARY_WORKSPACE: '', LIBRARY_SEAT: '', LIBRARY_SEAT_CLAIM: '',
     DESKPOST_PATH_KEY: twin, DESKPOST_USER_PATH: ';', DESKPOST_UPDATE_CHECK: '0', DESKPOST_PLUGIN: '0',
   };
 
+  function bootstrap(input: ReturnType<typeof release>) {
+    const folder = path.join(tmp, 'bootstrap-' + input.version);
+    const localRelease = path.join(folder, 'release');
+    const program = path.join(folder, 'program');
+    if (!fs.existsSync(program)) {
+      fs.mkdirSync(program, { recursive: true });
+      fs.mkdirSync(localRelease);
+      const sums = path.join(localRelease, 'SHA256SUMS');
+      const zip = path.join(localRelease, path.basename(input.archive));
+      const quote = (value: string) => '"' + value.replaceAll('%', '%%') + '"';
+      const batch = path.join(cwd, 'deskpost-bootstrap.cmd');
+      fs.writeFileSync(batch, [
+        '@echo off',
+        `curl.exe -fLo ${quote(sums)} ${quote(pathToFileURL(path.join(input.root, 'SHA256SUMS')).href)} && ^`,
+        `curl.exe -fLo ${quote(zip)} ${quote(pathToFileURL(input.archive).href)} && ^`,
+        `tar.exe -xf ${quote(zip)} -C ${quote(program)} --strip-components=1 && ^`,
+        `${quote(path.join(program, 'bin', 'library.exe'))} install --release ${quote(localRelease)} --library none --no-path-change --json --dry-run --install-root ${quote(install)}`,
+      ].join('\r\n') + '\r\n');
+      const plan = JSON.parse(successful(child(env.ComSpec, ['/d', '/c', path.basename(batch)], cwd, env), 'Command Prompt bootstrap'));
+      assert.equal(plan.status, 'dry-run', 'Command Prompt bootstrap did not reach the installer');
+    }
+    return { executable: path.join(program, 'bin', 'library.exe'), localRelease };
+  }
   function installer(input: ReturnType<typeof release>, ...args: string[]) {
-    return child(path.join(powerShell, 'powershell.exe'), ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', input.installer,
-      '-Release', input.root, '-Platform', 'win-x64', '-Library', 'none', '-SkipPlugin', '-NoPathChange', '-Json', ...args], cwd, env);
+    const { executable, localRelease } = bootstrap(input);
+    return child(executable, ['install', '--release', localRelease, '--platform', 'win-x64', '--library', 'none',
+      '--no-path-change', '--json', ...args], cwd, env);
   }
   function apply(input: ReturnType<typeof release>, ...args: string[]) {
-    const plan = JSON.parse(successful(installer(input, ...args, '-DryRun'), 'installer plan'));
-    // The upgrade omits -InstallRoot and must discover the non-default fixture through PATH.
+    const plan = JSON.parse(successful(installer(input, ...args, '--dry-run'), 'installer plan'));
     assert(plan.status === 'dry-run' && plan.version === input.version &&
       typeof plan.install_root === 'string' && path.isAbsolute(plan.install_root) &&
       path.relative(install, plan.install_root) === '' && /^[a-f0-9]{64}$/.test(plan.plan_id),
     'installer did not plan the expected fixture root and release');
     if (fs.existsSync(install)) assert.equal(path.relative(install, fs.realpathSync(install)), '', 'fixture root is a link');
-    return installer(input, ...args, '-PlanId', plan.plan_id);
+    return installer(input, ...args, '--plan-id', plan.plan_id);
+  }
+  function rollback() {
+    return child(exe, ['rollback', '--yes', '--json'], cwd, env);
+  }
+  function repairAndRecover(input: ReturnType<typeof release>) {
+    const { executable, localRelease } = bootstrap(input);
+    const args = ['install', '--release', localRelease, '--install-root', install, '--library', 'none', '--no-path-change', '--yes', '--repair'];
+    const fault = child(executable, args, cwd, { ...env, DESKPOST_INSTALL_FAULT_AFTER: 'staged' });
+    assert.notEqual(fault.status, 0, 'repair must stop at the planted staging fault');
+    assert.equal(json(path.join(install, 'install-receipt.json')).pending.phase, 'staged');
+    successful(child(executable, [...args, '--resume', 'finish'], cwd, env), 'native recovery');
+    const repaired = JSON.parse(successful(apply(input, '--repair'), 'native repair'));
+    assert.equal(repaired.status, 'repaired');
   }
   function active(input: ReturnType<typeof release>, previous: string) {
     const versionDir = path.join(install, 'versions', input.version);
@@ -706,7 +757,7 @@ function windowsFixture(work: string, systemRoot: string, system32: string, powe
   const key = 'HKCU\\' + twin;
 
   function firstInstall(input: ReturnType<typeof release>, checkpoint: string) {
-    successful(apply(input, '-InstallRoot', install), checkpoint + ' install');
+    successful(apply(input, '--install-root', install), checkpoint + ' install');
     active(input, '');
     init(input, checkpoint);
   }
@@ -721,16 +772,151 @@ function windowsFixture(work: string, systemRoot: string, system32: string, powe
     }
   }
 
-  return { install, marker, hooks, current, record, installer, apply, active, references, init, doctor, firstInstall, withRegistry };
+  return { cwd, env, workspace, bootstrap, install, marker, hooks, current, record, apply, rollback, repairAndRecover, active, references, init, doctor, firstInstall, withRegistry };
 }
 
-function runWindows(work: string, a: ReturnType<typeof release>, b: typeof a) {
+/** Wait for the extracted installer's stdout checkpoint, then kill that child, not its waiting bootstrap. */
+async function terminateInstaller(executable: string, args: string[], cwd: string, env: NodeJS.ProcessEnv,
+  point: typeof hardStopPoints[number]): Promise<number> {
+  console.log(JSON.stringify({ executable, args, cwd, point }));
+  const bootstrap = spawn(executable, args, { cwd, env: { ...env, DESKPOST_INSTALL_PAUSE_AT: point },
+    stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  let output = '';
+  let killed: number | null = null;
+  let failure: Error | undefined;
+  bootstrap.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+    process.stdout.write(chunk);
+    output += chunk;
+    if (killed !== null || failure) return;
+    const marker = new RegExp('Deskpost installer paused: ' + point + ' \\(PID (\\d+)\\)\\r?\\n').exec(output);
+    if (!marker) return;
+    const pid = Number(marker[1]);
+    try {
+      assert(pid > 0 && pid !== bootstrap.pid && pid !== process.pid, 'checkpoint did not identify the installer child');
+      process.kill(pid, 'SIGKILL');
+      killed = pid;
+    } catch (error) {
+      failure = error as Error;
+    }
+  });
+  bootstrap.stderr.pipe(process.stderr, { end: false });
+  const timeout = setTimeout(() => {
+    failure = new Error('Timed out waiting for installer termination at ' + point);
+    if (bootstrap.pid !== undefined && bootstrap.exitCode === null) {
+      const taskkill = path.join(env.SystemRoot!, 'System32', 'taskkill.exe');
+      spawnSync(taskkill, ['/pid', String(bootstrap.pid), '/t', '/f'], { windowsHide: true });
+    }
+  }, 180_000);
+  try {
+    const exit = await new Promise<number | null>((resolve, reject) => {
+      bootstrap.once('error', reject);
+      bootstrap.once('close', resolve);
+    });
+    if (failure) throw failure;
+    assert(killed !== null && exit !== 0, 'bootstrap completed without a killed installer at ' + point);
+    return killed;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function runWindowsHardStops(work: string, a: ReturnType<typeof release>, b: typeof a, systemRoot: string) {
+  assert(!fs.existsSync(work), 'hard-stop proof requires a fresh work folder');
+  fs.mkdirSync(work);
+  const system32 = path.join(systemRoot, 'System32');
+  const legacyAdapter = '.claude/adapters/Validated-BookReader.ps1';
+  const files = ['.claude/settings.json', ...registrations];
+
+  for (const point of hardStopPoints) {
+    for (const resume of ['finish', 'undo']) {
+      const label = point + ' / ' + resume;
+      const f = windowsFixture(path.join(work, point + '-' + resume), systemRoot, system32);
+      f.firstInstall(a, label);
+      const old = path.join(f.install, 'versions', a.version), next = path.join(f.install, 'versions', b.version);
+      const readerFile = path.join(f.workspace, '.mcp.json');
+      const mcp = json(readerFile);
+      const adapter = path.join(f.current, legacyAdapter).replaceAll('\\', '/');
+      assert(fs.existsSync(adapter), 'the predecessor does not ship the legacy reader');
+      mcp.mcpServers['validated-book-reader'] = { command: 'powershell.exe',
+        args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', adapter, '-StateDirectory', path.join(f.workspace, '.claude')] };
+      fs.writeFileSync(readerFile, JSON.stringify(mcp, null, 2) + '\n');
+      const bytes = () => files.map(file => fs.readFileSync(path.join(f.workspace, file)));
+      const oldBytes = bytes(), oldRecord = fs.readFileSync(f.record);
+      const { executable, localRelease } = f.bootstrap(b);
+      const args = ['install', '--release', localRelease, '--install-root', f.install, '--library', 'none', '--no-path-change', '--yes'];
+      const receipt = path.join(f.install, 'install-receipt.json');
+      const killed = await terminateInstaller(executable, args, f.cwd, f.env, point);
+      const pending = json(receipt).pending;
+      assert.equal(pending.owner.pid, killed, label + ': the pending owner was relinquished or the wrong process was killed');
+      assert.equal(pending.phase, 'registrations-refreshed', label + ': unexpected receipt phase');
+      assert.deepEqual(fs.readFileSync(f.record), oldRecord, label + ': active version record switched before the kill');
+      if (point === 'current-moved-aside') {
+        assert(!fs.existsSync(f.current), label + ': current still resolves');
+        assert.equal(fs.realpathSync(f.current + '.old-' + pending.id), old);
+        assert.equal(fs.realpathSync(f.current + '.new-' + pending.id), next);
+      } else {
+        assert.equal(fs.realpathSync(f.current), point === 'current-swapped' ? next : old);
+      }
+      const refreshedBytes = bytes();
+      const refresh = json(path.join(f.install, '.pending', 'plan.json')).refresh
+        .find((entry: { workspace: string }) => entry.workspace === f.workspace);
+      assert(refresh?.plan?.writes, label + ': no frozen refresh for this Library');
+      const plannedHashes = new Map<string, string>(refresh.plan.writes.map(
+        (write: { relative: string; new_sha256: string }) => [write.relative.replaceAll('\\', '/'), write.new_sha256]));
+      const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+      assert(plannedHashes.has('.mcp.json') && plannedHashes.get('.mcp.json') !== hash(oldBytes[files.indexOf('.mcp.json')]!),
+        label + ': the plan did not replace the legacy reader');
+      assert.deepEqual(refreshedBytes.map(hash), files.map((file, i) => plannedHashes.get(file) ?? hash(oldBytes[i]!)),
+        label + ': registrations do not match the frozen refresh');
+      console.log(JSON.stringify({ checkpoint: point, killed, current: fs.existsSync(f.current) ? fs.realpathSync(f.current) : null, record: json(f.record) }));
+      successful(child(executable, [...args, '--resume', resume], f.cwd, f.env), label + ': native recovery');
+      f.active(resume === 'finish' ? b : a, resume === 'finish' ? a.version : '');
+      assert.equal(json(receipt).pending, null, label + ': transaction is still pending');
+      assert(!fs.readdirSync(f.install).some(name => /^current\.(?:old|new)-/.test(name)), label + ': cutover left a temporary junction');
+      if (resume === 'undo') assert.deepEqual(fs.readFileSync(f.record), oldRecord, label + ': undo did not restore the record bytes');
+      assert.deepEqual(bytes(), resume === 'finish' ? refreshedBytes : oldBytes, label + ': wrong recovered registration bytes');
+      proveRecoveredRegistrations(f, system32, label);
+      console.log('PASS ' + label);
+    }
+  }
+}
+
+function proveRecoveredRegistrations(f: ReturnType<typeof windowsFixture>, system32: string, label: string) {
+  const reader = json(path.join(f.workspace, '.mcp.json')).mcpServers['validated-book-reader'];
+  const command = reader.command === 'powershell.exe'
+    ? path.join(system32, 'WindowsPowerShell', 'v1.0', reader.command) : reader.command + '.exe';
+  const calls = [
+    { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'built-release', version: '1' } } },
+    { jsonrpc: '2.0', method: 'notifications/initialized' },
+    { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'read_book_catalog', arguments: { location: 'shelf' } } },
+  ].map(call => JSON.stringify(call)).join('\n') + '\n';
+  const output = successful(child(command, reader.args, f.workspace, f.env, calls), label + ': registered reader');
+  const replies = output.split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
+  const catalog = replies.find(reply => reply.id === 2);
+  assert(catalog?.result?.isError !== true && catalog?.result?.content?.[0]?.text, label + ': reader did not return its Shelf catalog');
+
+  const hook = hookEntries(claudeFile, fs.readFileSync(f.hooks, 'utf8')).find(entry => Array.isArray(entry.args) && entry.args[1] === 'shelf-read');
+  assert(hook?.command && Array.isArray(hook.args), label + ': missing managed Shelf hook');
+  const seatDesk = path.join(f.workspace, '.claude/seats/recovery-proof');
+  fs.mkdirSync(seatDesk, { recursive: true });
+  fs.writeFileSync(path.join(seatDesk, '.open-books'), '');
+  const hookEnv = { ...f.env, LIBRARY_SEAT: 'recovery-proof' };
+  const decision = successful(child(hook.command, hook.args, f.workspace, hookEnv, JSON.stringify({
+    cwd: f.workspace, hook_event_name: 'PreToolUse', tool_name: 'Read',
+    tool_input: { file_path: path.join(f.workspace, 'shelf/letters/wiki/_index.md') },
+  }) + '\n'), label + ': registered Shelf hook');
+  const permission = JSON.parse(decision).hookSpecificOutput;
+  assert(permission?.permissionDecision === 'deny' && /letters.*closed/i.test(permission.permissionDecisionReason),
+    label + ': stored hook did not protect the closed Letters Book');
+  console.log(JSON.stringify({ label, reader: reader.command, tool: 'read_book_catalog', hook: hook.command, args: hook.args }));
+}
+
+function windowsProofSystemRoot(work: string) {
   const systemRoot = process.env['SystemRoot'];
   const local = process.env['LOCALAPPDATA'];
   assert(systemRoot && path.isAbsolute(systemRoot) && local && path.isAbsolute(local), 'missing Windows system or local app data folder');
   const system32 = path.join(systemRoot, 'System32');
-  const powerShell = path.join(system32, 'WindowsPowerShell', 'v1.0');
-  const systemFolders = [system32, powerShell];
+  const systemFolders = [system32];
   const shimNames = ['deskpost', 'library'].flatMap(name => ['', '.cmd', '.bat', '.exe', '.com', '.ps1'].map(ext => name + ext));
   for (const dir of systemFolders) {
     assert(!shimNames.some(name => fs.existsSync(path.join(dir, name))), 'foreign Deskpost command on fixture system PATH: ' + dir);
@@ -741,8 +927,12 @@ function runWindows(work: string, a: ReturnType<typeof release>, b: typeof a) {
     const real = fs.existsSync(root) ? fs.realpathSync(root) : path.resolve(root);
     assert(!overlaps(work, path.resolve(root)) && !overlaps(work, real), 'work overlaps a real install root');
   }
-  const { install, marker, hooks, current, record, installer, apply, active, references, init, doctor, firstInstall, withRegistry } =
-    windowsFixture(work, systemRoot, system32, powerShell);
+  return systemRoot;
+}
+
+function runWindows(work: string, a: ReturnType<typeof release>, b: typeof a, systemRoot: string) {
+  const { install, marker, hooks, current, record, apply, rollback, repairAndRecover, active, references, init, doctor, firstInstall, withRegistry } =
+    windowsFixture(work, systemRoot, path.join(systemRoot, 'System32'));
   const cases: string[] = [];
 
   function upgrade() {
@@ -758,7 +948,7 @@ function runWindows(work: string, a: ReturnType<typeof release>, b: typeof a) {
   withRegistry(() => {
     firstInstall(a, 'previous release');
     try {
-      const candidate = windowsFixture(path.join(work, 'isolated-candidate'), systemRoot, system32, powerShell);
+      const candidate = windowsFixture(path.join(work, 'isolated-candidate'), systemRoot, path.join(systemRoot, 'System32'));
       candidate.withRegistry(() => candidate.firstInstall(b, 'candidate'));
     } catch (error) {
       throw new Error('isolated-install: candidate ' + b.version + ': ' + (error instanceof Error ? error.message : String(error)),
@@ -775,7 +965,7 @@ function runWindows(work: string, a: ReturnType<typeof release>, b: typeof a) {
     assert.equal(JSON.parse(successful(doctor(), 'candidate doctor')).failed, 0, 'candidate doctor reported failures');
     passed('discovered-upgrade');
 
-    successful(installer(b, '-InstallRoot', install, '-Rollback'), 'rollback');
+    successful(rollback(), 'rollback');
     active(a, b.version);
     references(b, 'rollback before re-init');
     assert.deepEqual(fs.readFileSync(hooks), hooksB, 'rollback changed the Library hook bytes');
@@ -791,11 +981,13 @@ function runWindows(work: string, a: ReturnType<typeof release>, b: typeof a) {
     init(b, 'final B init');
     passed('references-after-removal');
 
+    repairAndRecover(b);
+    active(b, a.version);
     const stamp = path.join(current, '.archive-sha256');
     const before = fs.readFileSync(record), originalStamp = fs.readFileSync(stamp);
     try {
       fs.writeFileSync(stamp, 'conflicting-release-archive\n');
-      requireStampRefusal(apply(b, '-Repair'));
+      requireStampRefusal(apply(b, '--repair'));
       assert.deepEqual(fs.readFileSync(record), before, 'stamp refusal changed the active record');
       active(b, a.version);
     } finally {
@@ -809,7 +1001,7 @@ function runWindows(work: string, a: ReturnType<typeof release>, b: typeof a) {
 
 if (import.meta.main) {
   try {
-    run();
+    await run();
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;

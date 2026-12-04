@@ -104,10 +104,11 @@ happens on the next Desk write.
 
 ## Acceptance evidence
 
-`Validated-BookReader.ps1 -ShelfSelfTest` runs the Shelf half offline, without the NAS reachable,
-and passed on 2026-08-16 with: exact catalog path, exact page path, exact space-named page path, and
+Run kernel self-test section 1398 for a local Shelf Book and a shared Book on synthetic Basic Memory.
+
+On 2026-08-16, the old reader test passed offline with: exact catalog path, exact page path, exact space-named page path, and
 rejection of a missing page, a closed Book, a traversal attempt, a wrong-case page name, and an
-empty page. `-SelfTest` runs the Shelf suite followed by the original shared suite.
+empty page. The old full self-test ran both suites.
 
 Guard decisions were verified directly: a closed Shelf Book denied, `shelf/_catalog.md` allowed, a
 Notebook file allowed, a `Grep` into a closed Shelf Book denied, and a path escaping `shelf/` allowed

@@ -2024,6 +2024,31 @@ async function section1397(): Promise<void> {
   } finally { await f.dispose(); }
 }
 
+async function section1398(): Promise<void> {
+  const f = await fixture('1398');
+  try {
+    const seat = ['--seat', 'first'];
+    const shelf = 'shelf-fixture';
+    const shared = 'shared-fixture';
+    const content = f.put('body.md', '# Page\n\nKernel reader fixture.\n');
+    equal(f.cli(['shelf', 'new', shelf, '--title', 'Shelf fixture', '--summary', 'Local fixture.']).exit, 0, '1398: create Shelf Book');
+    equal(f.cli(['desk', 'open', 'book', shelf, '--location', 'shelf', ...seat]).exit, 0, '1398: open Shelf Book');
+    equal(f.cli(['book', 'add-page', shelf, 'page', '--content-path', content, ...seat]).exit, 0, '1398: write Shelf page');
+    equal(f.gated(['shared', 'new-book', shared, '--title', 'Shared fixture', '--summary', 'Synthetic Basic Memory.']).exit, 0, '1398: create shared Book');
+    equal(f.cli(['basic-memory', 'open', shared, ...seat]).exit, 0, '1398: open shared Book');
+    equal(f.gated(['shared', 'add-page', shared, 'page', '--content-path', content]).exit, 0, '1398: write shared page');
+    const read = (place: string, slug: string) => f.json(f.cli([
+      'mcp', 'call', 'read_open_book_page', '--slug', slug, '--page', 'page', '--place', place, ...seat,
+    ])).result;
+    for (const [place, slug] of [['shelf', shelf], ['shared', shared]]) {
+      const response = read(place!, slug!);
+      check(!response?.isError && response?.content[0].text.includes('Kernel reader fixture.'), '1398: read the ' + place + ' page');
+    }
+    equal(f.cli(['desk', 'close', 'book', shared, '--location', 'shared', ...seat]).exit, 0, '1398: close shared Book');
+    check(read('shared', shared)?.isError, '1398: the reader refuses a closed shared Book');
+  } finally { await f.dispose(); }
+}
+
 export async function runLane(h: Harness): Promise<void> {
   ({ selected, prerequisite, check, equal, same, failures, runCli, runCliAsync, HERE, PROGRAM_ROOT, KERNEL_COMMAND, isCompiled } = h);
 
@@ -2111,5 +2136,6 @@ if (selected(1251) && prerequisite(1251, () => !isCompiled(), 'requires source s
 if (selected(1252) && prerequisite(1252, () => !isCompiled(), 'requires source stand-in')) await section1252();
 if (selected(1253)) await section1253();
 if (selected(1397) && prerequisite(1397, () => !isCompiled(), 'requires source stand-in')) await section1397();
+if (selected(1398) && prerequisite(1398, () => !isCompiled(), 'requires source stand-in')) await section1398();
 
 }

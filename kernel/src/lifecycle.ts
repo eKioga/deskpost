@@ -33,6 +33,7 @@ import { askAtTerminal } from './prompt.ts';
 import { basicMemoryRollbackCheck } from './bmopen.ts';
 import { librariesServedByRoot } from './installs.ts';
 import { compareVersions } from './versions.ts';
+import { requireSafeRegistrationSwitch } from './setup.ts';
 
 // --- the receipt and the lock -----------------------------------------------------------------------------
 
@@ -1052,7 +1053,8 @@ export async function rollbackVerb(argv: string[]): Promise<LifecycleResult> {
   try {
     const root = installRootHere();
     const recordFile = path.join(root, 'current.json');
-    const record = JSON.parse(fs.readFileSync(recordFile, 'utf8').replace(/^﻿/, '')) as Record<string, unknown>;
+    const recordBytes = fs.readFileSync(recordFile, 'utf8');
+    const record = JSON.parse(recordBytes.replace(/^\uFEFF/, '')) as Record<string, unknown>;
     const previous = typeof record['previous'] === 'string' && record['previous'] ? record['previous'] : null;
     if (previous === null) throw new Error(`nothing to roll back to: ${recordFile} names no previous version.`);
     const target = path.join(root, 'versions', previous);
@@ -1068,6 +1070,16 @@ export async function rollbackVerb(argv: string[]): Promise<LifecycleResult> {
       return { refusal: null, exitCode: 3, value: null, humanText: 'Nothing was changed.', asJson: json };
     }
     const id = claimPending(root, 'rollback', { version: previous, from: record['version'], previous_record: JSON.stringify(record) });
+    // Claim the switch before checking, so another lifecycle writer cannot switch between the check and activation.
+    try {
+      if (fs.readFileSync(recordFile, 'utf8') !== recordBytes) {
+        throw new Error('The active version changed while rollback was being prepared. Run rollback again.');
+      }
+      requireSafeRegistrationSwitch(root, target, []);
+    } catch (error) {
+      clearPending(root, id);
+      throw error;
+    }
     // ANY FAILURE FROM HERE PUTS current BACK AND CLEARS THE PENDING (post-build inspection #1): a rollback left
     // pending was recovered by install.ps1 as an install, whose undo removed current and the shims.
     try {

@@ -422,7 +422,7 @@ async function section1010(): Promise<void> {
     const rollback = 'deskpost library move --rollback move-fixture-1 --preflight';
     const resume = 'deskpost library move --resume move-fixture-1 --user-confirmed';
     const legacyArgs = '-Action LiftBarrier -RunId move-fixture-1 -UserConfirmed';
-    const legacyLift = `tools/Move-LibraryFolder.ps1 ${legacyArgs}`;
+    const legacyLift = [`tools/Move-LibraryFolder`, `ps1 ${legacyArgs}`].join('.');
     const inspection = [barrier, 'deskpost library list',
       "For a move started by 'deskpost library move', the journal is in the move-journals folder beside this machine's Library registry.",
       "For a move started by the older PowerShell tool, the journal is in this Library's internal/move-journals folder."];

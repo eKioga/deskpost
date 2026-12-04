@@ -122,7 +122,7 @@ scriptblock form, not the `| iex` line: `& ([scriptblock]::Create((irm …/insta
 | `--allow-overlap` | `-AllowOverlap` | Lets the Library and the program folder contain each other, which is otherwise refused without a prompt. |
 | `--repair` | `-Repair` | Reinstalls the same version over itself, and brings an existing Library's managed files up to date. |
 | `--keep-libraries` | `-KeepLibraries` | On an upgrade, keeps the Libraries the install serves as they are, rather than bringing them up to date; each lags the program until `deskpost init <folder>`. |
-| `--resume finish` / `--resume undo` | `-Resume finish` / `-Resume undo` | Finishes or undoes an install, upgrade or uninstall that was interrupted. Running the line again offers the same choice. |
+| `--resume finish` / `--resume undo` | `-Resume finish` / `-Resume undo` | Finishes or undoes an interrupted install, upgrade or uninstall. If `deskpost` is unavailable on Windows, rerun the Command Prompt install line above with `--resume finish` or `--resume undo` at the end. For a custom install folder, also pass `--install-root "<folder>"`. |
 | `--no-path-change` | `-NoPathChange` | Leaves PATH alone; run `<program>\bin\deskpost.cmd` instead. |
 | `--path-change` | (not available) | On an upgrade of an install made with `--no-path-change`, puts its `bin` folder on PATH after all. |
 | `--wait <seconds>` | (not available) | When nobody can be asked, how long an upgrade waits for open sessions to close. Also taken by `deskpost upgrade`. |
@@ -142,6 +142,17 @@ While a session is open at a seat of a Library the install serves, the upgrade l
 looking again by itself every 2 seconds; press `q` to stop with nothing changed. An upgrade keeps the PATH answer
 the install was made with. It keeps the version it replaced, so `deskpost rollback` switches back, and removes
 versions older than that.
+
+**Windows rollback.** From Deskpost 1.7.4, `deskpost rollback` can switch to the retained Deskpost 1.7.3
+install. After the switch, the install's `deskpost` runs 1.7.3, whose rollback skips the registration check.
+To return with that check, run the retained newer program from Command Prompt:
+`"<install root>\versions\<newer version>\bin\library.exe" rollback`. Use the actual install folder and
+retained version. This checks registrations before either pointer changes. If it names a Library that still
+uses a retired registration, run `deskpost init "<folder>"` under 1.7.3 to refresh the Library, then retry
+the same return command. A registered Library that the program cannot reach also blocks the switch.
+Make the Library reachable again or, if it is gone, preview its removal from the registry with
+`deskpost library forget "<folder>" --preflight`. To apply the removal, rerun the forget command with
+`--user-confirmed --plan-id <id>` using the plan ID from the preview.
 
 An upgrade asks no Library question: the same run brings the Libraries the install serves up to date, so no second
 command is needed (`[k]` on the screen, or `--keep-libraries` / `-KeepLibraries`, keeps them as they are). A Library
@@ -203,11 +214,10 @@ what is in them.
 
 ## Roadmap
 
-The current release is **1.7.3**, "Deskpost brings hooks and the Basic Memory reader into its own program". On Windows and Linux, the Deskpost program replaces the PowerShell scripts for these tasks. The full roadmap is [`docs/roadmap.md`](docs/roadmap.md).
+The current release is **1.7.4**, "Deskpost retires its PowerShell scripts". The only PowerShell file it ships is `install.ps1`, which starts a Windows install from PowerShell. The full roadmap is [`docs/roadmap.md`](docs/roadmap.md).
 In short:
 
 - **Next: builders working from Webtop**, reading and writing the shared collection, alongside the remaining work for builders to share the gate.
-- **Alongside: retire the superseded PowerShell development scripts** now that TypeScript builds and prepares the release.
 - **Exploring:** refreshing a Book from its sources; backups kept in a folder or file you choose;
   and smaller improvements, listed in the roadmap.
 

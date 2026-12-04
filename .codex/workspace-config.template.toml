@@ -1,10 +1,8 @@
 # Portable source template, with no machine anywhere in it. `library init` renders this into a
-# reader's workspace as .codex/config.toml; tools/Initialize-CodexLibrary.ps1 renders
-# config.template.toml beside it for the program's own Codex sessions.
+# reader's workspace as .codex/config.toml. The program checkout uses config.template.toml.
 #
-# The two differ in exactly one way and it is deliberate: this one registers the validated reader
-# and nothing else. tools/CodexBindings.ps1 carries the reasoning, and it is the same reasoning that
-# keeps basic-memory out of a workspace's .mcp.json on the Claude side.
+# The workspace configuration registers the validated reader only. The Claude workspace's
+# .mcp.json likewise keeps Basic Memory behind the validated reader.
 #
 # Codex merges $CODEX_HOME/config.toml underneath this file, so a server or plugin the reader turned
 # on there would be live in every Library session. `library init` therefore also turns off, by name,

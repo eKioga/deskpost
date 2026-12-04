@@ -66,7 +66,8 @@ import {
 } from './notebook.ts';
 import { readNotebookLayout, seatNotebookRoots } from './notebooklayout.ts';
 import { librariesServedByRoot, libraryScriptRegistrations, sameFolder } from './installs.ts';
-import { asList, codexHookShapeFaults, enabledClaudePluginHooks, codexRegistrationProblems, claudeHookShapeFaults, hookRegistrationProblems, isObject, REQUIRED_HOOKS, type Json } from './hookregistry.ts';
+import { asList, codexHookShapeFaults, enabledClaudePluginHooks, codexRegistrationProblems, claudeHookShapeFaults, hookRegistrationProblems, isObject, type Json } from './hookregistry.ts';
+import { deskpostScripts } from './scriptnames.ts';
 import { COMMAND_NAME, findAssistant, installRootOf, installShim, ownedRegistration, programOfBinary, programRelation, readInstallReceipt, resolveOnPath } from './machine.ts';
 
 import { readSeatLaunch } from './seatlaunch.ts';
@@ -121,22 +122,8 @@ function gitBashPresent(): boolean {
   return programFiles !== undefined && fs.existsSync(path.join(programFiles, 'Git', 'bin', 'bash.exe'));
 }
 
-/**
- * DESKPOST'S OWN SCRIPT NAMES, lowercased: the hooks it requires, the reader adapter, and every script Deskpost has
- * shipped under `.claude/hooks`. A PowerShell registration is Deskpost's only when it runs one of these with `-File`
- * (PLAN-install-onboarding.md step 8's table); a reader's own `.ps1` hook is theirs and never judged. A FIXED SET, READ
- * FROM NO FOLDER (kickoffs/s228 row 4): a program that ships no `.ps1` still knows an older release's.
- */
-const DESKPOST_SCRIPT_NAMES: readonly string[] = [
-  ...REQUIRED_HOOKS.map((hook) => hook.file), 'Validated-BookReader.ps1',
-  'Add-SearchHitReminder.ps1', 'Get-SeatStartContext.ps1', 'Get-VirtualDeskContext.ps1', 'Guard-BasicMemoryRead.ps1',
-  'Guard-SettingsIntegrity.ps1', 'Guard-ShelfBookRead.ps1', 'Guard-ShellShelfRead.ps1', 'HookContext.ps1', 'ProgramRoot.ps1',
-  'Restore-CompactedGuidance.ps1', 'ShelfBoundary.ps1', 'Get-PlaybookContext.ps1',
-];
-
-export function deskpostScripts(_program?: string): Set<string> {
-  return new Set(DESKPOST_SCRIPT_NAMES.map((name) => name.toLowerCase()));
-}
+// Setup still obtains the shared script names through doctor.
+export { deskpostScripts };
 
 /** A kernel binary as the shell resolves it (S47): a registration naming `bin/library` on Windows runs `library.exe`. */
 function kernelFileOnDisk(file: string): string {

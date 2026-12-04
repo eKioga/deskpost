@@ -263,13 +263,13 @@ reported as drift in its own right.
 
 Neither state check repairs what it finds. A check that fixed the drift would report a healthy
 Library on every run while the writer that caused it stayed broken. The repair is explicit:
-`tools/NotebookIndex.ps1 -Render -WorkspacePath .` or `tools/ShelfCatalog.ps1 -Render -WorkspacePath .`.
+`deskpost notebook render` or `deskpost shelf render`.
 
-## Day one
+## Day one, historical record
 
 A Shelf that predates this has a catalog and no entry files, and `Get-ShelfCatalogText` refuses
 rather than rendering a Shelf it cannot reproduce. `tools/ShelfCatalog.ps1 -Migrate -WorkspacePath .`
-splits the live catalog into entry files and renders; `-Preflight` shows what it would write. It is
+split the live catalog into entry files and rendered. The earlier preflight showed what it would write. It is
 idempotent, it never invents an entry for a Book the catalog does not list, and it **refuses** rather
 than overwrites when an entry file already exists and differs — the file on disk is the authority the
 moment it exists.

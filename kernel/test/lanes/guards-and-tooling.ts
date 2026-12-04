@@ -122,7 +122,10 @@ if (selected(1986)) await section1986();
 if (selected(1987)) await section1987();
 if (selected(1988) && prerequisite(1988, () => !isCompiled(), 'requires source launch recorder')) await section1988();
 if (selected(1989) && prerequisite(1989, () => !isCompiled(), 'requires source launch scanner')) await section1989();
+if (selected(1991) && prerequisite(1991, () => !isCompiled(), 'requires a fresh Node source process')) await section1991();
 if (selected(1972) && prerequisite(1972, () => !isCompiled(), 'requires source public tree rules and Git')) await section1972();
+if (selected(1996) && prerequisite(1996, () => !isCompiled(), 'requires the tracked source tree')) await section1996();
+if (selected(1997) && prerequisite(1997, () => !isCompiled(), 'requires source public tree rules and Git')) await section1997();
 if (selected(1973) && prerequisite(1973, () => !isCompiled(), 'requires the source release builder and Git')) await section1973();
 if (selected(1974) && prerequisite(1974, () => !isCompiled(), 'requires the source release ZIP comparator')) await section1974();
 if (selected(1975) && prerequisite(1975, () => !isCompiled(), 'requires the source Linux release proof runner')) await section1975();
@@ -2876,16 +2879,13 @@ exit 1
 
 // --- 1876. A changed PowerShell script selects no PowerShell check: its helper's self-test retired (kickoffs/s224).
 async function section1876(): Promise<void> {
-  const fs = await import('node:fs'), path = await import('node:path');
+  const fs = await import('node:fs');
+  const path = await import('node:path');
   const { pathToFileURL } = await import('node:url');
   const { settingsChecksForPaths } = await import(pathToFileURL(path.join(PROGRAM_ROOT, 'tools/gate.ts')).href);
-  // Since kickoffs/s224 a PowerShell helper's own self-test is retired with the frozen helpers: a changed tools/*.ps1 selects
-  // only the sections that name it, and no PowerShell check, in every case.
-  const toolsDir = path.join(PROGRAM_ROOT, 'tools');
-  const scripts = fs.readdirSync(toolsDir).filter(file => file.endsWith('.ps1')).sort();
-  check(scripts.length >= 25, `1876: found only ${scripts.length} PowerShell scripts in tools/`);
-  const selecting = scripts.filter(file => settingsChecksForPaths([`tools/${file}`]).length > 0);
-  check(selecting.length === 0, `1876: a changed PowerShell script still selects a check: ${selecting.map(file => `tools/${file} -> ${settingsChecksForPaths([`tools/${file}`]).join(', ')}`).join('; ')}`);
+  check(fs.existsSync(path.join(PROGRAM_ROOT, 'install.ps1')), '1876: the optional Windows bootstrap stays');
+  same(fs.readdirSync(path.join(PROGRAM_ROOT, 'tools')).filter(file => /\.ps1$/i.test(file)), [], '1876: no retired scripts in tools');
+  same(settingsChecksForPaths(['install.ps1']), [], '1876: the remaining bootstrap does not select a PowerShell check');
 }
 
 // --- 1884. The source checker and ownership command agree on the title's unit.
@@ -3641,6 +3641,17 @@ async function section1961(): Promise<void> {
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 
+// --- 1991. Doctor can load before init in a fresh Node process (c217). ---
+async function section1991(): Promise<void> {
+  const { spawnSync } = await import('node:child_process');
+  const child = spawnSync(process.execPath, [
+    '--input-type=module', '-e',
+    "await import('./kernel/src/doctor.ts'); await import('./kernel/src/init.ts'); console.log('ok');",
+  ], { cwd: PROGRAM_ROOT, encoding: 'utf8', timeout: 60_000, windowsHide: true });
+  equal(child.status, 0, `1991: doctor-first imports complete: ${child.error ?? child.stderr}`);
+  equal(child.stdout?.trim(), 'ok', '1991: the fresh process reached the end of both imports');
+}
+
 // --- 1962. codex.project-access-config, ported: green on this checkout, a skip with both rendered files absent, red on a partial
 // render, on a machine path in a template, and on a render missing a required table.
 async function section1962(): Promise<void> {
@@ -4018,17 +4029,14 @@ async function section1971(): Promise<void> {
   ] as const) equal(JSON.stringify(checks.matcherToolNames(matcher)), JSON.stringify(expected), `1971: ${JSON.stringify(matcher)} names ${expected.join(', ') || 'no tool'}`);
 }
 
-// --- 1980. The two Windows installer sections are the only PowerShell launch sites in the gate. ---
+// --- 1980. The gate and release tools cannot launch PowerShell. ---
 async function section1980(): Promise<void> {
   const { auditGateShells } = await import('../../../tools/gate-no-powershell-proof.ts');
-  const { suite, tools, installer, unexpected } = auditGateShells(PROGRAM_ROOT);
+  const { suite, tools, unexpected } = auditGateShells(PROGRAM_ROOT);
   check(suite.files > 10, `1980: kernel/test held only ${suite.files} code files`);
   check(tools.files > 0, '1980: TypeScript tools were audited');
-  same(installer.map(row => row.owner).sort(), ['s132', 's132', 's137'], '1980: two section 132 forms and section 137 only');
   same(unexpected, [], '1980: unexpected PowerShell launches in the tests or tools');
-  const shown = installer.map(row => `kernel/test/${row.file}:${row.line} (${row.owner})`).join(', ');
-  console.log(`1980: installer launch sites: ${shown}; audited ${suite.files} test files and ${tools.files} tool files`);
-  console.log(`absolute PowerShell launches: ${unexpected.filter(row => row.absolute).length}`);
+  console.log(`1980: audited ${suite.files} test files and ${tools.files} tool files`);
 }
 
 // --- 1990. Filtering an installed Deskpost directory preserves its process reader.
@@ -4235,42 +4243,22 @@ console.log(JSON.stringify({calls,error}));
 // --- 1988. The launch recorder permits only the exact installer commands in their own section. ---
 async function section1988(): Promise<void> {
   const path = await import('node:path');
-  const { installerLaunchOwner, proofEnvironment, installerDispositions } = await import('../../../tools/gate-no-powershell-proof.ts');
-  const temporary = path.join(PROGRAM_ROOT, 'fixture-proof');
-  const cwd = path.join(temporary, 'kernel-install');
-  const release = path.join(cwd, 'rel'), script = path.join(release, 'install.ps1');
-  const program = path.join(cwd, 'prog3'), library = path.join(cwd, 'lib3');
+  const { proofEnvironment, recordShellLaunch } = await import('../../../tools/gate-no-powershell-proof.ts');
   const shell = path.join(PROGRAM_ROOT, 'fixture-shell', 'powershell.exe');
-  const previousInstaller = path.join(PROGRAM_ROOT, 'previous-fixture', 'install.ps1');
-  const audit = { temporary, recorder: temporary, shell, previousInstaller };
-  const prefix = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass'];
-  const installer = [...prefix, '-File', script, '-Release', release, '-InstallRoot', program, '-Library', library, '-NoPathChange', '-Yes'];
-  const dotted = [...prefix, '-Command', ". $env:S132_PS1 -Release $env:S132_REL -InstallRoot $env:S132_PROG -Library $env:S132_LIB -NoPathChange -Yes -Repair; [Console]::Out.WriteLine('AFTER ' + $LASTEXITCODE)"];
-  const dottedEnv = { S132_PS1: script, S132_REL: release, S132_PROG: program, S132_LIB: library };
-  const previous = [...prefix, '-File', previousInstaller, '-Release', path.join(cwd, 'rel-b'), '-InstallRoot', path.join(cwd, 'prog2'), '-Library', 'none', '-NoPathChange', '-Yes', '-Resume', 'finish'];
-  equal(installerLaunchOwner('132', shell, installer, cwd, {}, audit), '132 file', '1988: installer file form allowed');
-  equal(installerLaunchOwner('132', shell, dotted, cwd, dottedEnv, audit), '132 dot-source', '1988: exact dot-source form allowed');
-  equal(installerLaunchOwner('137', shell, previous, cwd, {}, audit), '137 file', '1988: previous installer path allowed');
-  equal(installerLaunchOwner('1988', shell, installer, cwd, {}, audit), null, '1988: unrelated section cannot use the real shell');
-  equal(installerLaunchOwner('132', 'powershell.exe', installer, cwd, {}, audit), null, '1988: named launches cannot use the exception');
-  equal(installerLaunchOwner('132', shell, [...installer, '-Extra'], cwd, {}, audit), null, '1988: extra installer arguments refuse');
-  equal(installerLaunchOwner('132', shell, [...dotted.slice(0, -1), dotted.at(-1)! + '; Other-Helper'], cwd, dottedEnv, audit), null, '1988: a helper appended to the installer command refuses');
-  equal(installerLaunchOwner('132', shell, dotted, cwd, { ...dottedEnv, S132_PS1: previousInstaller }, audit), null, '1988: dot-sourcing a different script refuses');
-  equal(installerLaunchOwner('132', shell, installer, PROGRAM_ROOT, {}, audit), null, '1988: an installer outside the fixture root refuses');
-  const repair = [...installer.slice(0, -1), '-Repair', '-Json', '-PlanId'];
-  const digest = 'aB12'.repeat(16);
-  for (const id of [digest, 'install-' + digest, 'install-a']) {
-    equal(installerLaunchOwner('132', shell, [...repair, id], cwd, {}, audit), '132 file', '1988: setup and legacy repair identifiers allowed');
-  }
-  for (const id of [digest.slice(1), digest + 'f', digest.slice(1) + 'g']) {
-    equal(installerLaunchOwner('132', shell, [...repair, id], cwd, {}, audit), null, '1988: invalid raw repair identifiers refuse');
-  }
-  equal(installerLaunchOwner('132', shell, [...repair, digest, '-Extra'], cwd, {}, audit), null, '1988: extra repair argument refuses');
-
   const fs = await import('node:fs');
   const os = await import('node:os');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'proof-home-'));
   try {
+    for (const executable of [shell, 'pwsh', 'powershell.exe']) {
+      let refused = false;
+      try { recordShellLaunch(root, executable, ['-File', 'fixture.ps1']); }
+      catch (error) { refused = /unexpected PowerShell launch/.test(String(error)); }
+      check(refused, '1988: refuses ' + executable);
+    }
+    recordShellLaunch(root, 'library.exe', ['install']);
+    const recorded = fs.readdirSync(root).map(file => JSON.parse(fs.readFileSync(path.join(root, file), 'utf8')));
+    same(recorded.map(event => event.executable).sort(), [shell, 'powershell.exe', 'pwsh'].sort(), '1988: every refusal and no native install is recorded');
+
     const identityHome = path.join(root, 'maintainer');
     const source = path.join(identityHome, '.library');
     fs.mkdirSync(source, { recursive: true });
@@ -4313,28 +4301,7 @@ childProcess.spawn = () => {
     }
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 
-  const pass132 = 'section 132: PASS 20 checks 1.000s\n';
-  const skip137 = 'section 137: SKIP 0 checks 0.010s SKIP section 137: requires compiled release tree and previous installer\n';
-  check(!installerDispositions(pass132 + skip137, [], false, false, true).missingInstaller,
-    '1988: source cut accounts for both installer prerequisites');
-  for (const incomplete of ['', pass132, skip137, pass132 + skip137.replace('requires compiled release tree and previous installer', 'unspecified'),
-    pass132 + skip137.replace(': SKIP', ': PASS')]) {
-    check(installerDispositions(incomplete, [], false, false, true).missingInstaller,
-      '1988: cut refuses a missing or unexplained installer disposition');
-  }
-  check(!installerDispositions('', [], false, false, false).missingInstaller,
-    '1988: a focused run may omit both installer sections');
-  const pass137 = 'section 137: PASS 4 checks 1.000s\n';
-  const events = [
-    ...Array.from({ length: 5 }, () => ({ owner: '132 file' })),
-    ...Array.from({ length: 2 }, () => ({ owner: '137 file' })),
-  ];
-  const compiled = installerDispositions(pass132 + pass137, events, true, true, true);
-  check(!compiled.missingInstaller && compiled.installerSkips.length === 0, '1988: compiled cut accounts for both sets of launches');
-  check(installerDispositions(pass132 + pass137, events.slice(1), true, true, true).missingInstaller,
-    '1988: compiled cut refuses an incomplete set of launches');
-  check(installerDispositions(pass132 + skip137, [], true, true, true).missingInstaller,
-    '1988: compiled cut refuses skips when both prerequisites are available');
+
 }
 
 // --- 1989. Parsed command launches are detected, while PowerShell references and fixtures are data. ---
@@ -4370,41 +4337,15 @@ async function section1989(): Promise<void> {
   }
 }
 
-// --- 1972. Keep the public tree data in parity with the PowerShell oracle until U5. ---
+// --- 1972. Public export and the deployment scan use the TypeScript selection rules. ---
 async function section1972(): Promise<void> {
   const fs = await import('node:fs');
   const path = await import('node:path');
   const os = await import('node:os');
   const { spawnSync } = await import('node:child_process');
+  const { repositoryNeutralEnv } = await import('../../src/gitenv.ts');
+  const { publicTreeFiles } = await import('../../../tools/build-release.ts');
   const { productFiles } = await import('../../../tools/scan.ts');
-  const oracle = fs.readFileSync(path.join(PROGRAM_ROOT, 'tools/PublicTreeAllowlist.ps1'), 'utf8');
-  const readRules = (text: string) => Object.fromEntries(Object.entries({
-    directories: 'PublicTreeIncludeDirectories',
-    files: 'PublicTreeIncludeFiles',
-    deny: 'PublicTreeDenyPatterns',
-  }).map(([key, name]) => {
-    const block = new RegExp('\\$script:' + name + ' = @\\(([\\s\\S]*?)\\n\\)').exec(text)?.[1];
-    if (!block) throw new Error('Missing PowerShell rule list ' + name);
-    const values = block.split(/\r?\n/).filter(line => !/^\s*(?:#.*)?$/.test(line)).map(line => {
-      const literal = /^\s*(?:'((?:[^']|'')*)'|"((?:[^"$\x60]|"")*)")\s*,?\s*(?:#.*)?$/.exec(line);
-      if (!literal) throw new Error('Expected a static PowerShell literal in ' + name + ': ' + line.trim());
-      return literal[1] !== undefined ? literal[1].replaceAll("''", "'") : literal[2]!.replaceAll('""', '"');
-    });
-    return [key, values];
-  }));
-  const rules = readRules(oracle);
-  const data = JSON.parse(fs.readFileSync(path.join(PROGRAM_ROOT, 'tools/public-tree.json'), 'utf8'));
-  same(data, rules, '1972: JSON matches all three PowerShell arrays in order');
-  const select = (input: typeof rules, paths: string[]) => paths.filter(file =>
-    (input.files!.includes(file) || input.directories!.some(folder => file.startsWith(folder + '/'))) &&
-    !input.deny!.some(pattern => new RegExp(pattern, 'i').test(file)));
-  const crlfOracle = oracle.replace(/\r?\n/g, '\r\n');
-  for (const [label, text] of [['checkout', oracle], ['CRLF', crlfOracle]] as const) {
-    const mutated = text.replace(/(\$script:PublicTreeIncludeFiles = @\()(\r?\n)/,
-      '$1$2    "extra-fixture.md",$2');
-    check(JSON.stringify(data) !== JSON.stringify(readRules(mutated)),
-      '1972: a double-quoted PowerShell addition breaks parity (' + label + ')');
-  }
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'public-tree-'));
   try {
     const candidates = [
@@ -4419,15 +4360,126 @@ async function section1972(): Promise<void> {
       fs.writeFileSync(destination, '');
     }
     for (const args of [['init', '-q'], ['add', '-f', 'README.md']]) {
-      equal(spawnSync('git', args, { cwd: root }).status, 0, '1972: prepare fixture Git repository');
+      equal(spawnSync('git', args, { cwd: root, env: repositoryNeutralEnv() }).status, 0, '1972: prepare fixture Git repository');
     }
     const expected = ['.codex/hooks.template.json', 'docs/nested/guide.md', 'kernel/src/untracked.ts', 'README.md'];
-    same(select(rules, candidates).sort(), [...expected].sort(), '1972: include and deny cases');
+    same(publicTreeFiles(root).sort(), [...expected].sort(), '1972: public export include and deny cases');
     const scanned = productFiles(root);
     check(scanned.includes('docs/nested/guide.md') && scanned.includes('kernel/src/untracked.ts'), '1972: scanner includes exportable untracked files');
     for (const file of candidates.filter(file => !expected.includes(file))) {
       check(!scanned.includes(file), '1972: scanner excludes ' + file);
     }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// --- 1996. The tracked source contains neither old scripts nor commands that still require them. ---
+async function section1996(): Promise<void> {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const { repositoryNeutralEnv } = await import('../../src/gitenv.ts');
+  const inventory = fs.readFileSync(path.join(PROGRAM_ROOT, 'docs/powershell-inventory.md'), 'utf8');
+  const history = /### Removed tracked paths\r?\n([\s\S]+?)### End of removed tracked paths/.exec(inventory)?.[1] ?? '';
+  const names = new Set([...history.matchAll(/- `([^\x60]+)`/g)].map(match => path.posix.basename(match[1]!).toLowerCase()));
+  check(names.size > 0, '1996: the dated retirement inventory records the deleted names');
+
+  const inspect = (root: string): string[] => {
+    const git = spawnSync('git', ['ls-files', '-z'], { cwd: root, env: repositoryNeutralEnv(), encoding: 'utf8' });
+    if (git.status !== 0) throw new Error(git.stderr || String(git.error));
+    const faults: string[] = [];
+    for (const file of git.stdout.split('\0').filter(Boolean)) {
+      if (/\.ps1$/i.test(file)) {
+        if (file !== 'install.ps1') faults.push(file + ': retired tracked script');
+        continue;
+      }
+      if (!/\.(?:md|toml|json|ps1|cmd|sh|[cm]?[jt]s|ya?ml)$/i.test(file) ||
+          /^(?:PLAN|docs\/adr\/|docs\/powershell-inventory\.md$)/i.test(file)) continue;
+      const markdown = /\.md$/i.test(file);
+      const data = /\.(?:json|toml|ya?ml)$/i.test(file);
+      const code = !markdown && !data;
+      const full = path.join(root, file);
+      if (!fs.existsSync(full)) continue;
+      let dated = false;
+      const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/);
+      lines.forEach((line, index) => {
+        if (markdown && /^#{1,5} /.test(line)) dated = /^#{1,5} .*\b20\d\d-\d\d-\d\d\b/.test(line) ||
+          /^#{1,5} .*(?:earlier procedure|historical record)/i.test(line);
+        if (dated || /\b20\d\d-\d\d-\d\d\b/.test(line)) return;
+        const refs = [...line.matchAll(/\b[\w-]+\.ps1\b/gi)].filter(match => names.has(match[0].toLowerCase()));
+        if (!refs.length) return;
+        const directive = /\b(?:run|invoke|start|launch|call|re-run|rerun|execute|takes? .* lock from)\s+`?(?:(?:tools|\.claude)[/\\](?:[\w.-]+[/\\])*)?[\w-]+\.ps1\b/i;
+        const command = /^\s*(?:[-*] )?`?(?:[.&]\s+)?(?:tools[/\\]|\.claude[/\\])[^\s\x60]+\.ps1(?:\s|$)/i;
+        const fixtureLiteral = /^kernel\/test\//.test(file) && /^\s*(?:put|fs\.writeFileSync)\([^,]+,\s*['"]/.test(line);
+        const active = markdown && (directive.test(line) || command.test(line)) ||
+          data && (directive.test(line) || /"command(?:Windows)?"\s*:|^\s*command\s*=|\brun:/i.test(line)) ||
+          code && !fixtureLiteral && !/^\s*(?:\/\/|\*|#|rem\b)/i.test(line) && /\b(?:readFileSync|copyFileSync|spawn|execFile|exec)\b/.test(line);
+        if (active) faults.push(file + ':' + (index + 1) + ': retired script reference ' + refs.map(match => match[0]).join(', '));
+      });
+    }
+    return faults;
+  };
+
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'c214-retired-'));
+  try {
+    const name = [...names][0]!;
+    fs.writeFileSync(path.join(fixture, 'install.ps1'), '');
+    fs.writeFileSync(path.join(fixture, name), '');
+    fs.writeFileSync(path.join(fixture, 'guide.md'), 'Run tools/' + name + '\n\n## 2026-12-02 historical record\nRun tools/' + name + '\n');
+    for (const args of [['init', '-q'], ['add', '-f', '--', '.']]) {
+      equal(spawnSync('git', args, { cwd: fixture, env: repositoryNeutralEnv() }).status, 0, '1996: prepare tracked input');
+    }
+    const faults = inspect(fixture);
+    check(faults.length === 2 && faults.some(row => row.startsWith('guide.md:1:')) &&
+      faults.some(row => row.startsWith(name + ':')), '1996: refuse the file and live instruction, allow the bootstrap and dated record: ' + faults.join('; '));
+  } finally {
+    fs.rmSync(fixture, { recursive: true, force: true });
+  }
+  const faults = inspect(PROGRAM_ROOT);
+  if (faults.length) console.log(faults.join('\n'));
+  check(faults.length === 0, `1996: ${faults.length} retired tracked files or live references`);
+}
+
+// --- 1997. Public selection and the actual archive omit retired scripts even when they exist as input. ---
+async function section1997(): Promise<void> {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const os = await import('node:os');
+  const { spawnSync } = await import('node:child_process');
+  const { repositoryNeutralEnv } = await import('../../src/gitenv.ts');
+  const { readZipEntries } = await import('../../src/releaseaudit.ts');
+  const { releaseFiles } = await import('../../src/releasefiles.ts');
+  const { publicTreeFiles, writeReleaseZip } = await import('../../../tools/build-release.ts');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'c214-public-'));
+  try {
+    const candidates = [
+      'install.ps1', 'library.ps1', 'library.cmd', 'library', 'tools/fixture.PS1',
+      'tools/fixture.psm1', 'tools/fixture.psd1', '.claude/adapters/fixture.ps1',
+      '.claude/hooks/fixture.ps1', 'docs/install.ps1', 'docs/guide.md', 'tools/public-tree.json',
+    ];
+    const selected = ['docs/guide.md', 'install.ps1', 'library', 'library.cmd', 'tools/public-tree.json'];
+    for (const file of candidates) {
+      const target = path.join(root, file);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      if (file === 'tools/public-tree.json') fs.copyFileSync(path.join(PROGRAM_ROOT, file), target);
+      else fs.writeFileSync(target, file);
+    }
+    const git = (args: string[]) => {
+      const result = spawnSync('git', args, { cwd: root, env: repositoryNeutralEnv(), encoding: 'utf8' });
+      if (result.status !== 0) throw new Error(result.stderr || String(result.error));
+      return result.stdout.trim();
+    };
+    git(['init', '-q']);
+    git(['add', '-f', '--', ...candidates]);
+    const tree = git(['write-tree']);
+    same(publicTreeFiles(root).sort(), selected, '1997: public walk keeps only the installer script');
+    same(publicTreeFiles(root, tree).sort(), selected, '1997: committed public selection keeps only the installer script');
+    const zip = path.join(root, 'fixture.zip');
+    writeReleaseZip(zip, 'fixture', root, releaseFiles(candidates), '');
+    same(readZipEntries(zip).map(entry => entry.path).filter(file => /\.ps(?:1|m1|d1)$/i.test(file)),
+      ['fixture/install.ps1'], '1997: archive staging keeps only the installer script');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

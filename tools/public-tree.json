@@ -1,6 +1,5 @@
 {
   "directories": [
-    ".claude/adapters",
     ".claude/hooks",
     ".claude/rules",
     ".claude/skills",
@@ -31,10 +30,10 @@
     "llms-install.md",
     "library",
     "library.cmd",
-    "library.ps1",
     "README.md"
   ],
   "deny": [
+    "^(?!install[.]ps1$).*[.]ps(?:1|m1|d1)$",
     "(^|/)\\.capture(/|$)",
     "(^|/)settings\\.local\\.json$",
     "(^|/)[^/]*\\.bak$",

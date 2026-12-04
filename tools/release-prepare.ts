@@ -1077,8 +1077,7 @@ function prepare(settings: ReturnType<typeof options>, seams: Seams = {}): numbe
     fs.writeFileSync(path.join(pub, file), contents[index]!);
   });
   // What each archive must hold besides its build-written files: the release's narrowing of this public tree.
-  const committed = new Map(files.map((file, index) => [file, contents[index]!]));
-  const members = releaseFiles(files, file => committed.get(file)?.toString('utf8') ?? null);
+  const members = releaseFiles(files);
   git(pub, ['add', '-A']);
   // The committed modes, not the clone's (row 7): with core.fileMode off, `add` keeps the prior tree's 100644 for an
   // executable whose bytes did not change. Each entry is set from the reviewed commit, then read back.

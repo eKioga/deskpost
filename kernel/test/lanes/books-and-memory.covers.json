@@ -2,6 +2,7 @@
   "schema": 1,
   "about": "The kernel/src files each section of kernel/test/lanes/books-and-memory.ts covers, as kernel/test/section-covers.json says for selftest.ts (kickoffs/s210).",
   "sections": {
+    "1398": ["kernel/src/mcpserve.ts", "kernel/src/remedy.ts"],
     "1200": [
       "kernel/src/localarchive.ts",
       "kernel/src/sharedwriters.ts",

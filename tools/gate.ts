@@ -471,7 +471,7 @@ async function pushChecks(root: string, say: (outcome: Outcome) => void, note: (
 function releaseOnly(): Outcome[] {
   const later = (check: string, where: string): Outcome => ({ check, tier: 'release', status: 'skip', seconds: null, caught: 'see docs/releasing.md', detail: `not in gate.ts yet: ${where}` });
   return [
-    later('built-release tests', 'tools/Test-BuiltRelease.ps1 -PreviousRelease <the previous rel>, until tools/test-built-release.ts (session 5)'),
+    later('built-release tests', 'node tools/test-built-release.ts --release <candidate> --previous-release <previous release> --work <fixture>'),
     later('compiled self-test sections', "LIBRARY_SELFTEST_KERNEL=<the release library.exe>: 116, 117, 130-133, and 143, 144, 146, 147 on an unbumped build (docs/releasing.md)"),
     later('reader adapter checks', 'reader.launch-validation, .dispatch-selftest, .shelf-selftest, .project-pin-selftest, .shared-selftest: in the runner child today; the release tier beside the adapter exception (docs/powershell-inventory.md)'),
   ];
@@ -490,7 +490,7 @@ async function scanChecks(root: string): Promise<Outcome[]> {
   return ['identity','deployment'].map(name => {
     const result=parsed[name];
     if (!result || !['pass','warn','fail'].includes(result.status)) throw new GateError('the scans omitted a verdict for '+name);
-    return { check: name==='identity'?'public.identity-scan':'public.no-deployment-defaults',tier:'commit',status:result.status,seconds:ran.seconds,detail:result.detail,caught:'DeploymentScan.ps1 oracle parity, section 262' };
+    return { check: name==='identity'?'public.identity-scan':'public.no-deployment-defaults',tier:'commit',status:result.status,seconds:ran.seconds,detail:result.detail,caught:'deployment scan, section 262' };
   });
 }
 

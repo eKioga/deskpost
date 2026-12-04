@@ -138,13 +138,13 @@ self-test against output measured from PowerShell 5.1, never against this file's
 **The kernel runs from source in development, and ships compiled.** Node 22+ strips the types, so
 there is no build step in development and `-Kernel 'node kernel/src/cli.ts'` is the whole invocation.
 A reader gets `bun build --compile` output instead (step 28, S19's row), built by
-`tools/Build-KernelRelease.ps1` and installed by `install.ps1` / `install.sh` at the program root.
+`node tools/build-release.ts` and installed by the native Windows installer or `install.sh`.
 
 **A compiled kernel is not where its source was** (S29, measured). Inside the binary `import.meta.url`
 is `file:///B:/%7EBUN/root/<name>.exe` on Windows, so "two directories up from `kernel/src/`" is
 `B:\`, and the three `init` rows that write a workspace mismatched on 33 of 33 fields against a raw
 binary. The kernel still needs its program on disk -- the templates `init` renders, the plugin
-manifest, and the hooks and reader adapter, which are PowerShell -- so a release is **the public
+manifest, and the kernel hook and reader registrations. A release is **the public
 program tree with the binary at `bin/`**, and `src/programroot.ts` finds a compiled kernel's program
 one directory above its own. A binary outside that layout refuses when a verb first asks for the
 program, naming where it looked; `help`, `--version` and every verb that never reads the program
@@ -174,5 +174,4 @@ refusing. The installers keep `<install>/current` as a link onto the installed v
 through it, and `stableProgramRoot` reports `current` when it resolves to the binary's own version
 directory. **Bun resolves the junction** -- measured, a binary started through one reported its
 `execPath` under `versions\<v>` -- so the rule asks the link from the version's side rather than reading
-the executable's path. `tools/Test-KernelUpgrade.ps1 -Release <folder>` is the upgrade, rollback and
-old-version-removed fixture; with `-PlantDefect` it initialises from the version's own path and fails.
+the executable's path. `node tools/test-built-release.ts --release <folder> --previous-release <folder> --work <fixture>` exercises upgrade, rollback and use after removal of the old version.

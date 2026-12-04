@@ -39,9 +39,9 @@ In the Library, **reset** and **clear my workspace/notebook** mean one bounded l
    quarantine is written.
 
 **It quarantines rather than deletes (ADR-0016).** Nothing a reset moves is destroyed:
-`tools/Restore-NotebookQuarantine.ps1 -WorkspacePath . -List` names every quarantine with the seat
+`deskpost reset restore --list` names every quarantine with the seat
 that made it and what it holds — a **read** that needs no seat, because a reader whose session lost
-its seat is exactly the reader asking what survived. Restoring and purging are both in
+its seat is exactly the reader asking what survived. Restoring is covered in
 [Librarian Operation Playbooks](librarian-operation-playbooks.md), *Recover from a reset or a
 retirement*. Say "set aside", not "deleted"; the difference is the whole point of the design.
 
@@ -66,18 +66,18 @@ published. `-AcceptReproducible` takes the declaration over the evidence and say
 **The Desk clear is opt-in as of 2026-09-03 (ADR-0010).** By default the reset rebuilds the Notebook
 and leaves every open Book and Project Hub open, because that is the far more common request and
 because the Desk clear is already reachable on its own through
-`Set-VirtualDesk.ps1 -Action Clear`. The two operations are therefore:
+`deskpost desk clear`. The two operations are therefore:
 
 | Reader's wording | Command | Desk |
 | --- | --- | --- |
-| "reset my notebook", "clear my notes" | `Reset-LocalNotebook.ps1 -UserConfirmed` | preserved |
-| "reset my workspace", "start fresh" | `Reset-LocalNotebook.ps1 -ClearDesk -UserConfirmed` | cleared |
+| "reset my notebook", "clear my notes" | `deskpost reset --plan-id <id>` | preserved |
+| "reset my workspace", "start fresh" | `deskpost reset --clear-desk --plan-id <id>` | cleared |
 
 Preferring the preserving default is a judgement about which mistake is recoverable: a Desk left
-open is visible in `Get-DeskOverview.ps1` and undone by one command, while a Desk cleared destroys
+open is visible in `deskpost desk` and undone by one command, while a Desk cleared destroys
 the only record of what the reader had open.
 
-The Librarian must first run `Reset-LocalNotebook.ps1 -Preflight`, show the exact Notebook target,
+The Librarian must first run `deskpost reset --preflight`, show the exact Notebook target,
 the item count, the topics it would quarantine with their owners, `loose_files_to_quarantine`, the
 open-Book/open-Project advisory, and the local-journal copy advisory, then request one clear
 confirmation. Reset never performs a triage or any shared write.
@@ -86,14 +86,14 @@ confirmation. Reset never performs a triage or any shared write.
 approved "a reset" and the run then recomputed its own selection, so a topic added or remapped after
 the preview was included in silence:
 
-```powershell
-tools/Reset-LocalNotebook.ps1 -WorkspacePath . -UserConfirmed -ApprovedPlanId <that exact id>
+```text
+deskpost reset --plan-id <id>
 ```
 
 A refused `plan_id` means something changed since the preview and nothing was moved. Rerun the
 preflight and ask again rather than fetching a fresh id.
 
-`Get-LibraryTriageInventory.ps1` reads the current Notebook, the local capture Books, and internal copy journals only. It
+`deskpost triage inventory` reads the current Notebook, the local capture Books, and internal copy journals only. It
 recognizes completed Book and Project manifests, and normalizes historical journal source labels
 beginning with `wiki/` to `notebook/`; the historical records remain unchanged.
 
@@ -112,8 +112,7 @@ carries `topics`, one row per Notebook topic: its page count, the four copy stat
 **Books and Project Hubs are named separately and never merged into one count**
 ([ADR-0022](adr/0022-reachability-names-the-destination-class.md)). Both live in the shared
 collection and a reset reaches neither, so the *safety* verdict is the union of the two. What differs
-is what the reader does next: the two are opened with `Set-VirtualDesk.ps1 -Kind Book` against
-`-Kind Project` and read with `read_open_book_page` against `read_open_project_page`, so a merged
+is what the reader does next: the two are opened with `deskpost desk open book` and `deskpost desk open project` and read with `read_open_book_page` against `read_open_project_page`, so a merged
 count names no route. Measured on 2026-09-15, a Books-only reading would have reported all 11 pages
 of `2nd-b-vault-dev` as existing only in the Notebook while 10 of them were hash-bound copies in a
 Project Hub.
@@ -150,7 +149,7 @@ been **predicted** rather than what was **left**. Under `-WholeTree` that was pl
 `topics_owned_by_retired_seats` still named a topic the same run had just quarantined. A completed
 run now also carries **`remaining_in_notebook`**, re-derived inside the registry lock after the
 moves, so *"what is still in `notebook/`, and whose is it"* is answered from the Notebook rather than
-from the plan. `Get-DeskOverview.ps1` answers the same question outside a reset: every topic it lists
+from the plan. `deskpost desk` answers the same question outside a reset: every topic it lists
 now names its owning seat, so a reader can see whose material sits beside their own without running a
 reset preflight to find out.
 
@@ -174,7 +173,7 @@ lock-free for the same reason.
 `.claude/hooks/Guard-ShelfBookRead.ps1` explicitly avoids exactly this load on its own read path.
 Loading `NotebookOwnership.ps1` costs **~40 ms** — it pulls in `BookWriteGuard.ps1` and
 `NotebookIndex.ps1`, `BookRootSchema.ps1` and `LibrarySeat.ps1` being already loaded here — and the
-record read itself ~1.4 ms, against a 576 ms `Get-DeskOverview.ps1` invocation: **~7%**. The guard's
+record read itself ~1.4 ms, against a 576 ms `deskpost desk` invocation: **~7%**. The guard's
 avoidance does not transfer, and the difference is frequency rather than size. That hook runs on
 every `Read`, `Grep`, `Glob`, `Write` and `Edit`, hundreds of times a session, and pays for a topic
 it usually does not need; this helper is invoked by a reader asking what is on their Desk, and no
@@ -201,7 +200,7 @@ is.
 **And the Desk says a quarantine exists at all**, which is the half without which the rest stays
 theoretical. Nothing surfaced these directories unless the reader already suspected them: they sit
 under `internal/`, no index lists them, and a reader who reset three weeks ago and now wants one page
-back had no reason to believe there was anywhere to look. `Get-DeskOverview.ps1` now carries a
+back had no reason to believe there was anywhere to look. `deskpost desk` now carries a
 `notebook.quarantine` block — how many there are, the oldest one's name and age in days, and the
 command that names what is inside.
 
@@ -227,7 +226,7 @@ quarantine rather than sold a name nothing supports.
 **Safety boundary: this is a read and it stays one.** `-Show` takes no lock, writes nothing, and
 needs no seat — for the reason `-List` needs none, which is that a reader whose session has lost its
 seat is exactly the reader asking what survived. **Do not seat-gate it to make it match the Desk.**
-The asymmetry runs the other way: `Get-DeskOverview.ps1` throws without a seat because a Desk belongs
+The asymmetry runs the other way: `deskpost desk` throws without a seat because a Desk belongs
 to a seat, so the Desk surface *cannot* reach the reader these two reads exist to serve. That is
 precisely why the Desk block names the command instead of only printing a count — the reader who most
 needs the route is the one who cannot run the surface that mentions it.
@@ -368,7 +367,7 @@ disk, so `Guard-ShelfBookRead.ps1` supplies locally what the network supplies fo
 `Read` and `Grep` under `shelf/<slug>/` unless that Book is open. `shelf/_catalog.md` stays readable,
 as the shared Book Catalog does, because browsing is not reading a Book.
 
-`Get-DeskOverview.ps1` is the read-only source for that briefing. It returns:
+`deskpost desk` is the read-only source for that briefing. It returns:
 
 - every open Book as its slug, location (`shared` or `shelf`), and collection root;
 - every open Project path;
@@ -394,7 +393,7 @@ explain that these are the knowledge sources currently connected to the session.
 A live Claude acceptance run passed on 2026-08-14 without changing the desk. It reported the open
 `buzz-self-hosting` Book, the `projects/buzz-relay-deployment` Project, and the then-current Buzz
 topic in the volatile Notebook with ten articles. The reader-facing briefing correctly described
-these as the knowledge connected to the session. It used only `Get-DeskOverview.ps1`, made no shared-Library read, and reported
+these as the knowledge connected to the session. It used only `deskpost desk`, made no shared-Library read, and reported
 `shared_library_write: false`.
 
 ### Reset
@@ -423,11 +422,10 @@ real Pilot's Notebook manifest and Virtual Desk were also confirmed unchanged af
 - `notebook/` is disposable working knowledge; `docs/` is durable Library knowledge.
 - Reset takes the Notebook topics **this seat owns** and **quarantines** them rather than deleting
   them, after a preflight and one confirmation carrying that preflight's `plan_id`.
-- Reset **leaves the Desk open** unless `-ClearDesk` is passed (ADR-0010), and refuses a topic that
-  no seat owns.
-- Quarantined material comes back: `tools/Restore-NotebookQuarantine.ps1`, whose `-List` is a read
-  and needs no seat.
-- `-Show <name>` names the articles inside one quarantine, and the Desk reports how many
+- Reset **leaves the Desk open** unless `--clear-desk` is passed (ADR-0010).
+- `deskpost reset restore --list` lists quarantines without requiring a seat.
+- `deskpost reset restore --quarantine <name> --show` names the articles inside one quarantine.
+  The Desk reports how many
   quarantines there are and how old the oldest is — with `stamp_source` saying whether the age
   came from the journal or from the stamped directory name.
 - Desk status includes open Books, open Projects, and a concise Notebook inventory.

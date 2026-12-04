@@ -37,14 +37,13 @@ archive work: it records design intent stated by the reader that is **not deriva
 
 `notebook/` volatile working knowledge · `raw/` ingestion staging · `output/` requested
 reader-facing files · `docs/` durable guidance · `internal/` application-managed records ·
-`tools/` PowerShell helpers · `.claude/` hooks, adapters, rules, and workspace settings.
+`tools/` development and release tooling · `.claude/` hooks, adapters, rules, and workspace settings.
 
 ## Hard boundaries
 
 1. **Shared access is Desk-scoped, not globally disabled.** Trusted interactive Codex sessions load
    `basic-memory` and `validated-book-reader` from `.codex/config.toml`; Claude loads the equivalent
-   servers from `.mcp.json`. Both use `.claude/hooks/Guard-BasicMemoryRead.ps1` as a `PreToolUse`
-   guard. On a fresh session, confirm both servers appear in the tool catalog and that the Codex
+   servers from `.mcp.json`. Both use the kernel's `hook basic-memory-read` verb as a `PreToolUse` guard. On a fresh session, confirm both servers appear in the tool catalog and that the Codex
    project hooks are trusted. A missing server or hook is a development-environment fault, not a
    reason to work from pasted Hub state. That holds for sessions launched in this checkout: a seated
    session runs in the Library workspace, which registers only the validated reader, and that is
@@ -74,8 +73,7 @@ reader-facing files · `docs/` durable guidance · `internal/` application-manag
    work unless the reader separately and explicitly requests that exact operation.
 
    **"Reset" is never a Git request.** In this workspace a reset means the **Library Reset** —
-   `tools/Reset-LocalNotebook.ps1`, which rebuilds `notebook/` and clears the Desk and touches no
-   repository file. A session rooted here has already read "reset my workspace" as a working-tree
+   `deskpost reset`. The full reset clears the Desk with `--clear-desk` and touches no repository file. A session rooted here has already read "reset my workspace" as a working-tree
    cleanup and reported the branch clean while the Desk still held two Books and a Project Hub. A
    clean `git status` is never evidence that a Reset occurred — the Desk state and `notebook/` are.
    Route "reset", "start fresh", and "clear my workspace" to the reset playbook, and where the
@@ -112,7 +110,7 @@ node tools/gate.ts --tier cut
 **From a seated session too, run the gate as `node tools/gate.ts --tier commit` or `--tier cut`.** It blanks
 `LIBRARY_WORKSPACE`, `LIBRARY_SEAT` and `LIBRARY_SEAT_CLAIM` and drops the installed shim from PATH for each child
 itself (`childEnv`, `kernel/test/gate-env.ts`). Preserve the live seat environment and machine settings.
-Commit and cut can start PowerShell only in the two `install.ps1` self-test sections, 132 and 137.
+All gate tiers run without starting PowerShell.
 The [Windows PowerShell launch proof](docs/powershell-gate-proof.md) sets its own children's environment.
 
 Outside a Kickoff, run the commit tier after any change to a tool, a hook, or the reader, and the cut tier before

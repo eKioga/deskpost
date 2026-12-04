@@ -20,7 +20,7 @@ surfacing the stale one.
 
 ## Recognizing a duplicate topic
 
-Run `tools/Find-ShelfDuplicateTopics.ps1 -EmbeddingUrl <url> -ApiKey <TEI key>` (or set
+Run `deskpost shelf duplicates --embedding-url <url> --api-key <TEI key>` (or set
 `$env:TEI_EMBEDDING_URL` and `$env:TEI_API_KEY` first) before
 manually eyeballing folder names across workspaces. It embeds every Book's whole-Book purpose and
 every subfolder's `_index.md` via the reader's local TEI embedding service (see [Standalone TEI CPU
@@ -30,10 +30,8 @@ migration inventory tool. **There is no default endpoint**: it carried one reade
 until 2026-09-19, which is one reader's network travelling in everyone else's clone, so it refuses
 and names the argument and the variable instead.
 
-A lead becomes a durable record through `tools/Set-TopicOverlap.ps1` — see
-[Topic overlap records](topic-overlap-records.md). Record it as `unverified` at this stage: the
-relationship is not yet known, and an overlap noticed and never written down is one the next session
-re-derives from scratch.
+See [Topic overlap records](topic-overlap-records.md) for the existing records. Treat a new match
+as unverified until you read the pages.
 
 Matching folder names, page counts, or a high similarity score are a lead, not a verdict. Read the
 actual pages before deciding anything. A "duplicate" spotted only by title, or only by the tool, can

@@ -108,11 +108,54 @@ assert_tuple() {
 
 current_field() { [ -f "$INSTALL_ROOT/current.json" ] && json_field "$1" < "$INSTALL_ROOT/current.json" || true; }
 
+legacy_rollback_check() {
+  # Both binaries predate the guard. The target must keep the legacy reader and the active
+  # release's script paths. Its old Doctor can still name registered Libraries that are offline.
+  [ -f "$1/.claude/adapters/Validated-BookReader.ps1" ] || return 1
+  active_claude="$INSTALL_ROOT/current/.claude"
+  scripts=$(cd "$active_claude" && find . -type f -name '*.ps1' -print) || return 1
+  if ! printf '%s\n' "$scripts" | while IFS= read -r script; do
+    if [ -n "$script" ] && [ ! -f "$1/.claude/$script" ]; then
+      printf 'The rollback target is missing %s.\n' "$script" >&2
+      exit 1
+    fi
+  done; then return 1; fi
+  report=$("$INSTALL_ROOT/current/bin/library" doctor --served-by "$INSTALL_ROOT" 2>&1) || :
+  if printf '%s\n' "$report" | grep -F 'Could not reach the registered Library ' >&2; then return 1; fi
+  printf '%s\n' "$report" | grep -q '^  Serves .* of the install at '
+}
+
+check_switch() {
+  [ -f "$INSTALL_ROOT/current.json" ] || return 0
+  legacy_plan='setup --plan needs --answers <file>, --resources <program tree> and --out <file>.'
+  legacy_now=0
+  # On rollback, prefer the current guard if it can check another tree. An older binary may
+  # ignore --resources and check itself, so only accept a result that identifies the target check.
+  if [ "${2:-}" = rollback ]; then
+    code=0
+    message=$("$INSTALL_ROOT/current/bin/library" setup --plan --keep-libraries --install-root "$INSTALL_ROOT" --resources "$1" 2>&1) || code=$?
+    case "$message" in
+      'Deskpost registration switch check'*)
+        [ "$code" = 0 ] && return 0
+        printf '%s\n' "$message" >&2
+        fail 'the program was not switched. Resolve the registration check above and retry.' ;;
+      *"$legacy_plan"*) legacy_now=1 ;;
+    esac
+  fi
+  if message=$("$1/bin/library" setup --plan --keep-libraries --install-root "$INSTALL_ROOT" 2>&1); then return 0; fi
+  case "$message" in
+    *"$legacy_plan"*) if [ "$legacy_now" = 1 ] && legacy_rollback_check "$1"; then return 0; fi ;;
+  esac
+  printf '%s\n' "$message" >&2
+  fail 'the program was not switched. Resolve the registration check above and retry.'
+}
+
 if [ "${DESKPOST_ROLLBACK:-0}" = 1 ]; then
   previous="$(current_field previous)"; now="$(current_field version)"
   [ -n "$previous" ] || fail "nothing to roll back to: $INSTALL_ROOT/current.json names no previous version."
   [ -x "$VERSIONS/$previous/bin/library" ] || fail "the previous version $previous is no longer under $VERSIONS."
   assert_tuple "$VERSIONS/$previous"
+  check_switch "$VERSIONS/$previous" rollback
   switch_link "$previous" "$now" "$(cat "$VERSIONS/$previous/.archive-sha256" 2>/dev/null || true)"
   say "library now runs $previous again. The plugin is not rolled back by this switch."
   exit 0
@@ -177,9 +220,12 @@ printf '%s' "$version" | grep -Eq '^[0-9A-Za-z.+-]+$' || fail "release.json's ve
 if [ -d "$VERSIONS/$version" ]; then
   [ "$(cat "$VERSIONS/$version/.archive-sha256" 2>/dev/null || true)" = "$actual" ] ||
     fail "version $version is already installed from a different archive; two trees under one version number is a defect in the release."
+  assert_tuple "$VERSIONS/$version"
+  check_switch "$VERSIONS/$version"
   say "Version $version is already installed from this archive; reusing it"
 else
   assert_tuple "$extracted"
+  check_switch "$extracted"
   mv "$extracted" "$VERSIONS/$version"
   printf '%s\n' "$actual" > "$VERSIONS/$version/.archive-sha256"
 fi
@@ -232,6 +278,10 @@ if [ -n "${DESKPOST_WORKSPACE:-}" ]; then
 else
   PATH="$doctor_path" "$INSTALL_ROOT/current/bin/library" doctor
 fi || fail 'library doctor is not green, so this install is not accepted. It is in place; DESKPOST_ROLLBACK=1 switches back.'
+if [ -n "${now:-}" ]; then
+  PATH="$doctor_path" "$INSTALL_ROOT/current/bin/library" doctor --served-by "$INSTALL_ROOT" ||
+    fail 'library doctor found a problem in the Libraries this install serves. It is in place; DESKPOST_ROLLBACK=1 switches back.'
+fi
 [ "$on_path" = 1 ] || say "$BIN_DIR is not on PATH; add it to your shell profile."
 # --- end of the closing check ---
 # --- manual Library update ---

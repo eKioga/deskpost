@@ -79,7 +79,7 @@
     "1630": ["kernel/src/checkpoint.ts"],
     "1631": ["kernel/src/checkpoint.ts"],
     "1640": ["kernel/src/init.ts"],
-    "1641": ["kernel/src/init.ts", "kernel/src/installs.ts", "kernel/src/setup.ts", "kernel/src/install.ts"],
+    "1641": ["kernel/src/init.ts", "kernel/src/installs.ts", "kernel/src/setup.ts", "kernel/src/install.ts", "kernel/src/lifecycle.ts"],
     "1642": ["kernel/src/init.ts", "kernel/src/doctor.ts"],
     "1643": ["kernel/src/init.ts"],
     "1644": ["kernel/src/checkpoint.ts"],

@@ -1,3 +1,19 @@
+# Windows proof for gates without PowerShell
+
+Section 1980 audits the gate and release tools for shell launch sites. Sections 1988 and 1989
+check the recorder and its parser with isolated fixtures. Installed PowerShell is never used
+as a fallback. The recorder fails unexpected launches by name or by absolute path.
+
+A builder can verify selected sections with
+`node tools/gate-no-powershell-proof.ts --sections 1980,1988,1989 --evidence <new-folder>`.
+A release or cut unit may use the named tier for its full Windows receipt. Evidence lives in
+the requested folder, including the launch log, tier summary and exit status.
+
+The optional Windows bootstrap is verified as shipped text. The built-release proof uses
+Command Prompt and the native installer on Windows, and the shell installer on Linux.
+
+## Earlier procedure
+
 # Windows gate proof without PowerShell
 
 The commit and cut tiers run through Node. The s224 classification of the original 44 commit-tier checks and the later s224-r2 ledger are prior evidence. Sections 1960–1971 keep the ported checks and their broken-input controls.

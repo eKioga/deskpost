@@ -258,12 +258,12 @@ the pull request already open). The queued lander updates, checks on Linux and m
 The orchestrator works in its own worktree, `git worktree add -b desk/scratch <repo>-desk master`, and commits only
 on `desk/*` branches, never on `master` or in a builder's tree (Decision, 2026-09-29). The worktree shares `core.hooksPath`, so
 every commit there passes the same pre-commit gate. A new worktree needs its gitignored machine-local
-bindings once: run `tools/Initialize-CodexLibrary.ps1` in it, or the gate fails on
-`codex.project-access-config` (`.codex/config.toml is missing`) (Report, 2026-10-11). The script needs `-McpUrl` and
-`-CollectionId`, or the three gitignored state files `.claude/.library-mcp-url`,
+bindings once: run `node kernel/src/init.ts --checkout-codex` in it, or the gate fails on
+`codex.project-access-config` (`.codex/config.toml is missing`) (Report, 2026-10-11). The command needs `--mcp-url` and
+`--collection-id`, or the three gitignored state files `.claude/.library-mcp-url`,
 `.claude/.library-project` and `.claude/.library-shared-root` copied from an existing worktree; it has
 no default. A merge that changes the required Codex hooks (`CODEX_REQUIRED_HOOKS`,
-`kernel/src/hookregistry.ts`) needs the script re-run in **every** checkout before its next gate (Report, 2026-10-11):
+`kernel/src/hookregistry.ts`) needs the command rerun in **every** checkout before its next gate (Report, 2026-10-11):
 `.codex/hooks.json` is gitignored, so no merge carries it.
 
 When that work is authorized, the orchestrator assembles `desk/sNN`, rebased onto current `master`, and records
@@ -281,7 +281,7 @@ What S68 learned setting up `deskpost-desk` (stalls 1, 2, 4 and 5), in the order
    plan_id is required with `--department`, `--role`, `--card`, `--template` or `--open-book`, and
    accepted without them (since 1.3.8). A gate that covers both shows the commands it will run and
    the seat's plan_id, and the reader's yes covers those commands.
-2. **A new worktree needs `tools/Initialize-CodexLibrary.ps1`** (Decision, 2026-09-29), run once in it, or its first commit
+2. **A new worktree needs `node kernel/src/init.ts --checkout-codex`** (Decision, 2026-09-29), run once in it, or its first commit
    fails the gate on `codex.project-access-config` (see above).
 
 

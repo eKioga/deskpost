@@ -16,14 +16,10 @@ Odysseus and household-platform pages. Both are true of that Book at the same ti
 scoped to a *topic* and a *pair of Books*, and a Book carries as many records as it has overlapping
 subjects.
 
-## The helper
+## Existing records
 
-`tools/Set-TopicOverlap.ps1`, with `-Action Add`, `Set`, `Remove`, `List`, or `Validate`.
-
-```
-tools/Set-TopicOverlap.ps1 -Action Add -Topic obsidian-tooling `
-    -Slug agentic-os-development -Counterpart 2nd-b -Relationship unverified
-```
+The kernel validates existing records through `deskpost doctor` and uses them during Book discovery.
+`deskpost shelf duplicates` finds candidates for comparison. The old record editor has been retired.
 
 Records live in `internal/overlap-records.json` — application-managed, and untracked for the same
 reason the Shelf is: a checkout that recovers a script must not roll back what the reader decided

@@ -15,13 +15,13 @@ limits, and choose what belongs in `## Key Takeaways`.
 
 ## The helper
 
-`tools/Compile-RawBatchToNotebook.ps1` takes:
+`deskpost compile` takes the following inputs.
 
-- `-Batch`, the same reader-named batch understood by `Search-RawBatch.ps1`;
-- a lowercase `-Topic` and `-ArticleSlug`, plus the topic title and short overview;
-- `-ContentPath`, a finished Markdown article beginning with one H1 and carrying
+- the batch name, also used by `deskpost raw search`;
+- a lowercase `--topic` and `--article-slug`, plus the topic title and short overview;
+- `--content-path`, a finished Markdown article beginning with one H1 and carrying
   `## Key Takeaways`; and
-- one or more `-SourceFile` paths relative to that batch.
+- one or more `--source-file` paths relative to that batch.
 
 The helper generates `## Sources` itself. Every source entry names the canonical `raw/...` path,
 the SHA-256 of the bytes actually present, and the raw tier's `external` or `historical` provenance
@@ -49,9 +49,9 @@ serialize against every other Notebook writer or only against its own topic. Det
 [Derived Indexes](derived-indexes.md).
 
 Creating a new article is additive and needs no approval. A divergent existing article is refused
-unless `-ReplaceExisting` is explicit. Replacement then follows the Library's ordinary destructive
-pattern: run `-Preflight`, show the exact `plan_id`, and after one approval rerun with
-`-UserConfirmed -ApprovedPlanId`. The plan binds the draft, prior article, both indexes, and every
+unless `--replace-existing` is explicit. Replacement then follows the Library's ordinary destructive
+pattern: run `--preflight`, show the exact `plan_id`, and after one approval rerun with
+`--plan-id <id>`. The plan binds the draft, prior article, both indexes, and every
 source hash. A changed source or Notebook file invalidates the approval. Before mutation the three
 Notebook paths are journaled under the topic lock; failure restores and verifies their prior bytes.
 
@@ -59,14 +59,13 @@ Notebook paths are journaled under the topic lock; failure restores and verifies
 
 Prepare the synthesis outside the Notebook, then preview it:
 
-```powershell
-tools/Compile-RawBatchToNotebook.ps1 -Batch '<named batch>' -Topic '<topic>' -TopicTitle '<title>' -TopicOverview '<one sentence>' -ArticleSlug '<article>' -ContentPath '<draft.md>' -SourceFile '<path-inside-batch>' -Preflight
+```text
+deskpost compile <batch> --topic <topic> --topic-title <title> --topic-overview "<one sentence>" --article-slug <article> --content-path <draft.md> --source-file <path-inside-batch> --preflight
 ```
 
-For a new article, rerun without `-Preflight`; it applies directly. The returned `article_path` is a
-valid `source_path` for `tools/Invoke-LibraryTriage.ps1`. A topic folder can also go directly to
-`Copy-LocalPagesToProject.ps1` or `Publish-BookCopy.ps1`, using their own existing preflight and
-approval boundaries.
+For a new article, rerun without `--preflight`; it applies directly. The returned `article_path` is a
+valid `source_path` for `deskpost triage batch`. For a Project on a legacy Basic Memory server, use
+`deskpost hub copy-pages` with its own preflight and approval.
 
 ## Acceptance boundary
 

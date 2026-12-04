@@ -27,10 +27,10 @@ import * as path from 'node:path';
 import { parseArguments } from './argv.ts';
 import { argumentTable } from './verbs.ts';
 import { psConvertToJson, type PsJsonValue } from './psjson.ts';
-import { applyLibraryInit, planLibraryInit, registerWorkspace, skipTemporaryRegistration, type LibraryInitPlan } from './init.ts';
+import { applyLibraryInit, libraryPlanConflicts, planLibraryInit, registerWorkspace, skipTemporaryRegistration, type LibraryInitPlan } from './init.ts';
 import { findWorkspaceByMarker, markerField, readMarker, registryPath, toWorkspaceRoot } from './workspace.ts';
 import { COMMAND_NAME, findAssistant, ownedRegistration, readInstallReceipt } from './machine.ts';
-import { discoverInstalls, librariesServedByRoot, missingProgramRoot, sameFolder } from './installs.ts';
+import { discoverInstalls, installScriptRegistrations, librariesServedByRoot, missingProgramRoot, sameFolder } from './installs.ts';
 import { sha256OfText } from './sha.ts';
 import { deskpostScripts } from './doctor.ts';
 import { programRoot, releaseTuple } from './programroot.ts';
@@ -149,6 +149,63 @@ export function planRefreshes(libraries: string[], resources: string, registerAs
       return { workspace, decision: 'refused' as const, reason: (error as Error).message.replace(/^library init refused and wrote nothing: /, ''), plan: null };
     }
   });
+}
+
+/**
+ * Before switching to a release without the old scripts, every affected registration must either
+ * still have its script or be covered by an approved, unchanged init write.
+ */
+export function requireSafeRegistrationSwitch(
+  root: string, candidate: string, plans: readonly LibraryInitPlan[], registryRoot?: string,
+): LibraryInitPlan[] {
+  const problems: string[] = [];
+  const required: LibraryInitPlan[] = [];
+  const own = deskpostScripts();
+  const { served, unreached } = librariesServedByRoot(root, registryRoot);
+  if (unreached.length) {
+    throw new Error('The program cannot switch because these registered Libraries could not be reached:\n' + unreached.join('\n') +
+      `\nMake them reachable before retrying. For a Library you removed, review its registry removal with ${COMMAND_NAME} library forget "<folder>" --preflight.`);
+  }
+  for (const workspace of served) {
+    const affected = (row: ReturnType<typeof installScriptRegistrations>[number]) =>
+      ownedRegistration(row.entry, own) !== null && !fs.existsSync(path.join(candidate, row.relative));
+    if (!installScriptRegistrations(workspace, root).some(affected)) continue;
+    const plan = plans.find(plan => sameFolder(plan.workspace, workspace));
+    const writes = plan?.writes ?? [];
+    // A file conflict stops this Library's whole refresh, even if the conflicting file holds no registration.
+    const applicable = plan !== undefined && libraryPlanConflicts(plan).length === 0;
+    const staged = new Map(applicable ? writes.map(write => [write.relative.replace(/\\/g, '/'), write.content]) : []);
+    const remaining = installScriptRegistrations(workspace, root, staged).filter(affected);
+    if (remaining.length) {
+      problems.push(`${workspace} (${[...new Set(remaining.map(row => row.label))].join(', ')}). Run ${COMMAND_NAME} init "${workspace}" before retrying.`);
+    } else if (plan) required.push(plan);
+  }
+  if (problems.length) {
+    throw new Error('The program cannot switch while these Libraries still use retired registrations:\n' + problems.join('\n'));
+  }
+  return required;
+}
+
+/** Apply the frozen refresh writes that the new program needs before it can become current. */
+export function refreshBeforeActivation(root: string, plans: readonly LibraryInitPlan[]): void {
+  for (const plan of plans) {
+    const conflicts = libraryPlanConflicts(plan);
+    if (conflicts.length) throw new Error(`The Library at ${plan.workspace} changed since planning: ${conflicts.join('; ')}. Nothing was switched.`);
+  }
+  const live = liveSessions(root);
+  if (live.seats.length || live.processes.length) {
+    throw new Error(`Close your sessions first: bringing the Libraries up to date rewrites the guards they run under.\n${sessionsText(live)}\nNothing was switched.`);
+  }
+  for (const plan of plans) {
+    for (const directory of plan.directories) ensureDirectory(directory);
+    for (const write of plan.writes) {
+      const actual = fileSha(write.path);
+      if (actual === write.new_sha256) continue;
+      if (actual !== write.old_sha256) throw new Error(`The Library at ${plan.workspace} changed since planning (${write.relative}). Nothing was switched.`);
+      ensureDirectory(path.dirname(write.path));
+      writeAtomicText(write.path, write.content);
+    }
+  }
 }
 
 // --- the terminal -----------------------------------------------------------------------------------------
@@ -1378,6 +1435,23 @@ export async function runSetupVerb(argv: string[]): Promise<SetupVerbResult> {
       const library = parsed.options.get('library');
       const found = sessionsVerb(path.resolve(root), library ? path.resolve(library) : undefined);
       return { refusal: null, exitCode: 0, value: found, humanText: found['clear'] ? 'No live session holds this install.' : String(found['text']), asJson: json };
+    }
+    if (parsed.flags.has('plan') && parsed.flags.has('keep-libraries') && parsed.options.has('install-root') && !parsed.options.has('answers')) {
+      // install.sh keeps registered Libraries as they are. Check before it switches its current link.
+      const root = path.resolve(parsed.options.get('install-root')!);
+      const resources = parsed.options.get('resources');
+      if (!resources) {
+        requireSafeRegistrationSwitch(root, programRoot(), [], parsed.options.get('registry-root'));
+        return { refusal: null, exitCode: 0, value: null, asJson: json };
+      }
+      // With explicit resources, identify this check so the shell can distinguish older binaries that ignore the option.
+      const heading = 'Deskpost registration switch check';
+      try {
+        requireSafeRegistrationSwitch(root, resources, [], parsed.options.get('registry-root'));
+        return { refusal: null, exitCode: 0, value: null, humanText: heading, asJson: json };
+      } catch (error) {
+        return { refusal: null, exitCode: 1, value: null, humanText: heading + '\n' + (error as Error).message, asJson: json };
+      }
     }
     if (parsed.flags.has('plan')) {
       const answersFile = parsed.options.get('answers');

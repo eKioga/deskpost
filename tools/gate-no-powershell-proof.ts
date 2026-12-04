@@ -131,55 +131,22 @@ export function auditShellTree(root: string): { files: number; launches: ShellLa
   return {files, launches};
 }
 
-/** Keep the installer exceptions local to their two self-test sections. */
+/** Audit all gate child launches. PowerShell has no installer exception. */
 export function auditGateShells(root: string) {
   const suite = auditShellTree(path.join(root, 'kernel', 'test'));
   const tools = auditShellTree(path.join(root, 'tools'));
-  const installer = suite.launches.filter(launch => launch.file === 'selftest.ts' && ['s132', 's137'].includes(launch.owner));
-  const unexpected = [...suite.launches.filter(launch => !installer.includes(launch)), ...tools.launches];
-  return { suite, tools, installer, unexpected };
+  return { suite, tools, unexpected: [...suite.launches, ...tools.launches] };
 }
 
 const aliases = ['powershell.exe', 'pwsh', 'powershell', 'pwsh.exe'];
 const shellName = /^(?:powershell|pwsh)(?:\.exe)?$/i;
-const dotSource = ". $env:S132_PS1 -Release $env:S132_REL -InstallRoot $env:S132_PROG -Library $env:S132_LIB -NoPathChange -Yes -Repair; [Console]::Out.WriteLine('AFTER ' + $LASTEXITCODE)";
-const installerPrefix = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass'];
-const sameArgs = (left: readonly string[], right: readonly string[]): boolean =>
-  left.length === right.length && left.every((arg, index) => arg === right[index]);
 const sameFile = (left: string, right: string): boolean =>
   path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase();
 
-interface RuntimeAudit {
-  temporary: string;
-  recorder: string;
-  shell: string;
-  previousInstaller?: string;
-}
-
-/** Check the actual executable and argument vectors of the three audited installer call sites. */
-export function installerLaunchOwner(section: string, file: string, args: string[], cwd: string, environment: NodeJS.ProcessEnv, audit: RuntimeAudit): string | null {
-  if (!audit.shell || !sameFile(file, audit.shell) || !sameArgs(args.slice(0, 5), installerPrefix)) return null;
-  const relative = path.relative(audit.temporary.toLowerCase(), cwd.toLowerCase());
-  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null;
-  const tail = args.slice(5);
-  if (section === '132') {
-    const release = path.join(cwd, 'rel'), installer = path.join(release, 'install.ps1');
-    const program = path.join(cwd, 'prog3'), library = path.join(cwd, 'lib3');
-    if (sameArgs(tail, ['-Command', dotSource]) &&
-        environment['S132_PS1'] === installer && environment['S132_REL'] === release &&
-        environment['S132_PROG'] === program && environment['S132_LIB'] === library) return '132 dot-source';
-    if (!sameArgs(tail.slice(0, 9), ['-File', installer, '-Release', release, '-InstallRoot', program, '-Library', library, '-NoPathChange'])) return null;
-    const flags = tail.slice(9);
-    if ([['-Yes'], ['-Yes', '-Repair'], ['-Repair', '-DryRun', '-Json']].some(expected => sameArgs(flags, expected)) ||
-        sameArgs(flags.slice(0, 3), ['-Repair', '-Json', '-PlanId']) && flags.length === 4 && /^(?:[a-f0-9]{64}|install-[a-f0-9]+)$/i.test(flags[3]!)) return '132 file';
-  }
-  if (section === '137' && audit.previousInstaller) {
-    const fileArgs = ['-File', audit.previousInstaller, '-Release', path.join(cwd, 'rel-b')];
-    if (!sameArgs(tail.slice(0, 4), fileArgs) || !sameArgs(tail.slice(6, 10), ['-Library', 'none', '-NoPathChange', '-Yes'])) return null;
-    if (sameArgs(tail.slice(4), ['-InstallRoot', path.join(cwd, 'prog1'), ...tail.slice(6, 10)]) ||
-        sameArgs(tail.slice(4), ['-InstallRoot', path.join(cwd, 'prog2'), ...tail.slice(6, 10), '-Resume', 'finish'])) return '137 file';
-  }
-  return null;
+export function recordShellLaunch(directory: string, file: string, args: string[]): void {
+  if (!shellName.test(path.win32.basename(file))) return;
+  storeEvent(directory, { kind: 'unexpected', executable: file, argv: args });
+  throw Error('unexpected PowerShell launch: ' + file);
 }
 
 function storeEvent(directory: string, event: Record<string, unknown>): void {
@@ -187,28 +154,17 @@ function storeEvent(directory: string, event: Record<string, unknown>): void {
 }
 
 function startRuntimeAudit(configPath: string): void {
-  const audit = JSON.parse(fs.readFileSync(configPath, 'utf8')) as RuntimeAudit;
-  const selftest = /^[a-z0-9._-]*selftest\.ts$/i.test(path.basename(process.argv[1] ?? ''));
-  const section = process.env['LIBRARY_SELFTEST_SECTIONS'] ?? '';
-  delete process.env['DESKPOST_INSTALLER_POWERSHELL'];
-  if (selftest && (section === '132' || section === '137')) process.env['DESKPOST_INSTALLER_POWERSHELL'] = audit.shell;
-
-  const observe = (file: string, args: string[], options?: { cwd?: string; env?: NodeJS.ProcessEnv }): void => {
-    if (!shellName.test(path.win32.basename(file))) return;
-    const owner = selftest ? installerLaunchOwner(section, file, args, options?.cwd ?? process.cwd(), options?.env ?? process.env, audit) : null;
-    storeEvent(audit.recorder, { kind: owner ? 'installer' : 'unexpected', owner: owner ?? section, executable: file, argv: args });
-    if (!owner) throw Error('unexpected PowerShell launch: ' + file);
-  };
+  const recorder = fs.readFileSync(configPath, 'utf8');
+  const observe = (file: string, args: string[]) => recordShellLaunch(recorder, file, args);
   for (const name of ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync'] as const) {
     const original = childProcess[name] as (...args: any[]) => unknown;
     const commandString = name === 'exec' || name === 'execSync';
     Object.assign(childProcess, {
       [name](file: string, ...rest: any[]) {
-        const optionIndex = Array.isArray(rest[0]) ? 1 : 0;
-        if (!commandString) observe(file, Array.isArray(rest[0]) ? rest[0] : [], rest[optionIndex]);
+        if (!commandString) observe(file, Array.isArray(rest[0]) ? rest[0] : []);
         else {
           const program = /^\s*(?:"([^"]+)"|'([^']+)'|([^\s]+))/.exec(file);
-          if (program) observe(program[1] ?? program[2] ?? program[3]!, [file], rest[0]);
+          if (program) observe(program[1] ?? program[2] ?? program[3]!, [file]);
         }
         return original(file, ...rest);
       },
@@ -220,7 +176,7 @@ function startRuntimeAudit(configPath: string): void {
 /** Keep installed utilities and ordinary OS discovery, giving the proof its own homes. */
 export function proofEnvironment(directory: string, reader: string, identityHome = process.env['USERPROFILE'] || os.homedir()): NodeJS.ProcessEnv {
   const environment: NodeJS.ProcessEnv = {};
-  const allowed = /^(?:SystemRoot|WINDIR|ComSpec|PATHEXT|SystemDrive|OS|ProgramFiles(?:\(x86\))?|ProgramW6432|CommonProgramFiles(?:\(x86\))?|ProgramData|ALLUSERSPROFILE|PROCESSOR_ARCHITECTURE|NUMBER_OF_PROCESSORS|LIBRARY_SELFTEST_PREVIOUS_INSTALLER|LIBRARY_SELFTEST_KERNEL)$/i;
+  const allowed = /^(?:SystemRoot|WINDIR|ComSpec|PATHEXT|SystemDrive|OS|ProgramFiles(?:\(x86\))?|ProgramW6432|CommonProgramFiles(?:\(x86\))?|ProgramData|ALLUSERSPROFILE|PROCESSOR_ARCHITECTURE|NUMBER_OF_PROCESSORS|LIBRARY_SELFTEST_KERNEL)$/i;
   for (const [name, value] of Object.entries(process.env)) if (allowed.test(name)) environment[name] = value;
   const has = (file: string): boolean => fs.statSync(file, { throwIfNoEntry: false })?.isFile() === true;
   const entries = (process.env['PATH'] ?? '').split(path.delimiter).map(value => value.replace(/^"|"$/g, '')).filter(Boolean);
@@ -331,35 +287,10 @@ async function captureGate(cwd: string, args: string[], env: NodeJS.ProcessEnv, 
   }
 }
 
-function realWindowsPowerShell(): string {
-  const shell = path.join(process.env['SystemRoot'] ?? 'C:/Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  if (!fs.statSync(shell, { throwIfNoEntry: false })?.isFile()) throw Error('The installer exceptions require Windows PowerShell at ' + shell);
-  return fs.realpathSync(shell);
-}
-
 function gitFact(args: string[], env: NodeJS.ProcessEnv, cwd: string): string {
   const result = runSync('git', args, env, cwd);
   if (result.status !== 0) throw Error('git ' + args.join(' ') + ': ' + (result.error ?? result.stderr.trim()));
   return result.stdout.trim();
-}
-
-/** A cut must account for both installer sections with launches or their known prerequisite skips. */
-export function installerDispositions(sectionsLog: string, installers: Record<string, unknown>[], tree: boolean, previous: boolean, requireBoth: boolean) {
-  const installerSkips: string[] = [];
-  let missingInstaller = false;
-  const lines = sectionsLog.split(/\r?\n/);
-  for (const [section, expected] of [[132, tree ? 5 : 0], [137, tree && previous ? 2 : 0]] as const) {
-    const line = lines.find(row => row.startsWith('section ' + section + ': '));
-    const count = installers.filter(event => String(event['owner']).startsWith(section + ' ')).length;
-    if (!line && !requireBoth && !count) continue;
-    const passed = line?.startsWith('section ' + section + ': PASS ');
-    const skip137 = line?.startsWith('section 137: SKIP ') &&
-      line.endsWith('SKIP section 137: requires compiled release tree and previous installer') ? line : undefined;
-    const skip = section === 132 && passed ? 'section 132 installer: SKIP requires a compiled release tree' : skip137;
-    if (expected ? !passed || count !== expected : !skip || count !== 0) missingInstaller = true;
-    else if (!expected && skip) installerSkips.push(skip);
-  }
-  return { installerSkips, missingInstaller };
 }
 
 async function proveProfile(root: string, profile: string, base: string, reader: string, args: string[], sections: string | undefined, standIns?: string): Promise<number> {
@@ -371,10 +302,8 @@ async function proveProfile(root: string, profile: string, base: string, reader:
   if (sections) env['LIBRARY_SELFTEST_SECTIONS'] = sections;
   const recorder = path.join(folder, 'launch-events');
   fs.mkdirSync(recorder);
-  const audit: RuntimeAudit = { recorder, temporary: env['TEMP']!, shell: realWindowsPowerShell(),
-    previousInstaller: env['LIBRARY_SELFTEST_PREVIOUS_INSTALLER'] };
-  const runtime = path.join(folder, 'runtime.json');
-  fs.writeFileSync(runtime, JSON.stringify(audit));
+  const runtime = path.join(folder, 'runtime.txt');
+  fs.writeFileSync(runtime, recorder);
   env['DESKPOST_PROOF_RUNTIME'] = runtime;
   env['DESKPOST_SHELL_RECORDER'] = recorder;
   env['NODE_OPTIONS'] = '--import=' + pathToFileURL(fileURLToPath(import.meta.url)).href;
@@ -384,7 +313,7 @@ async function proveProfile(root: string, profile: string, base: string, reader:
     reader, readerVersion: runSync(reader, ['--version'], env, root).stdout.trim(),
     head: gitFact(['rev-parse', 'HEAD'], env, root), index: gitFact(['write-tree'], env, root),
     stagedPaths: gitFact(['diff', '--cached', '--name-only'], env, root).split('\n').filter(Boolean),
-    args, sections, shell: audit.shell, earlierInstaller: audit.previousInstaller ?? null,
+    args, sections,
   };
   fs.writeFileSync(path.join(folder, 'inputs.json'), JSON.stringify(facts, null, 2) + '\n');
   const began = performance.now();
@@ -393,31 +322,14 @@ async function proveProfile(root: string, profile: string, base: string, reader:
   const status = await captureGate(root, args, env, log);
   const seconds = (performance.now() - began) / 1000;
   const output = fs.readFileSync(log, 'utf8');
-  const events = readEvents(recorder);
-  const unexpected = events.filter(event => event['kind'] !== 'installer');
-  const installers = events.filter(event => event['kind'] === 'installer');
+  const unexpected = readEvents(recorder);
   const tierSummary = output.split(/\r?\n/).findLast(line => /^(?:commit|cut) tier:/.test(line));
-  const sectionLogs = fs.readdirSync(audit.temporary)
-    .filter(name => name.startsWith('deskpost-gate-'))
-    .map(name => path.join(audit.temporary, name, 'sections.log'))
-    .filter(file => fs.existsSync(file))
-    .map(file => fs.readFileSync(file, 'utf8'));
-  const sectionsLog = sectionLogs.sort((a, b) => b.split('\n').length - a.split('\n').length)[0] ?? '';
-  if (sectionsLog) fs.writeFileSync(path.join(folder, 'sections.log'), sectionsLog);
-  const compiled = env['LIBRARY_SELFTEST_KERNEL'];
-  const tree = Boolean(compiled && !/\s/.test(compiled) && /\.exe$/i.test(compiled) &&
-    fs.existsSync(path.join(path.dirname(path.dirname(path.resolve(compiled))), 'release.json')));
-  const previous = Boolean(audit.previousInstaller && fs.existsSync(audit.previousInstaller));
-  const { installerSkips, missingInstaller } = installerDispositions(sectionsLog, installers, tree, previous, args[2] === 'cut');
-  if (missingInstaller) console.log('A required installer disposition is missing or inconsistent with the recorded launches.');
-  const verdict = status === 0 && !unexpected.length && (!!sections || !!tierSummary && /\b0 failed\b/.test(tierSummary)) && !missingInstaller ? 0 : 1;
-  const receipt = { status, verdict, seconds, summary: tierSummary, installers, installerSkips, unexpected };
+  const verdict = status === 0 && !unexpected.length && (!!sections || !!tierSummary && /\b0 failed\b/.test(tierSummary)) ? 0 : 1;
+  const receipt = { status, verdict, seconds, summary: tierSummary, unexpected };
   fs.writeFileSync(path.join(folder, 'receipt.json'), JSON.stringify(receipt, null, 2) + '\n');
   if (tierSummary) console.log(tierSummary);
   if (sections) console.log(output.trim());
   console.log('unexpected PowerShell launches: ' + unexpected.length);
-  console.log('installer invocations: ' + installers.map(event => event['owner']).join(', '));
-  for (const skip of installerSkips) console.log(skip);
   console.log(profile + ': gate exit ' + status + ', proof exit ' + verdict + ', ' + seconds.toFixed(2) + ' seconds');
   return verdict;
 }

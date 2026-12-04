@@ -1,5 +1,8 @@
 # Compiling and refreshing a Book from a git URL
 
+The currency check, upstream fetch, and Notebook source reconstruction described here are historical.
+For Books in the local collection, see the supported Shelf recall route below.
+
 **Shipped 2026-09-04.** The design this implements is `PLAN-book-currency.md`, hardened over five
 adversarial review rounds (`PLAN-REVIEW-LOG-book-currency.md`). The reasoning for the *shape* of the
 design — why a remote pin rather than a local worktree, why no source registry — lives in
@@ -114,9 +117,7 @@ is recorded. No network means an unanchored article, not a failed compile.
 
 ## The Currency check
 
-```powershell
-tools/Get-BookCurrency.ps1 -Book <slug>
-```
+The retired workflow used `tools/Get-BookCurrency.ps1 -Book <slug>`.
 
 **The cheap path is the common path.** `git ls-remote <url> <ref>` costs about a third of a second and
 settles the whole question whenever the remote tip still equals the pin: `current`, with no clone, no
@@ -275,9 +276,7 @@ MCP consumer out of this helper.
 
 ## Fetching an upstream
 
-```powershell
-tools/Sync-RawUpstream.ps1 -Url https://github.com/obsidianmd/obsidian-help -Batch obsidian-help -IncludePattern 'en/**/*.md'
-```
+The retired workflow used `tools/Sync-RawUpstream.ps1 -Url https://github.com/obsidianmd/obsidian-help -Batch obsidian-help -IncludePattern 'en/**/*.md'`.
 
 `-Include` takes **directories** (cone mode); `-IncludePattern` takes gitignore-style patterns
 (`--no-cone`). They are separate parameters rather than one guessed from the value, because a glob
@@ -345,9 +344,7 @@ is not a source registry, because it holds reader policy rather than a per-Book 
 
 ## Which of my Books are behind? — the collection tier
 
-```powershell
-tools/Get-BookCurrency.ps1 -All
-```
+The retired workflow used `tools/Get-BookCurrency.ps1 -All`.
 
 The per-Book tier reads articles. `-All` cannot: article text is exactly what a closed Book does not
 disclose. It reads the **Discovery manifests** instead, where schema 2 now carries each Book's
@@ -448,9 +445,7 @@ and `mcp-directory-listing.selftest` holds the proof.
 
 ## Rebuilding the refresh source
 
-```powershell
-tools/Restore-BookSource.ps1 -Book obsidian-app
-```
+The retired workflow used `tools/Restore-BookSource.ps1 -Book obsidian-app`.
 
 A Refresh rewrites a Book's articles from `notebook/<slug>/`, and the per-Book Currency check reads
 that same source. A Notebook Reset deliberately clears it — so after one, the published Book is the

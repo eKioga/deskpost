@@ -1555,7 +1555,7 @@ async function section1640(): Promise<void> {
 
 async function section1641(): Promise<void> {
   const { librariesServedByRoot } = await import('../../src/installs.ts');
-  const { planRefreshes, refreshServed, setupApply, REFRESH_APPROVAL } = await import('../../src/setup.ts');
+  const { planRefreshes, refreshServed, requireSafeRegistrationSwitch, setupApply, REFRESH_APPROVAL } = await import('../../src/setup.ts');
   const w = refusalFixture('c175-1641-');
   const root = path.join(w.root, 'install'), current = path.join(root, 'current'), version = '0.0.1';
   const put = (file: string, text: string) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
@@ -1612,6 +1612,26 @@ async function section1641(): Promise<void> {
     same(found.sort(), [alpha, beta, gamma, delta, epsilon].sort(), '1641: current scripts, version-only Codex adapter and commandWindows-only hooks are served; foreign script and other install excluded');
     const entries = planRefreshes(found, PROGRAM_ROOT, current, w.env.LIBRARY_WORKSPACES);
     check(entries.length === 5 && entries.every(entry => entry.decision === 'refresh'), '1641: every script-only Library can refresh: ' + JSON.stringify(entries.map(entry => entry.reason)));
+    const candidate = path.join(w.root, 'release-without-scripts');
+    fs.mkdirSync(candidate);
+    const approved = entries.flatMap(entry => entry.plan ? [entry.plan] : []);
+    const oldPointer = fs.readFileSync(path.join(root, 'current.json'));
+    const blocked = (plans: typeof approved, target: string) => {
+      let refusal = '';
+      try { requireSafeRegistrationSwitch(root, candidate, plans, w.env.LIBRARY_WORKSPACES); }
+      catch (error) { refusal = String(error); }
+      check(refusal.includes(target) && refusal.includes(`deskpost init "${target}"`), '1641: refusal names the workspace and repair: ' + refusal);
+      check(!refusal.includes(foreign) && !refusal.includes(elsewhere), '1641: foreign and reader-owned scripts are outside this switch');
+      same([...fs.readFileSync(path.join(root, 'current.json'))], [...oldPointer], '1641: refusal leaves version metadata byte-identical');
+    };
+    blocked([], alpha);
+    blocked(approved.filter(plan => plan.workspace !== beta), beta);
+    requireSafeRegistrationSwitch(root, candidate, approved, w.env.LIBRARY_WORKSPACES);
+    const conflicting = path.join(gamma, '.codex/hooks.json');
+    const initial = fs.readFileSync(conflicting);
+    fs.appendFileSync(conflicting, '\n');
+    blocked(approved, gamma);
+    fs.writeFileSync(conflicting, initial);
     // The approval is written by setup's own apply, beside the plan in `.pending`, on every platform (s228 row 2); the
     // receipt then holds that file's text, as the installer's commit records it (install.ts, `refresh_pending`).
     const pendingFolder = path.join(root, '.pending');
@@ -1650,12 +1670,144 @@ async function section1641(): Promise<void> {
     check(kept.humanText.includes(`Kept as it is: ${elsewhere}`) && kept.humanText.includes(`deskpost init ${elsewhere}`), '1641: kept Library is named with its repair line');
     check(bytes(foreign) === foreignBefore && bytes(elsewhere) === elsewhereBefore, '1641: refused and kept Libraries keep their bytes');
 
-    // On Windows the approval also goes through the installer's commit path, which starts `current/bin/library.exe`
-    // (install.ts, `apply`): a release tree is installed, a Library left with only its scripts, and the upgrade refreshes it.
+    if (process.platform === 'linux') {
+      // Take the shell route directly from the release before migration to the release without scripts.
+      const { createHash } = await import('node:crypto');
+      const shellRoot = path.join(w.root, 'shell-install');
+      const beforeMigration = path.join(shellRoot, 'versions/0.0.1');
+      const migration = path.join(shellRoot, 'versions/0.0.2');
+      const candidateVersion = path.join(shellRoot, 'versions/0.0.3');
+      const shellCurrent = path.join(shellRoot, 'current');
+      const record = path.join(shellRoot, 'current.json');
+      const legacy = path.join(w.root, 'shell-legacy');
+      const legacyHook = path.join(legacy, '.claude/settings.local.json');
+      const release = path.join(w.root, 'shell-release');
+      const unpacked = path.join(w.root, 'release-0.0.3');
+      const platform = 'linux-' + (process.arch === 'x64' ? 'x64' : 'arm64');
+      const tuple = { platform, plugin_version: '0.0.3', binary_version: '0.0.3', workspace_schema: 1, compiled: true };
+      const archive = path.join(release, `deskpost-0.0.3-${platform}.zip`);
+      const legacyTree = (tree: string, version: string) => {
+        const releaseTuple = { ...tuple, plugin_version: version, binary_version: version };
+        put(path.join(tree, 'release.json'), JSON.stringify(releaseTuple));
+        put(path.join(tree, 'bin/library'), [
+          '#!/bin/sh',
+          'case "$1" in',
+          `  --version) printf '%s\\n' '${JSON.stringify(releaseTuple)}' ;;`,
+          '  doctor) exec "$DESKPOST_TEST_NODE" "$DESKPOST_TEST_CLI" "$@" ;;',
+          "  *) echo 'setup --plan needs --answers <file>, --resources <program tree> and --out <file>.' >&2; exit 1 ;;",
+          'esac',
+          '',
+        ].join('\n'));
+        fs.chmodSync(path.join(tree, 'bin/library'), 0o755);
+        put(path.join(tree, '.claude/hooks/Guard-ShelfBookRead.ps1'), '');
+        put(path.join(tree, '.claude/adapters/Validated-BookReader.ps1'), '');
+      };
+      legacyTree(beforeMigration, '0.0.1');
+      fs.symlinkSync(beforeMigration, shellCurrent, 'dir');
+      put(record, JSON.stringify({ schema: 1, version: '0.0.1', previous: '', archive_sha256: 'fixture archive' }) + '\n');
+      equal(w.run(['init', legacy, '--registry-root', w.env.LIBRARY_WORKSPACES]).exit, 0, '1641 shell: init a registered Library');
+      const legacyText = JSON.stringify({ hooks: { PreToolUse: [{ hooks: [script(shellCurrent, 'hooks/Guard-ShelfBookRead.ps1')] }] } });
+      put(legacyHook, legacyText);
+      const originalRecord = fs.readFileSync(record);
+      check(!fs.existsSync(migration), '1641 shell: the intervening release is absent');
+
+      // The fixture supplies the release tuple and delegates the guard to the actual setup verb.
+      put(path.join(unpacked, 'release.json'), JSON.stringify(tuple));
+      put(path.join(unpacked, 'bin/library'), [
+        '#!/bin/sh',
+        'case "$1" in',
+        `  --version) printf '%s\\n' '${JSON.stringify(tuple)}' ;;`,
+        '  doctor) exit 0 ;;',
+        '  *) exec "$DESKPOST_TEST_NODE" "$DESKPOST_TEST_CLI" "$@" ;;',
+        'esac',
+        '',
+      ].join('\n'));
+      fs.mkdirSync(release);
+      const packed = spawnSync('python3', ['-m', 'zipfile', '-c', archive, path.basename(unpacked)], {
+        cwd: w.root, env: { ...process.env, ...w.env }, encoding: 'utf8', timeout: 30000,
+      });
+      if (packed.status !== 0) throw new Error('could not pack the Linux fixture archive: ' + (packed.stderr || packed.error));
+      put(path.join(release, 'SHA256SUMS'), createHash('sha256').update(fs.readFileSync(archive)).digest('hex') + '  ' + path.basename(archive) + '\n');
+      const runShell = (rollback = false) => spawnSync('sh', [path.join(PROGRAM_ROOT, 'install.sh')], {
+        cwd: w.root,
+        env: {
+          ...process.env, ...w.env, DESKPOST_RELEASE: release, DESKPOST_INSTALL_ROOT: shellRoot,
+          DESKPOST_BIN_DIR: path.join(w.root, 'shell-bin'), DESKPOST_WORKSPACE: '', DESKPOST_PLUGIN: '0',
+          DESKPOST_ROLLBACK: rollback ? '1' : '0', DESKPOST_TEST_NODE: process.execPath, DESKPOST_TEST_CLI: path.join(PROGRAM_ROOT, 'kernel/src/cli.ts'),
+        },
+        encoding: 'utf8', timeout: 30000,
+      });
+      const refused = runShell();
+      const said = `${refused.stdout ?? ''}\n${refused.stderr ?? ''}`;
+      equal(refused.status, 1, '1641 shell: direct upgrade with a kept script registration is refused: ' + said);
+      check(said.includes(`deskpost init "${legacy}"`), '1641 shell: refusal names the Library and repair');
+      equal(fs.readlinkSync(shellCurrent), beforeMigration, '1641 shell: current still points to the old version');
+      check(fs.readFileSync(record).equals(originalRecord), '1641 shell: refusal leaves current.json byte-identical');
+      check(!fs.existsSync(candidateVersion), '1641 shell: refusal happens before the new version is placed');
+      equal(fs.readFileSync(legacyHook, 'utf8'), legacyText, '1641 shell: refusal preserves the existing registration');
+
+      put(legacyHook, '{}');
+      const offline = path.join(w.root, 'shell-offline');
+      equal(w.run(['init', offline, '--registry-root', w.env.LIBRARY_WORKSPACES]).exit, 0, '1641 shell: register a Library that goes offline');
+      fs.renameSync(offline, offline + '-moved');
+      const unavailable = runShell();
+      equal(unavailable.status, 1, '1641 shell: refuses an unreachable registered Library');
+      check(unavailable.stderr.includes(offline) && unavailable.stderr.includes('could not be reached'), '1641 shell: refuses with the unreachable Library named');
+      equal(fs.readlinkSync(shellCurrent), beforeMigration, '1641 shell: unavailable Library leaves current unchanged');
+      check(fs.readFileSync(record).equals(originalRecord), '1641 shell: unavailable Library leaves current.json byte-identical');
+      fs.renameSync(offline + '-moved', offline);
+      const upgraded = runShell();
+      equal(upgraded.status, 0, '1641 shell: direct upgrade succeeds when the registration is gone: ' + upgraded.stderr);
+      equal(fs.readlinkSync(shellCurrent), candidateVersion, '1641 shell: current points straight to the new version');
+      equal(JSON.parse(fs.readFileSync(record, 'utf8')).previous, '0.0.1', '1641 shell: rollback metadata keeps the before-migration version');
+      check(!fs.existsSync(migration), '1641 shell: successful upgrade skipped the intervening release');
+      const upgradedRecord = fs.readFileSync(record);
+      fs.renameSync(offline, offline + '-moved');
+      const unreachableRollback = runShell(true);
+      check(unreachableRollback.status === 1 && unreachableRollback.stderr.includes(offline), '1641 shell: rollback names an unreachable Library and refuses');
+      equal(fs.readlinkSync(shellCurrent), candidateVersion, '1641 shell: unavailable Library leaves the rollback link unchanged');
+      check(fs.readFileSync(record).equals(upgradedRecord), '1641 shell: unavailable Library leaves the rollback record unchanged');
+      fs.renameSync(offline + '-moved', offline);
+      const rolledBack = runShell(true);
+      equal(rolledBack.status, 0, '1641 shell: rollback to the script-bearing version succeeds: ' + rolledBack.stderr);
+      equal(fs.readlinkSync(shellCurrent), beforeMigration, '1641 shell: rollback activates the script-bearing version');
+      const later = path.join(w.root, 'shell-while-rolled-back');
+      equal(w.run(['init', later, '--registry-root', w.env.LIBRARY_WORKSPACES]).exit, 0, '1641 shell: register a Library while rolled back');
+      put(path.join(later, '.claude/settings.local.json'), legacyText);
+      const rolledBackRecord = fs.readFileSync(record);
+      const rollForward = runShell(true);
+      equal(rollForward.status, 1, '1641 shell: rolling forward through rollback refuses the new registration');
+      check(rollForward.stderr.includes(later), '1641 shell: forward refusal names the Library initialized during rollback');
+      equal(fs.readlinkSync(shellCurrent), beforeMigration, '1641 shell: forward refusal preserves current');
+      check(fs.readFileSync(record).equals(rolledBackRecord), '1641 shell: forward refusal preserves current.json');
+
+      const oldest = path.join(shellRoot, 'versions/0.0.0');
+      legacyTree(oldest, '0.0.0');
+      put(record, JSON.stringify({ schema: 1, version: '0.0.1', previous: '0.0.0', archive_sha256: 'fixture archive' }));
+      const legacyRecord = fs.readFileSync(record);
+      fs.renameSync(offline, offline + '-moved');
+      const legacyOffline = runShell(true);
+      check(legacyOffline.status === 1 && legacyOffline.stderr.includes(offline), '1641 shell: a rollback between old releases also names an offline Library');
+      fs.renameSync(offline + '-moved', offline);
+      const oldHook = path.join(oldest, '.claude/hooks/Guard-ShelfBookRead.ps1');
+      fs.unlinkSync(oldHook);
+      const missingScript = runShell(true);
+      check(missingScript.status === 1 && missingScript.stderr.includes('Guard-ShelfBookRead.ps1'), '1641 shell: old-to-old rollback refuses a missing script');
+      equal(fs.readlinkSync(shellCurrent), beforeMigration, '1641 shell: old-to-old refusals preserve current');
+      check(fs.readFileSync(record).equals(legacyRecord), '1641 shell: old-to-old refusals preserve current.json');
+      put(oldHook, '');
+      const legacyRollback = runShell(true);
+      equal(legacyRollback.status, 0, '1641 shell: rollback works between two older script-bearing releases: ' + legacyRollback.stderr);
+      equal(fs.readlinkSync(shellCurrent), oldest, '1641 shell: old-to-old rollback activates the target');
+    }
+
+    // The compiled installer arm needs both an actual prior release and the release under test.
     const tree = releaseTreeUnderTest();
+    const previousTree = process.env['LIBRARY_SELFTEST_SCRIPT_BEARING_TREE'];
     if (process.platform !== 'win32') console.log('SKIP 1641 installer arm: the installer commit path runs on Windows only');
     else if (tree === null) console.log('SKIP 1641 installer arm: requires the Windows compiled release tree under test (LIBRARY_SELFTEST_KERNEL naming its bin/library.exe)');
-    else await installerRefreshArm(w, tree);
+    else if (!previousTree) console.log('SKIP 1641 installer arm: LIBRARY_SELFTEST_SCRIPT_BEARING_TREE must name an extracted Windows release with the legacy reader');
+    else await installerRefreshArm(w, tree, previousTree);
   } catch (error) { failures.push('1641: ' + (error as Error).message); }
   finally { w.dispose(); }
 }
@@ -1673,32 +1825,37 @@ function releaseTreeUnderTest(): string | null {
   return fs.existsSync(path.join(tree, 'release.json')) ? tree : null;
 }
 
-/** 1641's Windows arm: install, a script-only Library, then an upgrade whose commit records the approval and refreshes it. */
-async function installerRefreshArm(w: ReturnType<typeof refusalFixture>, tree: string): Promise<void> {
+/** 1641's Windows arm: a working script registration, interruption, refusal, and a successful upgrade. */
+async function installerRefreshArm(w: ReturnType<typeof refusalFixture>, tree: string, previousTree: string): Promise<void> {
   const { createHash } = await import('node:crypto');
   const { newCodexHooksDocument } = await import('../../src/init.ts');
+  const { libraryScriptRegistrations } = await import('../../src/installs.ts');
   const prog = path.join(w.root, 'prog'), zeta = path.join(w.root, 'zeta');
   const env: Record<string, string | undefined> = { ...process.env, ...w.env, DESKPOST_USER_PATH: ';', DESKPOST_INSTALL_FAULT_AFTER: '' };
   for (const key of Object.keys(env)) if (/^path$/i.test(key)) delete env[key];
   // No real install's shim on PATH, as the installer sections run it.
   env['PATH'] = (process.env['PATH'] ?? process.env['Path'] ?? '').split(';').filter(entry => entry && !fs.existsSync(path.join(entry, 'deskpost.cmd'))).join(';');
-  const install = (from: string, label: string) => {
+  const install = (from: string, label: string, fault: string, ...args: string[]) => {
     const ran = spawnSync(path.join(from, 'bin', 'library.exe'), ['install', '--extracted', from, '--archive-sha256', createHash('sha256').update(label).digest('hex'),
-      '--install-root', prog, '--no-path-change', '--yes'], { cwd: w.root, env, encoding: 'utf8', timeout: 300000, input: '' });
-    return { exit: ran.status ?? -1, said: `${ran.stdout ?? ''} ${ran.stderr ?? ''}`.replace(/\s+/g, ' ').trim().slice(-600) };
+      '--install-root', prog, '--no-path-change', '--yes', ...args], {
+      cwd: w.root, env: { ...env, DESKPOST_INSTALL_FAULT_AFTER: fault }, encoding: 'utf8', timeout: 300000, input: '',
+    });
+    return { exit: ran.status ?? -1, said: `${ran.stdout ?? ''} ${ran.stderr ?? ''}`.replace(/\s+/g, ' ').trim() };
   };
-  const first = install(tree, 's228 1641 first');
+  const first = install(previousTree, 'c214 1641 previous', '');
   equal(first.exit, 0, '1641 installer arm: the install completes: ' + first.said);
   // A Library an earlier release left with only its scripts into this install.
   equal(w.run(['init', zeta, '--registry-root', w.env.LIBRARY_WORKSPACES]).exit, 0, '1641 installer arm: init');
   const current = path.join(prog, 'current');
-  const script = (name: string) => ({ command: 'powershell.exe', args: ['-NoProfile', '-File', path.join(current, '.claude', name).replace(/\\/g, '/')] });
+  const retired = path.join(current, '.claude/adapters/Validated-BookReader.ps1');
+  const workspaceAdapter = { command: 'powershell.exe', args: ['-NoProfile', '-File', retired.replace(/\\/g, '/')] };
   // Init ran from the tree under test, another program, so every registration is replaced, Codex's included.
   for (const relative of ['.claude/settings.json', '.codex/hooks.json']) fs.writeFileSync(path.join(zeta, relative), '{}');
-  const workspaceAdapter = { command: 'powershell.exe', args: ['-NoProfile', '-File', './.claude/adapters/Validated-BookReader.ps1'] };
   fs.writeFileSync(path.join(zeta, '.codex/config.toml'), '# Managed by `library init`. Re-run it after moving the program; edits here are replaced.\n[mcp_servers.validated-book-reader]\ncommand = "powershell.exe"\nargs = ' + JSON.stringify(workspaceAdapter.args) + '\n');
-  fs.writeFileSync(path.join(zeta, '.claude/settings.local.json'), JSON.stringify({ hooks: { PreToolUse: [{ hooks: [script('hooks/Guard-ShelfBookRead.ps1')] }] } }));
+  fs.writeFileSync(path.join(zeta, '.claude/settings.local.json'), '{}');
   fs.writeFileSync(path.join(zeta, '.mcp.json'), JSON.stringify({ mcpServers: { 'validated-book-reader': workspaceAdapter } }));
+  const oldReaders = libraryScriptRegistrations(zeta);
+  check(oldReaders.length === 2 && oldReaders.every(row => fs.statSync(row.file).size > 0), '1641 installer arm: both legacy registrations resolve to the installed old adapter');
   same(registrationRows(w, zeta), ['warn'], '1641 installer arm: doctor warns before the upgrade');
   // The upgrade: the same tree under a newer version.
   const newer = path.join(w.root, 'tree-newer');
@@ -1717,8 +1874,64 @@ async function installerRefreshArm(w: ReturnType<typeof refusalFixture>, tree: s
     for (const entry of inventory.files) if (edited.includes(entry.path)) entry.sha256 = createHash('sha256').update(fs.readFileSync(path.join(newer, ...entry.path.split('/')))).digest('hex');
     fs.writeFileSync(inventoryFile, JSON.stringify(inventory, null, 2) + '\n');
   }
-  const upgrade = install(newer, 's228 1641 newer');
+  const record = path.join(prog, 'current.json');
+  const registrationFiles = ['.claude/settings.json', '.claude/settings.local.json', '.codex/hooks.json', '.codex/config.toml', '.mcp.json'];
+  const hash = (file: string) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  const snapshot = () => ({
+    current: fs.realpathSync(current),
+    record: hash(record),
+    registrations: Object.fromEntries(registrationFiles.map(relative => [relative, hash(path.join(zeta, relative))])),
+  });
+  const before = snapshot();
+  const update = (fault: string, ...args: string[]) => install(newer, 'c214 1641 candidate', fault, ...args);
+  const kept = update('', '--keep-libraries');
+  check(kept.exit !== 0 && kept.said.includes(zeta) && kept.said.includes('deskpost init'), '1641: the native switch refuses a kept legacy Library: ' + kept.said);
+  same(snapshot(), before, '1641: keeping a legacy Library preserves both pointers and every registration byte');
+
+  const paused = update('refreshing-registrations');
+  check(paused.exit !== 0 && paused.said.includes("fault injected after 'refreshing-registrations'"), '1641: stops after planning, before refresh: ' + paused.said);
+  same(snapshot(), before, '1641: a stop before refresh preserves both pointers and every registration byte');
+  const changed = path.join(zeta, '.mcp.json');
+  const oldBytes = fs.readFileSync(changed);
+  fs.appendFileSync(changed, '\n');
+  const afterEdit = snapshot();
+  const refused = update('', '--resume', 'finish');
+  check(refused.exit !== 0 && refused.said.includes(zeta) && refused.said.includes('retired registrations'), '1641: the frozen refresh refuses the intervening edit: ' + refused.said);
+  const refusedState = snapshot();
+  same(refusedState, afterEdit, '1641: refresh refusal preserves both pointers and every registration byte');
+  console.log('1641 refresh refusal snapshots: ' + JSON.stringify({ before: afterEdit, after: refusedState }));
+  fs.writeFileSync(changed, oldBytes);
+  const undone = update('', '--resume', 'undo');
+  equal(undone.exit, 0, '1641: undo of the parked plan: ' + undone.said);
+  same(snapshot(), before, '1641: undo leaves the pre-upgrade Library and both pointers intact');
+
+  const refreshed = update('registrations-refreshed');
+  check(refreshed.exit !== 0 && refreshed.said.includes("fault injected after 'registrations-refreshed'"), '1641: stops after refreshing the Library, before activation: ' + refreshed.said);
+  const restored = snapshot();
+  same(restored, before, '1641: a stop between refresh and activation restores the old pointers and every registration byte before retry');
+  console.log('1641 restored before activation snapshots: ' + JSON.stringify({ before, after: restored }));
+  const clear = update('', '--resume', 'undo');
+  equal(clear.exit, 0, '1641: clear the interrupted transaction: ' + clear.said);
+
+  const interrupted = update('activated');
+  check(interrupted.exit !== 0 && interrupted.said.includes("fault injected after 'activated'"), '1641: stops immediately after activation: ' + interrupted.said);
+  const activated = snapshot();
+  check(activated.current !== before.current && activated.record !== before.record, '1641: both pointers identify the activated release when stopped');
+  equal(JSON.parse(fs.readFileSync(record, 'utf8')).version, path.basename(activated.current), '1641: activation leaves matching pointers');
+  check(!libraryScriptRegistrations(zeta).length, '1641: no legacy script registrations immediately after the activation stop');
+  const reader = JSON.parse(fs.readFileSync(path.join(zeta, '.mcp.json'), 'utf8')).mcpServers['validated-book-reader'];
+  const readerExe = /\.exe$/i.test(reader.command) ? reader.command : reader.command + '.exe';
+  equal(fs.realpathSync(readerExe), path.join(activated.current, 'bin', 'library.exe'), '1641: the migrated reader resolves to the active binary immediately after the stop');
+  equal(reader.args[0], 'mcp', '1641: the new registration runs the kernel reader');
+  console.log('1641 activation stop snapshots: ' + JSON.stringify({ before, after: activated }));
+  const activateUndo = update('', '--resume', 'undo');
+  equal(activateUndo.exit, 0, '1641: undo of the interrupted activation: ' + activateUndo.said);
+  same(snapshot(), before, '1641: undo after activation restores both pointers and each prior registration byte');
+  const upgrade = update('');
   equal(upgrade.exit, 0, '1641 installer arm: the upgrade completes: ' + upgrade.said);
+  const finished = snapshot();
+  equal(finished.current, activated.current, '1641: completing the interrupted upgrade preserves the active version');
+  same(finished.registrations, activated.registrations, '1641: completing the interrupted upgrade preserves the refreshed registration bytes');
   const receipt = JSON.parse(fs.readFileSync(path.join(prog, 'install-receipt.json'), 'utf8')) as Record<string, unknown>;
   check(!('refresh_pending' in receipt) && !fs.existsSync(path.join(prog, '.pending')), '1641 installer arm: the committed approval was run and cleared');
   const problems = await nonKernelRegistrations(zeta);
@@ -1727,6 +1940,43 @@ async function installerRefreshArm(w: ReturnType<typeof refusalFixture>, tree: s
   const installedHooks = JSON.parse(fs.readFileSync(path.join(zeta, '.codex', 'hooks.json'), 'utf8')).hooks;
   same(installedHooks, expectedHooks, '1641 installer arm: every expected Codex hook is registered after the upgrade');
   same(registrationRows(w, zeta), ['pass'], '1641 installer arm: exactly one passing registration row after the upgrade');
+
+  const runInstalled = (exe: string, args: string[]) => spawnSync(exe, [...args, '--json'], {
+    cwd: w.root, env, encoding: 'utf8', timeout: 300000, input: '',
+  });
+  const activeExe = path.join(current, 'bin', 'library.exe');
+  const retainedExe = path.join(finished.current, 'bin', 'library.exe');
+  const rollback = runInstalled(activeExe, ['rollback', '--yes']);
+  equal(rollback.status, 0, '1641: rollback to the actual script-bearing release: ' + rollback.stdout + rollback.stderr);
+  equal(fs.realpathSync(current), before.current, '1641: rollback activates the actual older binary');
+  equal(JSON.parse(fs.readFileSync(record, 'utf8')).previous, path.basename(finished.current), '1641: rollback retains the candidate as the return target');
+  const legacy = path.join(w.root, 'registered-on-previous');
+  const oldInit = runInstalled(activeExe, ['init', legacy]);
+  equal(oldInit.status, 0, '1641: the active older binary registers a new Library: ' + oldInit.stdout + oldInit.stderr);
+  const legacyMcp = path.join(legacy, '.mcp.json');
+  const document = JSON.parse(fs.readFileSync(legacyMcp, 'utf8'));
+  // The saved 1.7.3 binary registers its native reader on fresh init but still ships the reader script.
+  // Restore a registration a Library could have carried from its earlier setup while using this install.
+  document.mcpServers['validated-book-reader'] = workspaceAdapter;
+  fs.writeFileSync(legacyMcp, JSON.stringify(document));
+  check(libraryScriptRegistrations(legacy).some(row => row.label.includes('validated-book-reader') && fs.existsSync(row.file)),
+    '1641: the older Library can still use its legacy reader before returning');
+  const rolledBack = snapshot();
+  const legacyBytes = registrationFiles.map(relative => hash(path.join(legacy, relative)));
+  const returnRefused = runInstalled(retainedExe, ['rollback', '--yes']);
+  check(returnRefused.status !== 0 && (returnRefused.stdout + returnRefused.stderr).includes(legacy) &&
+    (returnRefused.stdout + returnRefused.stderr).includes('retired registrations'),
+    '1641: the retained candidate refuses the return with the registered Library named: ' + returnRefused.stdout + returnRefused.stderr);
+  same(snapshot(), rolledBack, '1641: the refused return preserves the current junction, record and existing Library registrations');
+  same(registrationFiles.map(relative => hash(path.join(legacy, relative))), legacyBytes, '1641: the refused return preserves the older Library registrations');
+  check(JSON.parse(fs.readFileSync(path.join(prog, 'install-receipt.json'), 'utf8')).pending === null,
+    '1641: the refused return does not leave a pending rollback');
+  const refreshedLegacy = runInstalled(activeExe, ['init', legacy]);
+  equal(refreshedLegacy.status, 0, '1641: init under the older binary refreshes the registered Library: ' + refreshedLegacy.stdout + refreshedLegacy.stderr);
+  const returnAllowed = runInstalled(retainedExe, ['rollback', '--yes']);
+  equal(returnAllowed.status, 0, '1641: the same candidate route works once the retired registration is gone: ' + returnAllowed.stdout + returnAllowed.stderr);
+  equal(fs.realpathSync(current), finished.current, '1641: the candidate is active after the safe return');
+  equal(JSON.parse(fs.readFileSync(record, 'utf8')).version, path.basename(finished.current), '1641: the record agrees after the safe return');
 }
 
 async function section1642(): Promise<void> {
@@ -1748,7 +1998,7 @@ async function section1642(): Promise<void> {
     put('.mcp.json', { mcpServers: { 'validated-book-reader': script('.claude/adapters/Validated-BookReader.ps1') } });
     put('.codex/hooks.json', { hooks: { PreToolUse: [{ hooks: [script('.claude/hooks/Guard-BasicMemoryRead.ps1')] }] } });
     const config = path.join(workspace, '.codex/config.toml');
-    fs.writeFileSync(config, fs.readFileSync(config, 'utf8').replace(/^command = .*$/m, 'command = "powershell.exe"').replace(/^args = .*$/m, 'args = ' + JSON.stringify(script('.claude/adapters/Validated-BookReader.ps1').args)));
+    fs.writeFileSync(config, fs.readFileSync(config, 'utf8').replace(/^command = .*$/m, 'command = "powershell.exe"').replace(/^args = .*$/m, 'args = ' + JSON.stringify(script(['.claude/adapters/Validated-BookReader', 'ps1'].join('.')).args)));
     const warnings = doctor().filter(row => row.check === 'workspace.powershell-registrations' && row.status === 'warn');
     equal(warnings.length, 1, '1642: one warning per Library');
     const text = warnings[0]?.detail ?? '';

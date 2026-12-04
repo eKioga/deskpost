@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { crc32, deflateRawSync } from 'node:zlib';
 import { auditRelease, auditTree, readZipEntries, resolveCommit } from '../kernel/src/releaseaudit.ts';
-import { adapterClosure, releaseFiles } from '../kernel/src/releasefiles.ts';
+import { releaseFiles } from '../kernel/src/releasefiles.ts';
 import { psConvertToJson } from '../kernel/src/psjson.ts';
 import { psSortCompare } from '../kernel/src/pssort.ts';
 import { repositoryNeutralEnv } from '../kernel/src/gitenv.ts';
@@ -164,14 +164,7 @@ export function publicTreeFiles(root: string, commit?: string): string[] {
 }
 
 function selectedFiles(root: string): string[] {
-  const selected = new Set(publicTreeFiles(root));
-  const read = (file: string) => {
-    const full = path.join(root, file);
-    return fs.existsSync(full) ? fs.readFileSync(full, 'utf8') : null;
-  };
-  const missing = adapterClosure(read).filter(file => !selected.has(file));
-  if (missing.length) throw new Error('the reader adapter needs files outside the public tree: ' + missing.join(', '));
-  return releaseFiles([...selected], read);
+  return releaseFiles(publicTreeFiles(root));
 }
 
 function releaseJson(value: Parameters<typeof psConvertToJson>[0]): string {
@@ -334,14 +327,18 @@ export function compareReleaseZips(published: string, rebuilt: string) {
   return { publishedEntries: original.size, rebuiltEntries: actual.size, differences };
 }
 
-function build({ source, sourceSpelling, destination, bun, targets }: ReturnType<typeof options>) {
-  const host = ({ win32: 'win', darwin: 'macos', linux: 'linux' } as Record<string, string>)[process.platform] + '-' + process.arch;
-  const bunVersion = run(bun, ['--version'], source).trim();
+export function requireReleaseBun(executable: string, bunVersion: string): void {
   const parts = /^\d+\.\d+\.\d+(?:\.\d+)?$/.test(bunVersion) ? bunVersion.split('.').map(Number) : [];
   const [major = 0, minor = 0, patch = 0] = parts;
   if (major < 1 || (major === 1 && (minor < 4 || (minor === 4 && patch < 4)))) {
-    throw new Error('Bun ' + bunVersion + ' is unsupported; a release requires Bun 1.4.4 or later');
+    throw new Error(`Bun at ${executable} reported '${bunVersion}'; a release requires Bun 1.4.4 or later to exclude compromised certificate roots.`);
   }
+}
+
+function build({ source, sourceSpelling, destination, bun, targets }: ReturnType<typeof options>) {
+  const host = ({ win32: 'win', darwin: 'macos', linux: 'linux' } as Record<string, string>)[process.platform] + '-' + process.arch;
+  const bunVersion = run(bun, ['--version'], source).trim();
+  requireReleaseBun(bun, bunVersion);
   const absolute = (file: string) => process.platform === 'win32' ? file.toLowerCase() : file;
   const relative = path.relative(absolute(source), absolute(destination));
   if (!relative || (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative))) {

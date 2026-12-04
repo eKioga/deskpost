@@ -143,7 +143,7 @@ Two refusals, deliberately different, each naming its own fix:
 
 | State | What it means | What it says |
 | --- | --- | --- |
-| `unset` | `LIBRARY_SEAT` is not set | Start work with `tools/Start-LibrarySeat.ps1 -Seat <name>` |
+| `unset` | `LIBRARY_SEAT` is not set | Start work with `deskpost seat start <name>` |
 | `malformed` | not a valid seat slug | what a seat name looks like |
 | `unknown` | a valid name, no such seat | the seats that do exist, and how to create this one |
 
@@ -289,8 +289,8 @@ between them. A third is not a route the reader takes: the SessionStart hook cal
 
 | Route | Use it when | Who holds the claim |
 | --- | --- | --- |
-| `tools/Start-LibrarySeat.ps1 -Seat <name>` | you are starting the agent, from a terminal | the launcher itself, in-process, for the life of the session it started |
-| `tools/Enter-LibrarySeat.ps1 -Seat <name>` | the conversation has already started and has no seat | a **claim holder** the helper spawns, which outlives the helper and dies with the agent |
+| `deskpost seat start <name>` | you are starting the agent, from a terminal | the launcher itself, in-process, for the life of the session it started |
+| `deskpost seat enter <name>` | the conversation has already started and has no seat | a **claim holder** the helper spawns, which outlives the helper and dies with the agent |
 | the SessionStart hook, on a **resumed** conversation | never typed; it happens | the same claim holder — the hook calls the helper above and holds no rule of its own |
 
 **With no `-Seat`, the launcher is a picker** *(2026-09-10, `PLAN-seat-launch.md` step 12)*. It is the
@@ -715,7 +715,7 @@ inert-and-invisible is how a workspace stays broken.
 | `state` | What it means | What clears it |
 | --- | --- | --- |
 | `ok` | registered, with its Desk directory present | — |
-| `desk-missing` | registered, no directory: the Desk is gone and the seat is **not** retired | `tools/Retire-Seat.ps1 -Seat <name>`, which works on a seat whose Desk files are gone |
+| `desk-missing` | registered, no directory: the Desk is gone and the seat is **not** retired | `deskpost seat retire <name> --preflight`, which works on a seat whose Desk files are gone |
 | `unregistered` | a directory no registry entry names: nothing can enter, retire or reset it | copy what you need out of it and remove it, or restore the registry entry |
 
 `faults` carries one worded sentence per problem, each naming its route, and an archive directory
@@ -991,8 +991,8 @@ session without a claim still sees what is open.
 
 ## The contract, in one table
 
-*(Added 2026-09-10. Checked by `seats.contract-table-matches-code`, which compares every column
-against the declaration it renders, in both directions.)*
+*(Historical record from 2026-09-10. The former `seats.contract-table-matches-code` check
+compared the table against the declarations in both directions.)*
 
 **This table is a rendering, not a second authority.** Four declarations in the code decide what is
 in it — `Get-RegistryLockedHelpers`, `Get-ClaimGatedHelpers`, `Get-TopicLockedHelpers` and
@@ -1000,7 +1000,8 @@ in it — `Get-RegistryLockedHelpers`, `Get-ClaimGatedHelpers`, `Get-TopicLocked
 helper they name is missing a row, or if the test a row cites is not a registered check. That
 matters more here than anywhere else in this document: **the registry-lock rule was restated in
 prose four times and all four were wrong for four helpers**, with the gate green throughout. The
-narrative of how that happened is the next section but one; this is what is true now.
+narrative of how that happened is the next section but one. The table records the earlier
+PowerShell implementation.
 
 | Helper | Cross-seat: asserts the registry lock | Needs a live claim | Writes topic ownership | Creates a seat | Proved by |
 | --- | --- | --- | --- | --- | --- |
@@ -1140,8 +1141,8 @@ it shipped on that day.
 
 **Reset quarantines; it does not delete.** Each target is atomically renamed into
 `internal/notebook-reset-quarantine/<seat>-<stamp>/` with a journal beside it, the scaffold is
-rebuilt, and restoring and purging are separate approved operations — real ones since 2026-09-10,
-`tools/Restore-NotebookQuarantine.ps1` and `tools/Remove-NotebookQuarantine.ps1`. A metadata journal was the first design and
+rebuilt, and `deskpost reset restore` recovers the material after approval. The separate
+quarantine purge introduced on 2026-09-10 is retired. A metadata journal was the first design and
 round 1 killed it: JSON cannot restore files after `Remove-Item -Recurse`, so recoverability has to
 be a property of the **move**. The repository already used this shape at
 `internal/shelf-delete-staging`.
@@ -1246,7 +1247,14 @@ the run is left in place and reported, rather than moved on an approval that des
 
 ### The recovery routes, and why a purge is not tidying
 
-*(2026-09-10. Pinned by `recovery.routes`.)*
+Use `deskpost reset restore --list` to inspect quarantines and
+`deskpost reset restore --quarantine <name> --preflight` to preview recovery. After approval,
+apply with `--plan-id <id>`. Quarantine purge, retirement-record purge and retired Desk restore
+are retired.
+
+### Recovery procedures on 2026-09-10
+
+*(Historical record pinned by `recovery.routes`.)*
 
 Both stores this model sets material aside in — `internal/notebook-reset-quarantine/` and
 `internal/seat-archive/` — were **write-only** until now. The reset reported material as
@@ -1259,7 +1267,7 @@ exist. Four routes close that, each with the preflight, exact `plan_id` and one 
 | --- | --- | --- |
 | Put quarantined topics back | `tools/Restore-NotebookQuarantine.ps1` | n/a — additive |
 | Destroy a quarantine | `tools/Remove-NotebookQuarantine.ps1` | **no** |
-| Put a retired seat's Desk back | `tools/Start-LibrarySeat.ps1 -RestoreDeskFromArchive` | n/a — additive |
+| Put a retired seat's Desk back | `tools/Start-LibrarySeat.ps1 -RestoreDeskFromArchive <archive>` | n/a — additive |
 | Destroy a retirement record | `tools/Remove-SeatArchive.ps1` | **no** |
 
 **A restore always meets an ownership row, and the row is not necessarily still the right one.** The
