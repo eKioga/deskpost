@@ -51,3 +51,15 @@ does not certify the deferred sections; runners cover those, and this unit retai
 push tier before landing. Estimated work is a selection policy, not a wall-clock deadline: smoke
 and changed-section tests always run to their existing limits. New failures found in use become
 fix items rather than reasons to add another measuring round.
+
+## Amendment of 2026-12-04
+
+A changed installer runs its install sections in the commit tier (s248, PLAN-release-path r6 D5 option A,
+train item `rp-u4-installer-sections`). A row of `tools/check-map.json` may carry `kept`, the sections a commit of a
+matching path always runs: `install.sh` keeps 149 and 1614, and `install.ps1` keeps 110, the one section that reads
+its committed text (no section executes it). The selection carries them as `keptSections`. Above the work budget the
+hook runs the smoke sections and the changed sections the Decision names, budgeted as before, and then the kept
+sections, so keeping them defers no changed section. The kept sections are never left to the runners, also when the
+commit selects every section, and the hook's line names them. Each kept section's own prerequisites and run limit
+still apply: 149 and 1614 skip without a working `sh`. Section 1816 fails when an installer keeps no section the suite runs, and when
+a forced bounding drops a kept section. The rest of the Decision is unchanged.

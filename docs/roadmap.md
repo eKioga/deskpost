@@ -29,7 +29,7 @@ The next milestones are listed below.
 
 ## Next
 
-**1.7.4 is released.** Deskpost retires its PowerShell scripts. The only PowerShell file it ships is `install.ps1`, which starts a Windows install from PowerShell. Next are seats working from Webtop and the remaining work for builders sharing the gate.
+**1.7.5 is released.** On Windows, `deskpost hub edit` and `deskpost capture letters` refuse, before anything is written, an inline text the command line may have cut short. Next are seats working from Webtop and the remaining work for builders sharing the gate.
 
 ### Libraries on more than one computer (plan signed off 2026-10-08)
 
@@ -133,13 +133,20 @@ Set aside on purpose, not planned, until real use calls for them again:
 
 ## Released
 
+### 1.7.5: Deskpost stops cut-short Hub and letter writes (released 2026-12-05)
+
+- On Windows, `deskpost hub edit` with an inline `--content`, and `deskpost capture letters` with an inline `--body`, are refused before anything is written when that value is the last argument and holds no line break, unless the command is a preview (`--preflight`) or carries a plan id. The refusal says the value's other lines, and any flag after them, may have been cut, and points to `--content-path <file>`.
+- `deskpost needs-you` no longer tells you to start a seat whose unit is already running: it reads the unit's attempt pages and says the unit is running (naming its attempt page), handed back (with its Outcome), or in an unknown state (naming the page it could not read). Its Reports line names the seat this Library's Postbox assigns to triage them.
+- `deskpost reports list` reads the Reports Book once, `deskpost triage prepare` reads only the Reports Book, and `deskpost hub history` reads only the journals that could belong to the page.
+- Shared writes no longer need a recorded proof of the Basic Memory server's tool list: the connection check now asks only for an opted-in connection to a server offering the Basic Memory 1.0 tool surface, and doctor no longer reports whether that list was proved. A Book write still shows its preview and takes its confirmation, or the upkeep grant for the Book, as before.
+
 ### 1.7.4: Deskpost retires its PowerShell scripts (released 2026-12-02)
 
 - Deskpost removes its PowerShell scripts from the source checkout. The only PowerShell file it ships is `install.ps1`, which starts a Windows install from PowerShell.
 - Windows and Linux check Library registrations before switching versions, so a switch cannot strand a Library using a retired script.
 - On Windows, an interrupted install, upgrade or uninstall can be finished or undone from Command Prompt with `--resume` if `deskpost` is unavailable.
 
-### 1.7.3: Deskpost brings hooks and the Basic Memory reader into its own program (released 2026-12-01)
+### 1.7.3: Deskpost brings hooks and the Basic Memory reader into its own program (released 2026-12-02)
 
 - **Deskpost hooks and Basic Memory reader** now use the Deskpost program on Windows and Linux. Upgrading refreshes the Deskpost registrations in the Libraries that the install serves.
 - **Books, letters and Hubs** show more of their current state. Shared Book search keeps the results it found before a deadline, the Postbox shows waiting deliveries, and Hub status makes pending Kickoffs easier to find.
@@ -431,8 +438,7 @@ Shipped as public commit dffcc6c9b75adb2493a2fdd1a17217b71a46294c, from 52caa76.
 - One yes per Book: `deskpost shared upkeep <book> --seats <seat>` lets the seats you name keep a shared Book up to date without a yes for each write; removing a page, the source list or the Catalog line, making or promoting a Book, and the grant itself still ask you.
 - A new shared Book with `deskpost shared new-book`, or a Book moved from your own collection into the shared one in one previewed step with `deskpost shared promote`; the original is archived, never deleted, and says where it went.
 - Discovery and full-text search find pages in open shared Books, and the Desk and Discovery say who maintains a shared Book.
-- Writing to the shared collection needs a Basic Memory 1.0 server whose tool list Deskpost's proof has recorded; doctor says whether yours has been.
-- For builders: Deskpost's shared writes are built on Basic Memory 1.0's conditional writes, and `tools/bm-proof.mts` records the server it proved.
+- Writing to the shared collection requires an opted-in connection to a Basic Memory 1.0 server. At the 1.6.0 release it also required a recorded proof of the server's tool list. The [amendment to ADR-0089](adr/0089-shared-books-are-written-by-any-library-with-conditional-writes-change-records-and-restore-as-the-guarantee.md#amendment-of-2026-12-04) retires that requirement.
 
 ### 1.5.4: Computer use off by default, and tighter guards (released 2026-11-03)
 

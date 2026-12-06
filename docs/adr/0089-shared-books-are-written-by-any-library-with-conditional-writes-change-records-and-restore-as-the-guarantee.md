@@ -54,3 +54,10 @@ again. The previous text of every shared change is kept on the server, so a wron
 commands, reconcile and the list of changes come with 1.6.0's next unit, and until then `undo` names the restore line
 and refuses. The guarantee rests on the server's documented conditional writes, proven on one server build by the proof,
 not on a proof of atomicity. Removing or archiving a shared Book is not part of this decision (r12 point 6).
+
+## Amendment of 2026-12-04
+
+On 2026-11-11 Eric decided that Deskpost uses Basic Memory without creating projects to prove or probe the server.
+This supersedes the tool-list proof requirement in decision 2. The writer checks the Basic Memory 1.0 tool surface
+when it connects. Conditional writes guard against concurrent changes, and the change record keeps the prior text
+for restore.

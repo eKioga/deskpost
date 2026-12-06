@@ -34,6 +34,24 @@ import { seatIncarnation } from './seatincarnation.ts';
 
 const JOURNAL_SCHEMA = 2;
 
+let journalWriteNotes: Map<string, boolean> | undefined;
+
+export function setJournalWriteNotes(notes?: Map<string, boolean>): void {
+  journalWriteNotes = notes;
+}
+
+export function clearJournalWriteNotes(notes?: Map<string, boolean>): void {
+  if (journalWriteNotes === notes) journalWriteNotes = undefined;
+}
+
+/** A false value is an attempt without a completed write to that path. */
+export function noteJournalWrite(file: string, write: () => void): void {
+  const notes = journalWriteNotes;
+  if (notes && !notes.has(file)) notes.set(file, false);
+  write();
+  notes?.set(file, true);
+}
+
 /** Lowercase, because NTFS is case-insensitive and a caller spelling one `_Catalog.md` means it. */
 const RENDERED_INDEX_FILE_NAMES = ['_master-index.md', '_catalog.md'];
 
@@ -117,7 +135,8 @@ export function writeBookJournal(options: {
   };
   // NOT ATOMIC, AND THAT MATCHES THE ORIGINAL. `Write-BookJournal` writes the file directly; the
   // journal is created once, under the Book's lock, at a name nothing else can collide with.
-  fs.writeFileSync(journalPath, psConvertToJson(journal), { encoding: 'utf8' });
+  const body = psConvertToJson(journal);
+  noteJournalWrite(journalPath, () => fs.writeFileSync(journalPath, body, { encoding: 'utf8' }));
   return { journalPath, entryCount: entries.length };
 }
 
@@ -226,7 +245,8 @@ export function undoBlock(workspace: string, options: UndoBlockOptions): PsJsonV
 export function addUndoBlock(journalPath: string, block: PsJsonValue): void {
   const journal = JSON.parse(fs.readFileSync(journalPath, 'utf8').replace(/^﻿/, '')) as Record<string, PsJsonValue>;
   journal['undo'] = block;
-  writeAtomicBytes(journalPath, Buffer.from(psConvertToJson(journal), 'utf8'));
+  const bytes = Buffer.from(psConvertToJson(journal), 'utf8');
+  noteJournalWrite(journalPath, () => writeAtomicBytes(journalPath, bytes));
 }
 
 /** The eight hex characters `[guid]::NewGuid().ToString('N').Substring(0, 8)` produces. */

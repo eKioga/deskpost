@@ -227,6 +227,7 @@
       "kernel/src/triage.ts"
     ],
     "1473": [
+      "kernel/src/hubhistory.ts",
       "kernel/src/triageinventory.ts"
     ],
     "1474": [

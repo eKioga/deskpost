@@ -1016,26 +1016,6 @@ export async function runPool<T>(items: PoolItem<T>[], slots: number, signal: Ab
   if (error !== null) throw error;
   return results;
 }
-/** The -Fast roster as gate.fast-roster-matches-suites reads it: the one foreach's array under the bare if ($Fast),
- * whose AST check proves it equals every registration in the else arm. A reshaped branch throws, never an empty list. */
-export function fastRoster(runnerSource: string): string[] {
-  const found = /^if \(\$Fast\) \{\r?\n\s*foreach \(\$name in @\(([^)]*)\)\) \{/m.exec(runnerSource);
-  if (!found) throw new Error('the -Fast roster is not where gate.fast-roster-matches-suites reads it (the foreach under the bare if ($Fast))');
-  const names = [...found[1]!.matchAll(/'([^']+)'/g)].map((match) => match[1]!);
-  if (!names.length) throw new Error('the -Fast roster is empty');
-  const twice = names.filter((name, index) => names.indexOf(name) !== index);
-  if (twice.length) throw new Error(`the -Fast roster names ${twice.join(', ')} more than once`);
-  return names;
-}
-/** The pool's suite list against the roster a -Fast run reported: empty when they are equal both ways. */
-export function rosterProblems(pool: readonly string[], reported: readonly string[]): string[] {
-  const problems: string[] = [];
-  const unrun = reported.filter((name) => !pool.includes(name));
-  const extra = pool.filter((name) => !reported.includes(name));
-  if (unrun.length) problems.push(`the -Fast run reports ${unrun.join(', ')}, which the pool does not run`);
-  if (extra.length) problems.push(`the pool runs ${extra.join(', ')}, which the -Fast run does not report`);
-  return problems;
-}
 export async function run(options: Options, wait: GateWait | null = null): Promise<number> {
   // The suite's sections and its lane files' (kickoffs/s210 row 2): a fixture suite with no lanes folder is read alone.
   const policy = applyPlatformSkips(sectionNumbers(suiteText(options.suite)), suiteSkips(options));

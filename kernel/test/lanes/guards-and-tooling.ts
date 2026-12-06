@@ -843,6 +843,39 @@ async function section1816(): Promise<void> {
     const hugeTimes = {...times, sections:Object.fromEntries(inventory.map(n => [n, 500]))};
     put('kernel/test/section-times.json', JSON.stringify(hugeTimes));
     check(own.some(n => boundedCommitSelection(root, chosen, 2).selection.sections.includes(n)), '1816: at least one changed section even if indivisible cost exceeds budget');
+    // KEPT INSTALLER SECTIONS (rp-u4, kickoffs/s248): the real map keeps sections for each installer, they exist, and no
+    // bounding drops them. The names are joined so this section does not join the installers' own name search.
+    const select = await import(pathToFileURL(path.join(PROGRAM_ROOT, 'tools/section-select.mts')).href);
+    const [legacy, ...lanes] = select.sectionSources((file: string) => fs.readFileSync(path.join(PROGRAM_ROOT, file), 'utf8'));
+    const realInventory = [legacy, ...lanes].flatMap((source: {text: string}) => select.sectionRanges(source.text).map((range: {section: number}) => range.section));
+    const keptFor = (file: string) => select.selectSections({changed:[file], selftestHunks:[], selftestText:legacy.text,
+      laneSources:lanes.map((lane: {file: string; text: string}) => ({...lane, hunks:[]})), covers:{schema:1, about:'fixture', sections:{}}}) as {sections: number[]; keptSections?: number[]};
+    const installers = [['install', 'sh'].join('.'), ['install', 'ps1'].join('.')];
+    const allKept = installers.flatMap(file => keptFor(file).keptSections ?? []);
+    // Numbers above the frozen legacy ones (820) live in a lane file, as in the real suite.
+    const guards = (numbers: number[]) => [...new Set(numbers)].sort((a, b) => a - b).map(n => `if (selected(${n})) {}`).join('\n');
+    put('kernel/test/selftest.ts', guards([...inventory, ...allKept.filter(n => n <= 820)]));
+    put('kernel/test/lanes/notebook-and-install.ts', guards(allKept.filter(n => n > 820)));
+    for (const file of installers) {
+      const picked = keptFor(file) as {all: boolean; sections: number[]; keptSections?: number[]}, kept = picked.keptSections ?? [];
+      check(kept.length > 0, `1816: ${file} maps to no kept section in tools/check-map.json`);
+      check(kept.every(n => realInventory.includes(n) && (picked.all || picked.sections.includes(n))), `1816: ${file} keeps sections the suite does not run: ${kept.join(', ')}`);
+      // Forced bounding: every section selected, each far over budget; the fixture inventory holds these numbers.
+      for (const forced of [{...chosen, all:true, sections:[], keptSections:kept}, {...chosen, keptSections:kept}]) {
+        const bounded = boundedCommitSelection(root, forced, 2);
+        check(kept.every(n => bounded.selection.sections.includes(n)), `1816: forced bounding dropped kept sections of ${file}: ran ${bounded.selection.sections.join(', ')}`);
+        check(bounded.line?.includes(`kept: ${kept.join(', ')}`) === true, `1816: the bounded line does not name ${file}'s kept sections: ${bounded.line}`);
+      }
+    }
+    const shKept = keptFor(['install', 'sh'].join('.')).keptSections ?? [];
+    check(shKept.includes(149) && shKept.includes(1614), `1816: the shell installer keeps 149 and 1614: ${shKept.join(', ')}`);
+    // Keeping sections never defers a changed section the bound would run without them (the s248 self-review's Must).
+    put('kernel/test/section-times.json', JSON.stringify(times));
+    const ownRan = (keptSections?: number[]) => boundedCommitSelection(root, {...chosen, keptSections}, 2).selection.sections.filter((n: number) => own.includes(n) && !allKept.includes(n));
+    same(ownRan(allKept), ownRan(undefined), '1816: kept sections displace no changed section');
+    let refused = '';
+    try { boundedCommitSelection(root, {...chosen, keptSections:[401]}, 2); } catch (error) { refused = String(error); }
+    check(!allKept.includes(401) && /keeps missing sections: 401/.test(refused), `1816: a kept section the suite lacks is refused: ${refused}`);
   } finally { fs.rmSync(root, {recursive:true, force:true}); }
 }
 
@@ -3945,7 +3978,8 @@ async function section1969(): Promise<void> {
 }
 
 // --- 1970. codex.project-access-config: an absolute .ps1 a generated Codex hook names must be a file; a directory of that name is
-// red (kickoffs/s224-r3 row 2; the PowerShell check used Test-Path -PathType Leaf), and a real file is not.
+// red (kickoffs/s224-r3 row 2; the PowerShell check used Test-Path -PathType Leaf), and a real file is not. A reader binding
+// that still runs the retired PowerShell adapter is red (desk/ps-leftovers).
 async function section1970(): Promise<void> {
   const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
   const { pathToFileURL } = await import('node:url');
@@ -3993,24 +4027,17 @@ async function section1970(): Promise<void> {
       fs.writeFileSync(configFile, config.replace(/^args .*$/m, 'args = ' + JSON.stringify(args)));
       return checks.codexProjectAccessConfig(root);
     };
-    const legacy = await runReader(legacyArgs);
-    check(legacy.status === 'pass', '1970: the checkout legacy reader is valid: ' + legacy.detail);
+    // The PowerShell reader adapter is retired (c214): a binding that still runs it is red even when the file is there,
+    // and the fault names the remedy.
     const rejectReader = async (label: string, args: string[]) => {
       const outcome = await runReader(args);
-      check(outcome.status === 'fail' && outcome.detail.includes('validated-book-reader'), '1970: rejects ' + label + ': ' + outcome.detail);
+      check(outcome.status === 'fail' && outcome.detail.includes('validated-book-reader') && outcome.detail.includes('must run the Node checkout reader')
+        && outcome.detail.includes('--checkout-codex'), '1970: rejects ' + label + ': ' + outcome.detail);
     };
-    const withFile = (file: string) => [...legacyArgs.slice(0, -1), slash(file)];
-    const foreignAdapter = path.join(root, 'another-checkout', '.claude', 'adapters', 'Validated-BookReader.ps1');
-    fs.mkdirSync(path.dirname(foreignAdapter), { recursive: true });
-    fs.copyFileSync(adapter, foreignAdapter);
-    await rejectReader('the missing -File operand', legacyArgs.slice(0, -1));
-    await rejectReader('README.md', withFile(path.join(PROGRAM_ROOT, 'README.md')));
-    await rejectReader('another checkout’s adapter', withFile(foreignAdapter));
+    await rejectReader('the retired legacy reader, its adapter present', legacyArgs);
     await rejectReader('a help invocation', ['-Help', '-File', slash(adapter)]);
     fs.unlinkSync(adapter);
-    await rejectReader('a missing checkout adapter', legacyArgs);
-    fs.mkdirSync(adapter);
-    await rejectReader('a directory at the checkout adapter path', legacyArgs);
+    await rejectReader('the retired legacy reader, its adapter gone', legacyArgs);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 

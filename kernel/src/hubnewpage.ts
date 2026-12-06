@@ -32,6 +32,7 @@ import { programRoot } from './programroot.ts';
 import { kickoffVerdict, parseKickoffNumbering } from './kickoffcheck.ts';
 import { kickoffNameResolver } from './kickoffnames.ts';
 import { localDate } from './localdate.ts';
+import { noteJournalWrite } from './journal.ts';
 
 class HubNewPageRefusal extends Error {}
 
@@ -274,7 +275,8 @@ export function hubNewPage(options: NewPageArguments, workspace: string): Record
       error: errorText,
     };
     fs.mkdirSync(path.dirname(journalPath), { recursive: true });
-    fs.writeFileSync(journalPath, psConvertToJson(journal), { encoding: 'utf8', flag: journalCreated ? 'w' : 'wx' });
+    const body = psConvertToJson(journal);
+    noteJournalWrite(journalPath, () => fs.writeFileSync(journalPath, body, { encoding: 'utf8', flag: journalCreated ? 'w' : 'wx' }));
     journalCreated = true;
   };
 

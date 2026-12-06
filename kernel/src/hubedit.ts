@@ -38,7 +38,7 @@ import { withInlineCutWarning } from './inlinecut.ts';
 import { hubSlug } from './hubslug.ts';
 import { strayControlRefusal } from './controlchars.ts';
 import { localDate } from './localdate.ts';
-import { capturePriorBytes, undoBlock, type UndoPathBefore } from './journal.ts';
+import { capturePriorBytes, noteJournalWrite, undoBlock, type UndoPathBefore } from './journal.ts';
 import { assertInsideRoot } from './pagepath.ts';
 import { seatConversationRecord } from './desk.ts';
 
@@ -1761,7 +1761,8 @@ async function hubEditUnwarned(argv: string[], workspace: string, loadedContent:
     };
     const file = path.resolve(journalPath);
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, psConvertToJson(journal), 'utf8');
+    const body = psConvertToJson(journal);
+    noteJournalWrite(file, () => fs.writeFileSync(file, body, 'utf8'));
   };
 
   // THE LOCK IS TAKEN BEFORE THE FINAL RE-READ AND HELD THROUGH THE JOURNAL, as the oracle holds it.

@@ -14,10 +14,8 @@
  *    one line refuses, before connecting. The two readers below refuse the same way.
  * 2. THE SEAT HOLDS THIS LIBRARY'S CLAIM (item 11, audit B4): a writer acts only for the seat whose live claim it holds,
  *    never on a record's own say-so. The readers (`reconcile`, `changes`) need no seat.
- * 3. A PROVEN FINGERPRINT (item 15). A Library with no Postbox cache has no Library id and cannot record a proof, so it is
- *    refused before connecting. Then one MCP session for the command: its surface must be `bm` and its tool-list
- *    fingerprint the one `tools/bm-proof.mts --record` proved; otherwise one sentence names both and the whole command
- *    that re-proves it (r12 point 7).
+ * 3. A LIBRARY ID AND A BASIC MEMORY 1.0 SESSION. The Postbox cache supplies the Library id for change records.
+ *    The connection must offer the Basic Memory 1.0 tool surface.
  * 4. THE PREVIEW AND ITS plan_id (item 2's gate), from the exact `bm_read` of the note. The plan_id binds the collection,
  *    Book, action, note and both digests; `--user-confirmed` with any other id refuses. A seat this Library granted upkeep
  *    of the Book (item 16, `shared upkeep`) applies add-page, replace-page, catalog-line and sources with `--plan-id`
@@ -62,7 +60,6 @@ import { convertToBookPagePath } from './pagepath.ts';
 import { BOOK_SLUG_PATTERN } from './places.ts';
 import { resolveContentPath } from './contentpath.ts';
 import { strayControlRefusal } from './controlchars.ts';
-import { programRoot } from './programroot.ts';
 import { writeAtomicText } from './fsx.ts';
 import { psConvertToJson } from './psjson.ts';
 import { ownedLines, placeOwnedEntry, withoutLine, splitLocalFrontmatter } from './localcatalog.ts';
@@ -261,7 +258,7 @@ function optedIn(action: SharedAction, workspace: string): Connection {
   return connection;
 }
 
-/** Steps 2 and 3: the seat's claim (a writer only), the Postbox cache, then one session on a proven fingerprint. */
+/** Steps 2 and 3: the seat's claim (a writer only), the Postbox cache, then one session with the Basic Memory 1.0 surface. */
 async function connect(connection: Connection, parsed: ParsedArguments, workspace: string, slug: string, writer: boolean): Promise<Opened> {
   // (a) THE SEAT THAT HOLDS THIS LIBRARY'S CLAIM.
   let seat = '';
@@ -276,28 +273,20 @@ async function connect(connection: Connection, parsed: ParsedArguments, workspac
     if (!seatId) refuse(`The seat ${seat} has no seat_id in this Library's registry, so no change record could name it: see deskpost seat cards. Nothing was written.`);
   }
 
-  // (b) A POSTBOX CACHE, THEN ONE SESSION ON A PROVEN FINGERPRINT.
+  // (b) A POSTBOX CACHE, THEN ONE SESSION ON BASIC MEMORY 1.0.
   const state = postboxCache(workspace).state;
   const libraryId = String(state?.['library_id'] ?? '');
   if (state === null || !UUID.test(libraryId)) {
-    refuse(`This Library has no Postbox yet, so it has no Library id to sign a change record with and cannot record a proof: deskpost postbox setup --url ${connection.url} --preflight. Nothing was written.`);
+    refuse(`This Library has no Postbox yet, so it has no Library id to sign a change record with: deskpost postbox setup --url ${connection.url} --preflight. Nothing was written.`);
   }
   const libraryCard = String(state['library_card'] ?? '');
-  const proven = typeof state['server_tools_proven_fingerprint'] === 'string' ? state['server_tools_proven_fingerprint'] : '';
   let session: McpSession;
   try {
     session = await openServer(connection.url);
   } catch (error) {
     refuse(`Nothing was written. The Basic Memory server did not answer: ${(error as Error).message}`);
   }
-  if (session.surface !== 'bm' || session.toolsFingerprint === null || session.toolsFingerprint !== proven) {
-    const out = `${workspace}/internal/bm-proof/${utcStamp(new Date())}`;
-    refuse(
-      `Shared writes are paused: this server's tool-list fingerprint is ${session.toolsFingerprint ?? 'unreadable'}` +
-        `${session.surface === 'bm' ? '' : ` (its surface is ${session.surface}, not Basic Memory 1.0)`}, the proven one is ${proven || 'none yet'}, ` +
-        `so nothing was written; re-prove it with: node ${programRoot()}/tools/bm-proof.mts --url ${connection.url} --out ${out} --record --workspace ${workspace}`,
-    );
-  }
+  if (session.surface !== 'bm') refuse(`Shared writes require the Basic Memory 1.0 tool surface. This server offers ${session.surface}. Nothing was written.`);
   return { context: { session, project: connection.collection_id, slug }, collection: connection.collection_name || connection.collection_id, seat, seatId, libraryId, libraryCard };
 }
 
@@ -335,7 +324,7 @@ function unsettled(context: Context, what: string, reason: string, recordId: str
  * `ALREADY_EXISTS` answer then means "go and list") and the folder listed again; still absent is unsettled.
  *
  * THE OTHER HALF, FOR LATER WRITERS: a writer that moves a note waits about two seconds after the move before it creates a
- * note at the moved note's old path (`tools/bm-proof.mts`'s S6 pauses the same way). This module moves nothing.
+ * note at the moved note's old path. This module moves nothing.
  */
 async function confirmCreated(context: Context, notePath: string, body: string, recordId: string): Promise<{ text: string; checksum: string }> {
   let listed = await listedRead(context, notePath);

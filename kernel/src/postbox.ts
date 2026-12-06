@@ -48,8 +48,7 @@
  * every session first checks the server offers `bm_list`, `bm_read`, `bm_write`, `bm_move` and `bm_project` (`needTools`):
  * a server that does not is refused in one line naming what it offers and lacks, never recorded as unreachable, and
  * `check` keeps what it offered in the cache (`server_tools`, `server_tools_missing`, `server_tools_utc`, and the tool
- * list's `server_tools_fingerprint`, kickoffs/s178-r2 row 6), which doctor
- * reads. What changed, call by call: `list_directory` is `bm_list`, paged 100 at a time until `has_more` is false (a
+ * list's `server_tools_fingerprint`, kickoffs/s178-r2 row 6). Doctor reports the missing tools. What changed, call by call: `list_directory` is `bm_list`, paged 100 at a time until `has_more` is false (a
  * folder past 50 pages is refused, never acted on in part), and a missing folder still lists empty (measured live on
  * 2026-10-31); a listed file is read by `bm_read` and moved by `bm_move` by its node's `file_path`, with `project` the
  * project's NAME (1.0 does not strip the project's name from a `deskpost/...` permalink when `project` is a UUID), still
@@ -796,17 +795,6 @@ function mutateState(workspace: string, change: (state: Record<string,unknown>)=
   const lock=enterPostboxStateLock(workspace);
   try {const state=readState(workspace);if(state!==null)writeState(workspace,change(state));}
   finally {exitBookLock(lock);}
-}
-
-/**
- * A PROOF'S FINGERPRINT, RECORDED (kickoffs/s178-r2 row 9; PLAN-basic-memory-1-0.md Unit B item 3): `tools/bm-proof.mts
- * --record` writes the measured fingerprint as both the server's and the proven one, when and where the proof's result
- * is, into this Library's Postbox cache and nothing else. False, with nothing written, for a Library with no Postbox.
- */
-export function recordProvenFingerprint(workspace: string, proof: { fingerprint: string; utc: string; result: string }): boolean {
-  if (readState(workspace) === null) return false;
-  updateState(workspace, { server_tools_fingerprint: proof.fingerprint, server_tools_proven_fingerprint: proof.fingerprint, server_tools_proven_utc: proof.utc, server_tools_proven_result: proof.result });
-  return true;
 }
 
 /** The cached Postbox as the Desk and doctor read it: no server is called (plan item 6). */

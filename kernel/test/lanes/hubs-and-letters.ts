@@ -77,6 +77,119 @@ async function letterWorkspace(label: string) {
   return { root, ws, cli, json, capture, file, activity, dispose };
 }
 
+/**
+ * A LIBRARY WHOSE JOURNALS ARE MOSTLY OTHER PAGES' HUB EDITS (kickoffs/s247 rows 1 and 2): Reports in every copy state,
+ * letters, Holding notes, Notebook pages, real journals from hub edit, new-page and close-item, and 1,000 Hub-edit
+ * journals for other pages beside them. The written journals take their writers' shapes (triageinventory.ts
+ * `journalWriter`); a Hub copy's and a publication's names are of no known writer.
+ */
+async function journalLibrary(label: string) {
+  const w = await letterWorkspace(label);
+  try {
+    const { tidyJournalStamp } = await import('../../src/hubtidy.ts');
+    const journals = path.join(w.ws, 'internal', 'publication-journals');
+    const put = (name: string, value: unknown) => {
+      fs.mkdirSync(journals, { recursive: true });
+      fs.writeFileSync(path.join(journals, name), typeof value === 'string' ? value : JSON.stringify(value));
+    };
+    const hex = (seed: string, length: number) => createHash('sha256').update(seed).digest('hex').substring(0, length);
+    equal(w.cli(0, ['desk', 'open', 'book', 'reports', '--location', 'shelf']).exit, 0, `${label}: Reports open`);
+    const report = (title: string): string => {
+      const made = w.json(w.cli(0, ['capture', 'reports', '--local', '--title', title, '--body', 'Fixture report', '--json']));
+      return String(made.page ?? String(made.note_page).replace(/^.*\/wiki\//, ''));
+    };
+    const reportFile = (page: string) => path.join(w.ws, 'shelf', 'reports', 'wiki', page + '.md');
+    const reports = {
+      plain: report('Plain report'), received: report('Received report'), held: report('Held report'),
+      copied: report('Copied report'), drifted: report('Drifted report'), undone: report('Undone report'),
+      incomplete: report('Incomplete report'), done: report('Done report'),
+    };
+    fs.writeFileSync(reportFile(reports.received), fs.readFileSync(reportFile(reports.received), 'utf8').replace('review: pending',
+      'review: pending\nfrom_library_id: 13131313-1313-4313-8313-131313131313\nfrom_library_card: Far Library'));
+    fs.writeFileSync(reportFile(reports.done), fs.readFileSync(reportFile(reports.done), 'utf8').replace('review: pending', 'review: done'));
+    const actions = JSON.stringify([{ kind: 'hold', source: 'holding', source_slug: 'reports', source_page: reports.held, record: 'projects/first/notes/held-review' }]);
+    const plan = w.json(w.cli(0, ['triage', 'batch', '--actions', actions, '--json', '--preflight']));
+    w.json(w.cli(0, ['triage', 'batch', '--actions', actions, '--json', '--user-confirmed', '--plan-id', String(plan.plan_id)]));
+    // Hub copies of Reports, as hubcopy.ts names and writes them: current, drifted, undone, and one that never completed.
+    const copy = (page: string, fields: Record<string, unknown>, sha?: string) => put(`project-first-${hex('copy ' + page, 64)}.json`, {
+      state: 'complete', operation: 'project-copy', project_slug: 'first', error: '', attempted_records: [], ...fields,
+      planned_records: [{ path: `projects/first/${page}.md`, source: `shelf/reports/wiki/${page}.md`,
+        sha256: sha ?? createHash('sha256').update(fs.readFileSync(reportFile(page))).digest('hex') }] });
+    copy(reports.copied, {});
+    copy(reports.drifted, {}, 'ab'.repeat(32));
+    copy(reports.undone, { undone_by: 'fixture-undo' });
+    copy(reports.incomplete, { state: 'incomplete', error: 'fixture failure' });
+    w.capture(0, ['--for', 'second', '--title', 'Letter one']);
+    w.capture(1, ['--for', 'first', '--title', 'Letter two']);
+    equal(w.cli(0, ['desk', 'open', 'book', 'holding', '--location', 'shelf']).exit, 0, `${label}: Holding open`);
+    for (const title of ['Holding one', 'Holding two']) w.json(w.cli(0, ['capture', 'holding', '--title', title, '--body', 'Kept for later', '--json']));
+    const notebook = path.join(w.ws, 'notebook');
+    fs.mkdirSync(path.join(notebook, 'topic'), { recursive: true });
+    fs.writeFileSync(path.join(notebook, 'topic', 'page.md'), '# Copied page\n\nNotebook text.\n');
+    fs.writeFileSync(path.join(notebook, 'topic', 'legacy.md'), '# Legacy page\n\nNotebook text.\n');
+    fs.writeFileSync(path.join(notebook, 'loose.md'), '# Loose page\n\nNotebook text.\n');
+    // A legacy publication record (an attempted Book page with no planned records) names a Notebook page.
+    put(`fixture-${hex('legacy', 64)}.json`, { state: 'candidate', book_slug: 'fixture', error: '', attempted_records: ['books/fixture/wiki/topic/legacy.md'] });
+    // Real Hub journals: edits of _project (sequenced), a new page, a Notebook page put whole into it, and a close.
+    const body = (name: string, text: string) => { const file = path.join(w.root, name); fs.writeFileSync(file, text); return file; };
+    const edit = (args: string[]) => w.json(w.cli(0, ['hub', 'edit', 'first', ...args, '--json']));
+    edit(['--mode', 'add-section', '--section', 'Fixture', '--content-path', body('one.md', 'First line.\n')]);
+    edit(['--mode', 'append-section', '--section', 'Fixture', '--content-path', body('two.md', 'Second line.\n')]);
+    edit(['--mode', 'new-page', '--page', 'notes/n1', '--content-path', body('n1.md', '# N1\n\nNew page.\n')]);
+    edit(['--mode', 'add-section', '--page', 'notes/n1', '--section', 'More', '--content-path', body('more.md', 'More text.\n')]);
+    const replace = ['--mode', 'replace-body', '--page', 'notes/n1', '--content-path', path.join(notebook, 'topic', 'page.md')];
+    const replacePlan = edit([...replace, '--preflight']);
+    edit([...replace, '--user-confirmed', '--plan-id', String(replacePlan.plan_id)]);
+    edit(['--mode', 'append-section', '--section', 'Now', '--content-path', body('now.md', '- [x] Fixture item done\n')]);
+    edit(['--mode', 'close-item', '--section', 'Now', '--match-text', 'Fixture item done']);
+    put(`project-tidy-first-hub-${tidyJournalStamp(new Date('2026-12-01T00:00:00.123Z'))}-${hex('tidy', 8)}.json`, { state: 'complete',
+      operation: 'project-tidy', timestamp_utc: '2026-12-01T00:00:00.123Z', project_slug: 'first', page_path: 'projects/first/_project.md', written_sha256: hex('tidy sha', 64) });
+    // The decoys: other pages' Hub edits, new pages, tidies and closes, each in its writer's shape.
+    const decoy = (name: string, page: string, operation: string, extra: Record<string, unknown> = {}) => put(name, { state: 'complete', operation,
+      timestamp_utc: '2026-12-01T12:00:00Z', project_slug: page.split('/')[1], page_path: page, planned_records: [], error: '',
+      previous_raw: 'Decoy page text. '.repeat(120), ...extra });
+    for (let i = 0; i < 1000; i++) decoy(`project-edit-first-notes-decoy-${i}-20261201-120000-${hex('edit ' + i, 8)}.json`, `projects/first/notes/decoy-${i}.md`, 'project-edit', { sequence: 1000 + i });
+    for (let i = 0; i < 5; i++) {
+      decoy(`project-edit-second-project-20261201-12000${i}-${hex('second ' + i, 8)}.json`, 'projects/second/_project.md', 'project-edit', { sequence: i + 1 });
+      decoy(`project-new-page-first-notes-other-${i}-20261201-120000-${hex('new ' + i, 12)}.json`, `projects/first/notes/other-${i}.md`, 'project-new-page');
+      decoy(`project-tidy-second-hub-20261201-12000${i}123-${hex('tidy ' + i, 8)}.json`, 'projects/second/_project.md', 'project-tidy');
+      decoy(`project-close-second-20261201-12000${i}123-${hex('close ' + i, 8)}.json`, 'projects/second/_project.md', 'project-close-item');
+    }
+    // Two journals that cannot be read: one of no known writer, one a Hub edit of first's _project.
+    put('zz-broken-unknown.json', 'not a journal');
+    put(`project-edit-first-project-20261201-000000-${hex('broken', 8)}.json`, 'not a journal either');
+    return { ...w, journals, reports, reportFile };
+  } catch (error) { await w.dispose(); throw error; }
+}
+
+/** Runs `run` in this process as `seat`, and lists every file it read (relative to `ws`) and how many times it ran Git. */
+async function countedRun<T>(ws: string, seat: string, run: () => T | Promise<T>): Promise<{ value: T; reads: string[]; git: number }> {
+  const { syncBuiltinESMExports } = await import('node:module');
+  const childProcess = (await import('node:child_process')).default as unknown as Record<string, unknown>;
+  const fsObject = fs as unknown as Record<string, unknown>;
+  const reads: string[] = [];
+  let git = 0;
+  const saved = new Map<object, Record<string, unknown>>();
+  const wrap = (target: Record<string, unknown>, name: string, before: (args: unknown[]) => void) => {
+    const original = target[name] as (...args: unknown[]) => unknown;
+    saved.set(target, { ...(saved.get(target) ?? {}), [name]: original });
+    target[name] = function (this: unknown, ...args: unknown[]) { before(args); return original.apply(this, args); };
+  };
+  wrap(fsObject, 'readFileSync', args => reads.push(path.relative(ws, path.resolve(String(args[0]))).replace(/\\/g, '/')));
+  for (const name of ['execFileSync', 'execSync', 'spawnSync', 'spawn', 'execFile', 'exec']) {
+    wrap(childProcess, name, args => { if (/(^|[\\/])git(\.exe)?(\s|$)/i.test(String(args[0]))) git++; });
+  }
+  syncBuiltinESMExports();
+  const priorSeat = process.env['LIBRARY_SEAT'];
+  process.env['LIBRARY_SEAT'] = seat;
+  try { return { value: await run(), reads, git }; }
+  finally {
+    if (priorSeat === undefined) delete process.env['LIBRARY_SEAT']; else process.env['LIBRARY_SEAT'] = priorSeat;
+    for (const [target, names] of saved) Object.assign(target, names);
+    syncBuiltinESMExports();
+  }
+}
+
 async function section1400(): Promise<void> {
   const w = await letterWorkspace('ring-lines');
   try {
@@ -531,6 +644,82 @@ async function section1414(): Promise<void> {
     check(processHelp.exit !== 0 && /(?:deskpost|library) process list/.test(processHelp.stderr) && !processHelp.stderr.includes("''"),
       '1414: process requires an action and names its list route');
   } finally { await w.dispose(); }
+
+  // REPORTS LIST READS THE REPORTS BOOK ONCE (kickoffs/s249 row 1): 100 Reports, 30 of them filed under this seat's name,
+  // each note read once, and the list is exactly the Reports `reports amend` accepts on the same fixture.
+  const { reportsListVerb, reportsVerb } = await import('../../src/capture.ts');
+  const r = await letterWorkspace('s249-reports-list');
+  try {
+    equal(r.cli(0, ['desk', 'open', 'book', 'reports', '--location', 'shelf']).exit, 0, '1414: Reports open for the filing seat');
+    const filed = (who: number) => String(r.json(r.cli(who, ['capture', 'reports', '--local', '--title', `Report ${who}`, '--body', 'Fixture report', '--json'])).page);
+    const notes = path.join(r.ws, 'shelf', 'reports', 'wiki', 'notes');
+    const mine = fs.readFileSync(path.join(notes, path.basename(filed(0)) + '.md'), 'utf8');
+    const theirs = fs.readFileSync(path.join(notes, path.basename(filed(1)) + '.md'), 'utf8');
+    for (const name of fs.readdirSync(notes)) fs.rmSync(path.join(notes, name));
+    // The filing seat's 30: 21 pending and closable, and one of each refusal the check makes (frozen, each triage link,
+    // malformed, an earlier seat of the same name, seatless, another Library's); the other seat's 70 are not this seat's.
+    const frozen: Array<(text: string) => string> = [
+      text => text.replace('review: pending', 'review: done'),
+      text => text.replace('review: pending', 'review: pending\nfiled_to: projects/first/notes/fixed'),
+      text => text.replace('review: pending', 'review: pending\nsuperseded_by: notes/newer'),
+      text => text.replace('review: pending', 'review: pending\nanswered_by: notes/answer'),
+      text => text.replace('review: pending', 'review: pending\nrouted_to: notes/routed'),
+      text => text.replace('review: pending', 'review: pending\nreview: pending'),
+      text => text.replace(/^from_seat_id: .*$/m, 'from_seat_id: ' + '0'.repeat(32)),
+      text => text.replace(/^from_seat: .*\n/m, '').replace(/^from_seat_id: .*\n/m, ''),
+      text => text.replace('review: pending', 'review: pending\nfrom_library_id: 13131313-1313-4313-8313-131313131313'),
+    ];
+    const pages: string[] = [];
+    for (let i = 0; i < 100; i++) {
+      const base = (i < 30 ? mine : theirs).replace(/^captured: .*$/m, `captured: 2026-12-01T06:${String(i % 60).padStart(2, '0')}:00Z`)
+        .replace(/^# .*$/m, `# Fixture report ${i}`);
+      const text = i < frozen.length ? frozen[i]!(base) : base;
+      check(i >= frozen.length || text !== base, `1414: refusal ${i} changes its note`);
+      pages.push(`notes/s249-${String(i).padStart(3, '0')}`);
+      fs.writeFileSync(path.join(notes, `s249-${String(i).padStart(3, '0')}.md`), text);
+    }
+    const listed = await countedRun(r.ws, 'first', () => reportsListVerb([], r.ws));
+    equal(listed.value.refusal, null, '1414: reports list succeeds in process');
+    const noteReads = listed.reads.filter(file => file.startsWith('shelf/reports/wiki/notes/'));
+    equal(noteReads.length, 100, '1414: reports list reads 100 notes: ' + noteReads.length);
+    equal(new Set(noteReads).size, 100, '1414: reports list reads each of the 100 notes once');
+    const value = listed.value.value as Record<string, any>;
+    same(value, r.json(r.cli(0, ['reports', 'list', '--json'])), '1414: the command lists what the verb lists');
+    const listedPages = (value.reports as Array<{ page: string }>).map(report => report.page);
+    same(listedPages, pages.slice(frozen.length, 30), '1414: exactly the filing seat\'s closable Reports are listed');
+    // The negative control: `reports amend` looks each note up and checks it, and accepts exactly the listed ones.
+    const update = path.join(r.root, 's249-update.md');
+    fs.writeFileSync(update, 'A fixture update.\n');
+    const amended = await countedRun(r.ws, 'first', () => pages.filter(page => reportsVerb('amend', [page, '--content-path', update], r.ws).refusal === null));
+    same(amended.value, listedPages, '1414: the list is exactly the Reports amend accepts');
+    // TWO FILES, ONE PAGE (the s249 self-review's Must): on a case-sensitive disk x.MD and x.md are both notes/x, and amend
+    // finds x.MD first, so the list leaves x.md out when x.MD is not closable. A stand-in x.MD, the other seat's, serves
+    // that disk on every platform.
+    fs.writeFileSync(path.join(notes, 's249-collide.md'), mine.replace(/^# .*$/m, '# Collide'));
+    const collide = 'notes/s249-collide', shadow = path.join(notes, 's249-collide.MD');
+    const { syncBuiltinESMExports } = await import('node:module');
+    const fsObject = fs as unknown as Record<string, any>;
+    const readdir = fsObject['readdirSync'], read = fsObject['readFileSync'];
+    const listWith = async (shadowed: boolean) => {
+      try {
+        if (shadowed) {
+          fsObject['readdirSync'] = function (this: unknown, dir: unknown, ...rest: unknown[]) {
+            const items = readdir.call(this, dir, ...rest);
+            return path.resolve(String(dir)) === path.resolve(notes) ? [...items, { name: path.basename(shadow), isFile: () => true }] : items;
+          };
+          fsObject['readFileSync'] = function (this: unknown, file: unknown, ...rest: unknown[]) {
+            return path.resolve(String(file)) === shadow ? theirs : read.call(this, file, ...rest);
+          };
+        }
+        const ran = await countedRun(r.ws, 'first', () => reportsListVerb([], r.ws));
+        return { pages: (ran.value.value as Record<string, any>).reports.map((report: { page: string }) => report.page) as string[], reads: ran.reads };
+      } finally { fsObject['readdirSync'] = readdir; fsObject['readFileSync'] = read; syncBuiltinESMExports(); }
+    };
+    same((await listWith(false)).pages, [...listedPages, collide], '1414: alone, the pending x.md is listed beside the others');
+    const shadowed = await listWith(true);
+    same(shadowed.pages, listedPages, '1414: behind the other seat\'s x.MD, x.md alone is left out, as amend would refuse it');
+    check(['shelf/reports/wiki/notes/s249-collide.MD', 'shelf/reports/wiki/notes/s249-collide.md'].every(file => shadowed.reads.includes(file)), '1414: the list read both files of the page');
+  } finally { await r.dispose(); }
 }
 
 async function section1415(): Promise<void> {
@@ -1930,6 +2119,80 @@ async function section1473(): Promise<void> {
     check((result.holding_notes as Array<{ sha256: string }>).every(note => note.sha256 !== ''), '1473: the listed pending notes keep their hash');
     process.stdout.write('1473 pending inventory milliseconds: ' + measured.map(value => value.ms.toFixed(2)).join(', ') + '\n');
   } finally { await w.dispose(); }
+
+  // READ-ONLY COMMANDS READ ONLY THE JOURNALS THAT CAN NAME THEIR ROWS (kickoffs/s247 row 2), beside 1,000 Hub-edit journals
+  // for other pages: the pending inventory and hub history give what the whole read gives.
+  const { journalWriter } = await import('../../src/triageinventory.ts');
+  const { hubHistory } = await import('../../src/hubhistory.ts');
+  const lib = await journalLibrary('s247-journals');
+  try {
+    const names = fs.readdirSync(lib.journals).filter(name => name.endsWith('.json'));
+    // Each writer's real journal takes the shape its rule names (the list checked against the writers, both ways).
+    const writers = (prefix: string) => names.filter(name => name.startsWith(prefix) && !/decoy|other|second|-20261201-000000-/.test(name)).map(name => journalWriter(name));
+    same(writers('project-edit-first-project-'), Array(3).fill({ writer: 'hub-edit', label: 'first-project' }), '1473: hub edit names its _project journals first-project');
+    same(writers('project-edit-first-notes-n1-'), Array(2).fill({ writer: 'hub-edit', label: 'first-notes-n1' }), '1473: hub edit names notes/n1 first-notes-n1');
+    same(writers('project-new-page-'), [{ writer: 'hub-new-page', label: 'first-notes-n1' }], '1473: new-page names its journal first-notes-n1');
+    same(writers('project-close-'), [{ writer: 'hub-close', label: 'first' }], '1473: close-item names its journal first');
+    same(writers('project-tidy-'), [{ writer: 'hub-tidy', label: 'first-hub' }], '1473: a tidy of _project is first-hub');
+    same(names.filter(name => /^(project-first-|fixture-|zz-)/.test(name)).map(name => journalWriter(name)), Array(6).fill(null),
+      '1473: a Hub copy, a publication and an unknown name are of no known writer');
+    same(['project-edit-notes-' + 'a'.repeat(64) + '.json', 'collection-page-' + 'b'.repeat(64) + '.json'].map(name => journalWriter(name)), [null, null],
+      '1473: a copy for a slug that starts edit-, and a publication to a Book that starts collection-page-, are not taken for those writers');
+
+    // The pending inventory, with Notebook pages: what the whole inventory gives, reading no tidy or close journal.
+    const pendingOf = (full: Record<string, any>) => ({ ...full, pages: [], pages_listed: 'none',
+      holding_notes: full.holding_notes.filter((note: { review: string }) => note.review !== 'done'), holding_notes_listed: 'pending' });
+    const full = triageInventory(lib.ws, 'notebook') as Record<string, any>;
+    const pending = await countedRun(lib.ws, 'first', () => triageInventory(lib.ws, 'notebook', { pendingOnly: true }));
+    same(pending.value, pendingOf(full), '1473: the pending inventory gives the whole inventory\'s counts and pending rows');
+    same([full.known_current_copy_count, full.legacy_copy_record_count, full.unreadable_journals.length], [1, 1, 2],
+      '1473: the fixture has a Notebook copy by hub edit, a legacy copy and two unreadable journals');
+    const journalsRead = (reads: string[]) => reads.filter(file => file.startsWith('internal/publication-journals/')).map(file => path.basename(file));
+    const read = journalsRead(pending.reads);
+    same(read.filter(name => ['hub-tidy', 'hub-close'].includes(journalWriter(name)?.writer ?? '')), [], '1473: with Notebook pages, no tidy or close journal is read');
+    equal(read.length, names.filter(name => !['hub-tidy', 'hub-close'].includes(journalWriter(name)?.writer ?? '')).length, '1473: and every journal that can name a Notebook page is');
+    // With no Notebook pages, only journals of no known writer are read, and only those of them that cannot be read are named.
+    const bare = triageInventory(lib.ws, 'notebook/none') as Record<string, any>;
+    const narrow = await countedRun(lib.ws, 'first', () => triageInventory(lib.ws, 'notebook/none', { pendingOnly: true }) as Record<string, any>);
+    same(narrow.value, { ...pendingOf(bare), unreadable_journals: bare.unreadable_journals.filter((line: string) => line.startsWith('zz-')) },
+      '1473: with no Notebook pages the pending inventory gives the same rows and counts');
+    same(journalsRead(narrow.reads).filter(name => journalWriter(name) !== null), [], '1473: and reads no journal of a known writer');
+    equal(journalsRead(narrow.reads).length, 6, '1473: every journal of no known writer is still read');
+    // The command route gives the same.
+    const ran = lib.cli(0, ['triage', 'inventory', '--pending', '--json']);
+    equal(ran.exit, 0, '1473: the pending command succeeds: ' + ran.stderr);
+    same({ ...JSON.parse(ran.stdout), notebook_scope: undefined }, { ...pending.value, notebook_scope: undefined }, '1473: the command gives the same');
+
+    // Hub history: what parsing every journal gives, in write order, reading only journals that can name the page.
+    const everyJournal = names.flatMap(name => {
+      try { return [{ name, record: JSON.parse(fs.readFileSync(path.join(lib.journals, name), 'utf8')) as Record<string, any> }]; } catch { return []; }
+    });
+    for (const page of ['_project', 'notes/n1']) {
+      const pagePath = `projects/first/${page}.md`;
+      const mine = everyJournal.filter(item => item.record.page_path === pagePath).map(({ record }) => ({ timestamp_utc: record.timestamp_utc ?? null,
+        sequence: Number.isSafeInteger(record.sequence) ? record.sequence : null, operation: record.operation ?? null, mode: record.mode ?? null,
+        state: record.state ?? null, sha256: record.written_sha256 ?? record.proposed_sha256 ?? null }));
+      const byTime = (left: { timestamp_utc: string | null }, right: { timestamp_utc: string | null }) => (left.timestamp_utc ?? '').localeCompare(right.timestamp_utc ?? '');
+      const sequenced = mine.filter(entry => entry.sequence !== null).sort((left, right) => left.sequence - right.sequence);
+      const timed = mine.filter(entry => entry.sequence === null).sort(byTime);
+      const expected: typeof mine = [];
+      while (sequenced.length || timed.length) expected.push((!timed.length || (sequenced.length && byTime(sequenced[0]!, timed[0]!) <= 0) ? sequenced : timed).shift()!);
+      check(expected.some(entry => entry.sequence === null) && expected.some(entry => entry.sequence !== null),
+        `1473: ${page}'s history mixes sequenced and timed entries`);
+      const history = await countedRun(lib.ws, 'first', () => hubHistory(['first', page], lib.ws));
+      const value = history.value.value as Record<string, any>;
+      same(value.entries, expected, `1473: hub history of ${page} gives every entry, in write order`);
+      same(value.unreadable_journals, page === '_project' ? names.filter(name => name.startsWith('zz-') || /project-edit-first-project-20261201-000000-/.test(name)).sort() : ['zz-broken-unknown.json'],
+        `1473: hub history of ${page} names the unreadable journals that can name it`);
+      // The journals that can name the page, by their writers' names as written above, and those of no known writer.
+      const canName = page === '_project' ? ['project-edit-first-project-', 'project-close-first-', 'project-tidy-first-hub-'] : ['project-edit-first-notes-n1-', 'project-new-page-first-notes-n1-'];
+      same([...journalsRead(history.reads)].sort(), names.filter(name => /^(project-first-|fixture-|zz-)/.test(name) || canName.some(prefix => name.startsWith(prefix))).sort(),
+        `1473: hub history of ${page} reads exactly the journals that can name it, each once`);
+      const cli = lib.cli(0, ['hub', 'history', 'first', page, '--json']);
+      equal(cli.exit, 0, '1473: the history command succeeds: ' + cli.stderr);
+      same(JSON.parse(cli.stdout), value, `1473: the history command gives the same for ${page}`);
+    }
+  } finally { await lib.dispose(); }
 }
 
 async function section1474(): Promise<void> {
@@ -4828,6 +5091,58 @@ async function section1591(): Promise<void> {
     check(damaged.problems?.some((problem: string) => problem.includes('deskpost train --json')), '1591: unreadable register names its remedy');
     check(damaged.problems?.every((problem: string) => problem.includes('deskpost')), '1591: all problems name a command');
   } finally { await w.dispose(); }
+
+  // PREPARE READS THE REPORTS BOOK ALONE (kickoffs/s247 row 1): the same pending Report rows the whole inventory gives,
+  // with no letter, Holding note, Notebook page or other journal read and no Git run.
+  const { triagePrepare } = await import('../../src/triage.ts');
+  const { triageInventory } = await import('../../src/triageinventory.ts');
+  const lib = await journalLibrary('s247-prepare');
+  try {
+    const full = triageInventory(lib.ws, 'notebook') as Record<string, any>;
+    const expected = (full.holding_notes as Array<Record<string, any>>).filter(note => note.book === 'reports' && note.review !== 'done');
+    const ran = await countedRun(lib.ws, 'first', () => triagePrepare(lib.ws) as Record<string, any>);
+    const rows = (ran.value.reports as Array<Record<string, any>>).map(({ received, filed_by_this_seat, suspected, train_items, ...row }) => row);
+    same(rows, expected, '1591: prepare gives the pending Report rows the whole inventory gives');
+    const status = (page: string) => expected.find(note => note.page === page)?.copy_status;
+    same([status(lib.reports.plain), status(lib.reports.copied), status(lib.reports.drifted), status(lib.reports.undone), status(lib.reports.incomplete)],
+      ['no-known-copy-record', 'known-current-copy', 'known-copy-drifted', 'undone', 'no-known-copy-record'], '1591: the fixture covers every copy state');
+    equal(expected.length, 7, '1591: seven pending Reports, the done one left out');
+    check(Boolean(expected.find(note => note.page === lib.reports.held)?.held), '1591: the held Report is held');
+    equal(ran.value.reports.find((report: any) => report.page === lib.reports.received)?.received, true, '1591: the received Report is received');
+    // The rows pinned field by field, not only against the shared row builder.
+    const row = (page: string) => (ran.value.reports as Array<Record<string, any>>).find(report => report.page === page) ?? {};
+    const fileSha = (page: string) => createHash('sha256').update(fs.readFileSync(lib.reportFile(page))).digest('hex');
+    same([row(lib.reports.received).from_library_id, row(lib.reports.received).from_library_card], ['13131313-1313-4313-8313-131313131313', 'Far Library'], '1591: the received Report names its Library');
+    equal(row(lib.reports.held).held_record, 'projects/first/notes/held-review', '1591: the held Report names its record');
+    const copyJournal = (page: string) => `project-first-${createHash('sha256').update('copy ' + page).digest('hex')}.json`;
+    same([row(lib.reports.copied).known_projects, row(lib.reports.copied).journals, row(lib.reports.incomplete).journals], [['first'], [copyJournal(lib.reports.copied)], []],
+      '1591: the copy names its Hub and journal; the incomplete one none');
+    same((['plain', 'received', 'held', 'copied', 'drifted', 'undone', 'incomplete'] as const).map(name => row(lib.reports[name]).title),
+      ['Plain report', 'Received report', 'Held report', 'Copied report', 'Drifted report', 'Undone report', 'Incomplete report'], '1591: each row carries its title');
+    check([lib.reports.plain, lib.reports.copied, lib.reports.received].every(page => row(page).sha256 === fileSha(page) && row(page).path === `shelf/reports/wiki/${page}.md`
+      && row(page).book === 'reports' && row(page).review === 'pending' && row(page).from_seat === 'first'), '1591: each row hashes the bytes of its note and names its path, Book and filer');
+    same(Object.keys(row(lib.reports.plain)).sort(), ['book', 'captured', 'copy_status', 'filed_by_this_seat', 'for_seat', 'from_seat', 'journals', 'known_books', 'known_projects',
+      'page', 'path', 'received', 'review', 'sha256', 'suspected', 'title', 'train_items'], '1591: a plain Report row has the base fields');
+    check(full.holding_books.includes('letters') && full.holding_books.includes('holding') && full.page_count >= 3,
+      '1591: the fixture holds letters, Holding notes and Notebook pages: ' + JSON.stringify([full.holding_books, full.page_count]));
+    const outside = ran.reads.filter(file => file.startsWith('notebook/') || (file.startsWith('shelf/') && !file.startsWith('shelf/reports/') && file !== 'shelf/_catalog.md'));
+    same(outside, [], '1591: prepare reads no letter, Holding note or Notebook page');
+    const journalsRead = ran.reads.filter(file => file.startsWith('internal/publication-journals/')).map(file => path.basename(file));
+    // Exactly the journals of no known writer, each once: the four Hub copies (the incomplete one included), the legacy
+    // publication and the unreadable one; no Hub-edit, new-page, tidy, close or collection-page journal.
+    const unknownWriters = fs.readdirSync(lib.journals).filter(name => /^(project-first-|fixture-|zz-)/.test(name)).sort();
+    equal(unknownWriters.length, 6, '1591: the fixture has six journals of no known writer');
+    same([...journalsRead].sort(), unknownWriters, '1591: prepare reads exactly the journals that can name a Report copy, each once');
+    equal(ran.git, 0, '1591: prepare runs no Git');
+    // The negative control: the whole inventory, given the same counter, reads the decoys and runs Git.
+    const whole = await countedRun(lib.ws, 'first', () => triageInventory(lib.ws, 'notebook'));
+    check(whole.reads.filter(file => file.includes('notes-decoy-')).length === 1000 && whole.git > 0, '1591: the counter sees the whole inventory read the decoys and run Git');
+    // No Reports Book: no rows, as the inventory gives none.
+    fs.rmSync(path.join(lib.ws, 'shelf', 'reports'), { recursive: true, force: true });
+    const absent = await countedRun(lib.ws, 'first', () => triagePrepare(lib.ws) as Record<string, any>);
+    same([absent.value.reports, absent.value.report_count], [[], 0], '1591: an absent Reports Book gives no Reports');
+    same((triageInventory(lib.ws, 'notebook') as Record<string, any>).holding_notes.filter((note: any) => note.book === 'reports'), [], '1591: as the inventory gives none');
+  } finally { await lib.dispose(); }
 }
 
 async function section1592(): Promise<void> {

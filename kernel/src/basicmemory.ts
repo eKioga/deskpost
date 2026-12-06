@@ -232,8 +232,7 @@ export function mcpTimeoutMs(): number {
 /**
  * THE SERVER'S TOOL LIST AS ONE FINGERPRINT (kickoffs/s178-r2 row 6; PLAN-basic-memory-1-0.md Unit A item 4): the SHA-256
  * hex of the canonical JSON of the tools, each reduced to `{ name, inputSchema }`, sorted by name, with object keys sorted
- * at every depth. The connection cannot read Basic Memory's version, so shared writes are trusted only on the tool list
- * a proof ran on (`tools/bm-proof.mts`).
+ * at every depth.
  */
 export function toolsFingerprint(tools: unknown[]): string {
   const canonical = (value: unknown): unknown => {

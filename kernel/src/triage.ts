@@ -41,7 +41,7 @@ import { seatIncarnation } from './seatincarnation.ts';
 import { isLocalBackend } from './basicmemory.ts';
 import { deskEntriesForSeat, deskFilePath, resolveSeatName } from './seatdesk.ts';
 import { notebookScope } from './notebooklayout.ts';
-import { triageInventory } from './triageinventory.ts';
+import { pendingCaptureNotes, triageInventory } from './triageinventory.ts';
 import { batchNeedsYes, triageActions, triageBatch } from './triagebatch.ts';
 import { convertToBookPagePath } from './pagepath.ts';
 import { localDate } from './localdate.ts';
@@ -961,14 +961,9 @@ export function triagePrepare(workspace: string): Record<string, PsJsonValue> {
   }
   let notes: Record<string, PsJsonValue>[] | null = null;
   try {
-    let relative = 'notebook';
-    try {
-      relative = notebookScope(workspace, seat, 'read', 'Triage inventory').relative;
-    } catch {
-      // Use the same whole-tree fallback as inventory during a Notebook migration.
-    }
-    const inventory = triageInventory(workspace, relative, { pendingOnly: true, book: 'reports' });
-    notes = inventory['holding_notes'] as Record<string, PsJsonValue>[];
+    // THE REPORTS BOOK ALONE (kickoffs/s247 row 1): the pending inventory read every capture Book, the Notebook and Git to
+    // give these rows; this reads the Reports Book and the journals that can name a copy of one of its notes.
+    notes = pendingCaptureNotes(workspace, 'reports');
   } catch (error) {
     problems.push(`The pending Reports cannot be read (${(error as Error).message}): deskpost triage inventory --pending --book reports names the fault.`);
   }

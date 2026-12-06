@@ -940,12 +940,17 @@ async function section1621(): Promise<void> {
     try {
       const { pathToFileURL } = await import('node:url');
       const module = pathToFileURL(path.join(PROGRAM_ROOT, 'kernel/src/checkpoint.ts')).href;
+      const journalModule = pathToFileURL(path.join(PROGRAM_ROOT, 'kernel/src/journal.ts')).href;
       const script = recovery.put('finish.mjs', `import fs from 'node:fs'; import path from 'node:path';
         import {startWriteLedger,finishWriteLedger,readWriteLedger,checkpointLedger,emptyCheckpoint} from ${JSON.stringify(module)};
+        import {noteJournalWrite} from ${JSON.stringify(journalModule)};
         const [workspace,conversation,args,change,beforeDispatch]=process.argv.slice(2);
         const run=startWriteLedger([...JSON.parse(args),'--workspace',workspace]);
         if(!run) throw Error('Writer did not start');
-        if(change!=='null') {const {file,text}=JSON.parse(change);fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,text);}
+        if(change!=='null') {
+          const {file,text}=JSON.parse(change);fs.mkdirSync(path.dirname(file),{recursive:true});
+          noteJournalWrite(file,()=>fs.writeFileSync(file,text));
+        }
         finishWriteLedger(run,1,beforeDispatch==='true');
         console.log(JSON.stringify({started:run.record.at,entry:readWriteLedger(workspace,conversation).entries.at(-1),gaps:checkpointLedger(emptyCheckpoint(conversation),workspace).ledgerGaps}));`);
       const attempt = (id: string, args: string[], change: { file: string; text: string } | null = null, beforeDispatch = false) => {
@@ -2167,7 +2172,9 @@ async function section1643(): Promise<void> {
 
 async function section1644(): Promise<void> {
   const ledger = await import('../../src/checkpoint.ts');
+  const { noteJournalWrite, setJournalWriteNotes } = await import('../../src/journal.ts');
   const { createHash } = await import('node:crypto');
+  const { pathToFileURL } = await import('node:url');
   const w = refusalFixture('w50-1644-');
   const hash = (body: string) => createHash('sha256').update(body).digest('hex');
   const runFixture = (workspace: string, withLaterWriter: boolean) => {
@@ -2189,16 +2196,16 @@ async function section1644(): Promise<void> {
       const journalPath = path.join(journals, name + '.json');
       const identity = { operation: 'project-edit', mode: 'replace-body', project_slug: 'alpha' };
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(journalPath, JSON.stringify(identity));
+      noteJournalWrite(journalPath, () => fs.writeFileSync(journalPath, JSON.stringify(identity)));
       fs.writeFileSync(file, name);
       if (complete) {
         const undo = { written_by_seat: 'first', paths: [{ path: page, after_sha256: hash(name) }] };
-        fs.writeFileSync(journalPath, JSON.stringify({ ...identity, undo }));
+        noteJournalWrite(journalPath, () => fs.writeFileSync(journalPath, JSON.stringify({ ...identity, undo })));
       }
       return { page, journalPath };
     };
     const earlier = start('writer-a');
-    const { journalPath } = journal('a', !withLaterWriter);
+    journal('a', !withLaterWriter);
     if (!withLaterWriter) {
       const [recovered] = ledger.readWriteLedger(workspace, conversation).entries;
       equal(recovered?.state, 'committed', '1644: sole interrupted writer recovers from its complete journal');
@@ -2206,11 +2213,11 @@ async function section1644(): Promise<void> {
       return;
     }
     const later = start('writer-b');
-    const { ctimeMs, mtimeMs } = fs.statSync(journalPath);
-    const snapshot = [{ path: journalPath, ctimeMs, mtimeMs, hash: hash(fs.readFileSync(journalPath, 'utf8')) }];
+    const writes = new Map<string, boolean>();
+    setJournalWriteNotes(writes);
     const { page } = journal('b', true);
     ledger.finishWriteLedger({ workspace, record: later, receipts: [{ written: true, page_file: page }],
-      journalEvidence: { paths: [journals], snapshot } }, 0);
+      journalEvidence: { paths: [journals], safeAtStart: true, writes } }, 0);
     const entries = ledger.readWriteLedger(workspace, conversation).entries;
     equal(entries.find(entry => entry.entry === earlier.entry)?.state, 'uncertain', '1644: earlier pending writer stays uncertain');
     const finished = entries.find(entry => entry.entry === later.entry);
@@ -2224,6 +2231,178 @@ async function section1644(): Promise<void> {
     runFixture(path.join(w.root, 'later-writer'), true);
     runFixture(path.join(w.root, 'sole-writer'), false);
   } finally { w.dispose(); }
+
+  const fixture = await checkpointFixture('journal-notes');
+  try {
+    const { workspace, env } = fixture;
+    const publications = path.join(workspace, 'internal', 'publication-journals');
+    const shelf = path.join(workspace, 'internal', 'shelf-journals');
+    const claims = path.join(workspace, 'internal', 'checkpoints', 'journal-claims');
+    const foreign = path.join(publications, 'foreign.json');
+    const claimPath = (journal: string) => path.join(claims, hash(path.relative(workspace, journal).split(path.sep).join('/')));
+    const latest = (id: string): import('../../src/checkpoint.ts').LedgerRecord => {
+      const file = path.join(workspace, 'internal', 'checkpoints', 'ledger', id + '.jsonl');
+      return JSON.parse(fs.readFileSync(file, 'utf8').trimEnd().split('\n').at(-1)!);
+    };
+    const claimedBy = (journal: string, id: string) => {
+      const file = claimPath(journal);
+      equal(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null, latest(id).entry, '1644: own claim for ' + id);
+    };
+    const unreadable = path.join(publications, 'old-0.json');
+    for (const directory of [publications, shelf]) {
+      fs.mkdirSync(directory, { recursive: true });
+      for (let index = 0; index < 1000; index++) fs.writeFileSync(path.join(directory, 'old-' + index + '.json'), '{}');
+    }
+
+    const preload = fixture.put('observe-journals.mjs', `import fs from 'node:fs';
+      import path from 'node:path';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { execFileSync } from 'node:child_process';
+      const [publication, shelf, foreign, unreadable] = [${[publications, shelf, foreign, unreadable].map(value => JSON.stringify(value)).join(', ')}];
+      const fault = process.env.JOURNAL_FIXTURE_FAULT;
+      const { readFileSync, readdirSync, writeFileSync, appendFileSync } = fs;
+      let oldReads = 0, listings = 0, injected = false;
+      const tracked = file => file === publication || file === shelf;
+      const ledger = () => /\\b(?:ledgerJournalSnapshot|startWriteLedger|finishWriteLedger)\\b/.test(new Error().stack);
+      fs.readFileSync = function (file, ...args) {
+        if (typeof file === 'string' && tracked(path.dirname(file)) && path.basename(file).startsWith('old-') && ledger()) {
+          oldReads++;
+        }
+        if (file === unreadable && fault === 'unreadable') throw Object.assign(Error('fixture unreadable journal'), { code: 'EACCES' });
+        return readFileSync(file, ...args);
+      };
+      fs.readdirSync = function (file, ...args) {
+        if (tracked(file) && ledger()) listings++;
+        return readdirSync(file, ...args);
+      };
+      const writeForeign = () => {
+        execFileSync(process.execPath, ['-e', 'require("node:fs").writeFileSync(process.argv[1], "{}")', foreign],
+          { windowsHide: true });
+      };
+      fs.appendFileSync = function (file, ...args) {
+        const result = appendFileSync(file, ...args);
+        if (!injected && fault === 'foreign-on-refusal' && String(file).endsWith('.jsonl')) {
+          injected = true;
+          writeForeign();
+        }
+        return result;
+      };
+      fs.writeFileSync = function (file, data, ...args) {
+        if (!injected && typeof file === 'string' && tracked(path.dirname(file)) && file.endsWith('.json')) {
+          injected = true;
+          if (fault === 'foreign-on-write') writeForeign();
+          if (fault === 'partial') {
+            writeFileSync(file, String(data).slice(0, 8), ...args);
+            throw Error('fixture journal write failed part-way');
+          }
+        }
+        return writeFileSync(file, data, ...args);
+      };
+      syncBuiltinESMExports();
+      process.on('exit', () => process.stderr.write('\\nfixture journal reads=' + oldReads + ', listings=' + listings + '\\n'));`);
+    const observed = (id: string, args: string[], exit = 0, fault = '') => {
+      fixture.conversation(id);
+      const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, path.join(PROGRAM_ROOT, 'kernel/src/cli.ts'),
+        ...args, '--workspace', workspace], {
+        cwd: fixture.root, env: { ...process.env, ...env, JOURNAL_FIXTURE_FAULT: fault },
+        encoding: 'utf8', windowsHide: true, timeout: 30000,
+      });
+      equal(result.status, exit, '1644: ' + id + ': ' + result.stderr);
+      if (result.status !== exit) throw Error('1644: ' + id + ': ' + (result.error ?? result.stderr));
+      equal(result.stderr.match(/fixture journal reads=\d+, listings=\d+/)?.[0], 'fixture journal reads=0, listings=0',
+        '1644: only writer and claim reads allowed for ' + id);
+      return result;
+    };
+    const body = fixture.put('body.md', '# Guide\n\nFixture body.\n');
+    const hub = ['hub', 'edit', 'alpha'];
+    const root = path.join(workspace, 'collection/projects/alpha/_project.md');
+    fs.writeFileSync(root, '# Alpha\n\n## Purpose\n\nFixture.\n\n## Now\n\n- [x] Finished.\n\n## Next\n\n## Evidence\n\nOriginal.\n');
+    const append = [...hub, '--mode', 'append-section', '--section', 'Evidence', '--content-path', body];
+    const ordinary = JSON.parse(observed('ordinary', append, 0, 'foreign-on-write').stdout);
+    claimedBy(path.resolve(workspace, ordinary.journal), 'ordinary');
+    check(fs.existsSync(foreign) && !fs.existsSync(claimPath(foreign)), '1644: command does not claim a concurrent writer journal');
+
+    const newPage = JSON.parse(observed('new-page', [...hub, '--mode', 'new-page', '--page', 'notes/guide', '--content-path', body]).stdout);
+    claimedBy(path.resolve(workspace, newPage.journal), 'new-page');
+    const closed = JSON.parse(observed('close-item', [...hub, '--mode', 'close-item', '--section', 'Now', '--match-text', 'Finished.']).stdout);
+    claimedBy(path.resolve(workspace, closed.journal), 'close-item');
+
+    equal(fixture.cli(['shelf', 'new', 'guide', '--title', 'Guide', '--summary', 'Fixture.']).exit, 0, '1644: source Book');
+    equal(fixture.cli(['desk', 'open', 'book', 'guide', '--location', 'shelf']).exit, 0, '1644: open source Book');
+    const oldShelfNames = new Set(fs.readdirSync(shelf));
+    const add = ['book', 'add-page', 'guide'];
+    observed('add-page', [...add, 'guide', '--content-path', body]);
+    const bookJournals = fs.readdirSync(shelf).filter(name => !oldShelfNames.has(name));
+    equal(bookJournals.length, 1, '1644: one new Book journal');
+    if (bookJournals.length === 1) claimedBy(path.join(shelf, bookJournals[0]!), 'add-page');
+    equal(fixture.cli(['book', 'reader-map', 'guide']).exit, 0, '1644: source reader map');
+
+    const explicit = fixture.put('existing-journal.json', '{}');
+    const refresh = ['publish', 'refresh', 'guide', '--title', 'Guide', '--summary', 'Fixture.', '--journal-path', explicit];
+    const preview = fixture.cli([...refresh, '--preflight']);
+    equal(preview.exit, 0, '1644: refresh preview: ' + preview.stderr);
+    const published = JSON.parse(observed('explicit-refresh',
+      [...refresh, '--user-confirmed', '--plan-id', JSON.parse(preview.stdout).refresh_plan_id]).stdout);
+    equal(published.journal_path, explicit, '1644: refresh uses existing explicit journal');
+    claimedBy(explicit, 'explicit-refresh');
+
+    const unaffected = JSON.parse(observed('unreadable-old-file', append, 0, 'unreadable').stdout);
+    claimedBy(path.resolve(workspace, unaffected.journal), 'unreadable-old-file');
+    const refused = [...hub, '--mode', 'append-section', '--section', 'Missing', '--content-path', body];
+    observed('refused', refused, 1);
+    equal(latest('refused').state, 'unchanged', '1644: no attempted journal on refusal');
+    fs.unlinkSync(foreign);
+    observed('refused-concurrent', refused, 1, 'foreign-on-refusal');
+    check(fs.existsSync(foreign), '1644: another writer wrote during refusal');
+    equal(latest('refused-concurrent').state, 'unchanged', '1644: concurrent journal does not make refusal uncertain');
+    const partial = observed('partial', [...add, 'partial', '--content-path', body], 1, 'partial');
+    check(partial.stderr.includes('fixture journal write failed part-way'), '1644: fault interrupted the journal write');
+    equal(latest('partial').state, 'started', '1644: partial journal attempt stays started');
+
+    const oldConversation = process.env.CODEX_THREAD_ID;
+    const oldClaude = process.env.CLAUDE_CODE_SESSION_ID;
+    delete process.env.CLAUDE_CODE_SESSION_ID;
+    const start = (id: string) => {
+      process.env.CODEX_THREAD_ID = id;
+      const run = ledger.startWriteLedger([...hub, '--workspace', workspace]);
+      if (!run) throw Error('1644: no ledger run for ' + id);
+      return run;
+    };
+    const commit = (run: ReturnType<typeof start>) => {
+      run.receipts.push({ written: true, page_file: 'collection/projects/alpha/_project.md' });
+      ledger.finishWriteLedger(run, 1);
+    };
+    try {
+      let run = start('same-name');
+      noteJournalWrite(explicit, () => fs.writeFileSync(explicit, '{"same":true}'));
+      commit(run);
+      equal(latest('same-name').state, 'committed', '1644: written receipt wins over failure code');
+      claimedBy(explicit, 'explicit-refresh');
+
+      run = start('removed');
+      const removed = path.join(publications, 'removed.json');
+      noteJournalWrite(removed, () => fs.writeFileSync(removed, '{}'));
+      fs.unlinkSync(removed);
+      ledger.finishWriteLedger(run, 1);
+      equal(latest('removed').state, 'started', '1644: completed attempt still counts after deleting the journal');
+      run = start('same-process');
+      ledger.finishWriteLedger(run, 1);
+      equal(latest('same-process').state, 'unchanged', '1644: next run has no notes from the last');
+
+      run = start('linked');
+      const link = path.join(publications, 'linked');
+      fs.symlinkSync(shelf, link, process.platform === 'win32' ? 'junction' : 'dir');
+      const linked = path.join(link, 'fixture.json');
+      noteJournalWrite(linked, () => fs.writeFileSync(linked, '{}'));
+      commit(run);
+      check(fs.existsSync(linked) && !fs.existsSync(claimPath(linked)), '1644: linked path never claimed');
+    } finally {
+      if (oldConversation === undefined) delete process.env.CODEX_THREAD_ID;
+      else process.env.CODEX_THREAD_ID = oldConversation;
+      if (oldClaude === undefined) delete process.env.CLAUDE_CODE_SESSION_ID;
+      else process.env.CLAUDE_CODE_SESSION_ID = oldClaude;
+    }
+  } finally { fixture.dispose(); }
 }
 
 /**

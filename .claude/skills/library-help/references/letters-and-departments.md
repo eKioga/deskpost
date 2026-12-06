@@ -29,7 +29,7 @@ the Default Books section of the repository document `docs/seats.md` for the rul
 
 ## Letters to a department
 
-`deskpost capture letters --for-department <department> --title "..." --body "..."` writes a letter to
+`deskpost capture letters --for-department <department> --title "..." --content-path <file>` writes a letter to
 the department. It is resolved **when it is written** to the department's one destination: its orchestrator,
 or, in a department of one seat, that seat. The letter records `for_seat: <that seat>`, `for_department:
 <department>` and `department_delivery: orchestrator` or `only-seat`, and a later change does not move it. A
@@ -76,7 +76,7 @@ reply for Eric to relay. A closed or Codex recipient, a cross-Library letter and
 relay line. For several letters to one seat, the combined forms are defined in ADR-0094; capture writes
 only the single-letter form.
 
-- **Answering:** `deskpost capture letters --answers notes/<page> --title "..." --body "..."` writes the
+- **Answering:** `deskpost capture letters --answers notes/<page> --title "..." --content-path <file>` writes the
   reply to the letter's **first asker** (its `origin_seat`), even when the letter reached you by a route,
   and closes an open original as answered. For an original already closed, however it was closed, it
   writes a linked follow-up and leaves the original closed and byte-for-byte unchanged. The asker must
@@ -85,7 +85,7 @@ only the single-letter form.
   the original with `deskpost letters close`.
   Then **ring the asker** with capture's `ring_line` and `ring_to`, or put its `relay_line` in the Codex
   reply for Eric ([Messages between seats](messages-between-seats.md), "The doorbell").
-- **Routing:** `deskpost capture letters --for <seat> --routes notes/<page> --title "..." --body "..."`
+- **Routing:** `deskpost capture letters --for <seat> --routes notes/<page> --title "..." --content-path <file>`
   hands the letter on to another seat, in any department, inside the same Book. The new letter keeps the
   department it was addressed to and the first asker, opens with a provenance line the program writes, and
   ends with the original under `## Original letter`. The original closes as routed. **A letter is routed at

@@ -184,16 +184,8 @@ export function codexProjectAccessConfig(root: string): Promise<CheckOutcome> {
         throw new Fault(readerLabel + ' must pass the absolute checkout .claude path to --state-directory.');
       }
     } else {
-      const [profile, policy, bypass, fileFlag, adapter] = args;
-      const expected = path.join(root, '.claude/adapters/Validated-BookReader.ps1');
-      if (readerCommand.toLowerCase() !== 'powershell.exe' || args.length !== 5 || profile?.toLowerCase() !== '-noprofile'
-        || policy?.toLowerCase() !== '-executionpolicy' || bypass?.toLowerCase() !== 'bypass' || fileFlag?.toLowerCase() !== '-file'
-        || !adapter || !fullyQualified(adapter) || path.relative(expected, adapter) !== '') {
-        throw new Fault(readerLabel + ' must run the Node checkout reader or use powershell.exe -NoProfile -ExecutionPolicy Bypass -File <checkout adapter>.');
-      }
-      if (!fs.statSync(adapter, { throwIfNoEntry: false })?.isFile()) {
-        throw new Fault(readerLabel + ' -> ' + adapter + ': expected the legacy checkout adapter file.');
-      }
+      // The PowerShell reader adapter is retired (c214); a binding that still names it was rendered before then.
+      throw new Fault(readerLabel + ' must run the Node checkout reader (' + readerCommand + ' is not node). These files are generated and gitignored: re-run node kernel/src/init.ts --checkout-codex.');
     }
     if (missing.length) throw new Fault(`a generated Codex binding names a file that is not there, so it cannot start: ${missing.join('; ')}. These files are generated and gitignored, so a program that moved leaves them behind: re-run node kernel/src/init.ts --checkout-codex.`);
     // The enabled-table rule init and the checkout renderer use, from the kernel: what the user's Codex turns on must be turned off here.

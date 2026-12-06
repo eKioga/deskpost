@@ -97,8 +97,17 @@ command refuses unless `gitleaks version` answers, since c19's two scans could n
 the mirror step runs Python through `C:/Windows/py.exe -3`, named in full ("Starting the mirror");
 a seated or upgrade rehearsal adds the installed assistants' folders (`%USERPROFILE%/.local/bin`, `%APPDATA%/npm`),
 or a saved seat reports its assistant "not found here"; a compiled self-test adds `C:/Program Files/Git/usr/bin`
-first when `command -v sh` finds nothing; a fixture's own commands put that fixture's install `bin` first. Record
-each child's PATH beside its result (c16, c17 and c19 each lost a run to a missing entry).
+first when `command -v sh` finds nothing; a fixture's own commands put that fixture's install `bin` first; the
+Windows source gate ("The Windows source gate", below) adds, after the base, the folder of an installed `python.exe`
+(`py -0p` lists them; the base has none) and `C:/Program Files/Git/usr/bin`, which holds Git's `sh.exe`. Python and
+Git's shell are prerequisites of the gate's self-test sections, not optional extras: section 785 needs Python on PATH
+for its isolated secret reader and otherwise skips, section 1622 runs a Python subprocess writer (`python` on Windows),
+and section 1832 runs the pre-commit hook's environment block with `sh`. c216-r2's gate child had neither: 785 skipped,
+1622 failed its Python subprocess writer, and 1832 failed with `TypeError: Cannot read properties of undefined (reading
+'replaceAll')` (`D:/dev/scratch/deskpost/c216/r2-gate-sections.log`); sections 149, 1614 and 1619 also skipped there
+for want of a working `sh`. That run's report found no confirmed common cause for its other section failures
+(`r2-report-release-gate.md`).
+Record each child's PATH beside its result (c16, c17 and c19 each lost a run to a missing entry).
 
 **The bump commit** ("Deskpost `<new>`", step 1): `<prev>` to `<new>` at every site and nowhere else. Find the sites
 with `git grep -n "<prev>"` (escape the dots); what is left afterwards is history (the roadmap's earlier entries, plans,
@@ -169,9 +178,42 @@ core.autocrlf=false`) in the session's scratch folder:
    `node tools/test-built-release.ts --release <scratch>/rel --previous-release <pf>/v<prev>/rel --work <scratch>/fx-win`.
    For Linux, use the `deskpost-clean` procedure below with the same two releases.
 3. The compiled self-test sections (115-117, 129-138, 143, 144 with its built-release half, 146-151; also
-   10, 25-36, 40, 59, 60, 68, 85, 86, 97, 221-227, 229, 230, 232-239 and 1954) with
-   `LIBRARY_SELFTEST_KERNEL` naming the release's own extracted `library.exe` (Windows' `tar.exe -xf`); `DESKPOST_UPDATE_CHECK` unset; a
-   count of `library.exe` and `selftest-win.exe` processes before and after.
+   10, 25-36, 40, 59, 60, 68, 85, 86, 97, 221-227, 229, 230, 232-239, 1051, 1053 and 1954), named in
+   `LIBRARY_SELFTEST_SECTIONS` and run under Node (`node test/run-parallel.ts` from `kernel/`), with
+   `LIBRARY_SELFTEST_KERNEL` naming the release's own extracted `library.exe` (Windows' `tar.exe -xf`) and
+   `DESKPOST_KERNEL` naming the same file: the runner's Windows process reader asks it (see "The Windows source
+   gate" below). Extract it to a path without spaces, because the self-test splits `LIBRARY_SELFTEST_KERNEL` at
+   spaces. `DESKPOST_UPDATE_CHECK` unset; a count of `library.exe` and `selftest-win.exe` processes before and after.
+   Sections 1051 and 1053 judge the installed process reader and run only on Windows with a compiled `library.exe`;
+   anywhere else they are skipped. 1051 starts `node.exe` fixtures and finds them by that name, so the runner must
+   be Node. 1053 sets `DESKPOST_KERNEL` itself, to a temporary copy of the `library.exe`, inside the section.
+
+**The Windows source gate**, after build and judge: `node tools/gate.ts --tier release --commit <candidate SHA>` from
+the reviewed checkout. Under Node on Windows the self-test runner's process reader (`kernel/test/run-parallel.ts`,
+through `runInstalledProcess` in `kernel/src/win32proc.ts`) asks a Deskpost executable for each child's identity: the
+one `DESKPOST_KERNEL` names, else one found through PATH. The gate drops every PATH entry that holds a `deskpost` shim
+from its children, and the fenced child has no Deskpost folder on PATH, so there only `DESKPOST_KERNEL` can name it.
+Without it the gate exits 2 before any check runs (c216: `gate: Windows process reader start: Error: Set DESKPOST_KERNEL to an existing Deskpost
+.exe, or install Deskpost and put its bin folder on PATH.`, `D:/dev/scratch/deskpost/c216/gate.err.log`). Set up one
+fenced environment for the gate's child and run every check below in it, with the same PATH, `DESKPOST_KERNEL` and
+working folder the gate will get:
+
+- `DESKPOST_KERNEL` names the judged `library.exe`, extracted from build and judge's win-x64 archive, never the
+  installed one; `DESKPOST_UPDATE_CHECK` unset; the seat variables blank; no Deskpost folder on PATH. The PATH is the
+  base, then Bun's and gitleaks's folders as c216-r2's gate child carried them
+  (`D:/dev/scratch/deskpost/c216/r2-gate-start.json`), then the Python folder and `C:/Program Files/Git/usr/bin` ("Each
+  step's child PATH").
+- **Three preflights, before any trace or gate.** Each must pass in that environment:
+  1. **The process reader**: a Node script, run from the checkout, that imports `runInstalledProcess` from the
+     checkout's `kernel/src/win32proc.ts`, calls `runInstalledProcess(['start', String(process.pid)])`, asserts that
+     the returned `pid` equals its own `process.pid` and that `Date.parse` of the returned `start_utc` is a finite
+     number, and prints the identity. c216-r2's `D:/dev/scratch/deskpost/c216/process-reader-preflight.mjs` is that
+     script; it printed `{"route":"bun-ffi","pid":<its pid>,"start_utc":"<time>"}`.
+  2. **Python**: `python --version` prints a version.
+  3. **Git's shell**: `sh -c "echo ok"` prints `ok`.
+- Only when all three pass, start the administrator process trace (when the Kickoff takes one) and then the gate. A
+  failed preflight stops this step before any trace or gate: record the child's PATH, `DESKPOST_KERNEL` and the failing
+  output, and fix the environment rather than the gate.
 
 **Every install line's run is fenced.** The child's environment sets `DESKPOST_PATH_KEY` to a twin registry key (made
 and deleted with `reg.exe` from node), `TEMP`, `TMP` and `LOCALAPPDATA` to fixture folders, `LIBRARY_WORKSPACES` to the
@@ -233,7 +275,10 @@ filesystem operations, including executable files and symbolic links. From Git B
 no `deskpost` on PATH (`command -v deskpost` empty first), and the release's Linux files sent over standard input:
 
 - **the bare line on a fresh login**: `curl -fsSL file://$HOME/stage/rel/install.sh | DESKPOST_RELEASE=$HOME/stage/rel
-  sh` with `~/.local/bin` not on PATH: exit 0, doctor's "Nothing failed", the PATH line last;
+  sh` with `~/.local/bin` not on PATH: exit 0, doctor's "Nothing failed", then the PATH advice, followed last by the
+  installer's notice "The Libraries this program serves were not brought up to date by this installer; run
+  '<install root>/current/bin/library' init <folder> for each Library to bring it up to date." That order is by
+  design (c160-r6, section 1614), so a notice after the PATH advice needs no disposition;
 - **the upgrade**: `<prev>` installed by its own `install.sh` with `DESKPOST_INSTALL_ROOT=$HOME/apps/deskpost`, then
   `<new>`'s line with no `DESKPOST_INSTALL_ROOT`: the first line names `$HOME/apps/deskpost`, `versions` holds both, the
   `deskpost` link unchanged; doctor's program checks listed by name. Without `DESKPOST_INSTALL_ROOT`, `install.sh` finds
@@ -319,6 +364,7 @@ release seat judges it from the diff and writes down why. Everything else runs a
 | --- | --- |
 | The launch values | `kernel/src/menuaccess.ts`, and the installed `codex` and `claude` |
 | The push tier | the pushed commit (the pre-push guard needs its record) |
+| The Windows source gate | the working tree, which must be the candidate commit's whole tree, the judged `library.exe` that `DESKPOST_KERNEL` names, the child's PATH, and the tools it finds there: Node, Bun, gitleaks, Git, Python and Git's `sh` |
 | Build and judge, and the release fixtures | the archives' contents (any shipped file, `kernel/test/` included), `tools/build-release.ts`, `tools/test-built-release.ts` and `deskpost-clean`, Bun, the previous release's `rel` |
 | The compiled sections | `library.exe` per platform, `kernel/test/selftest.ts` and what it reads, the runner copy, the previous installer |
 | The upgrade with rollback, and Linux | `library.exe` and the archives, the runner copies, the previous release's `rel`, the WSL distro |

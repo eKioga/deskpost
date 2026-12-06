@@ -13,6 +13,8 @@ import * as path from 'node:path';
 import { validateCheckpoint } from './checkpointverb.ts';
 import { openCollection } from './collection.ts';
 import { captureBookRows } from './desk.ts';
+import { handbackOutcome } from './kickoff.ts';
+import { postboxCache } from './postbox.ts';
 import { readSeatMetadata } from './seatmeta.ts';
 import { readSeatIdentityView, incarnationOf } from './seatincarnation.ts';
 import { readRegistryRows, registryFilePath } from './seatregistry.ts';
@@ -74,8 +76,134 @@ function seatLabel(seat: string, nicknames: Map<string, string | null>): string 
   return nickname ? `${nickname} (${seat})` : seat;
 }
 
+// --- a unit's attempt pages and its state: the one reading needs-you and the dashboard both call (kickoffs/s250) ----
+
+/** A Hub's attempt page, `notes/<date>-<unit>-a<n>`. */
+export type AttemptPage = { page: string; id: string; date: string; attempt: number };
+/** What a unit's attempt pages say: no page yet, a page with no Outcome, a Handback with one, or a page not read. */
+export type UnitState = { unit: string; state: 'posted' | 'running' | 'handed back' | 'unknown'; page: string | null; outcome: string | null; problem: string | null };
+
+// An attempt number is short: `notes/2026-11-09-c135-review-accepted-a504733` ends in a commit, not an attempt.
+const ATTEMPT_PAGE = /^(\d{4}-\d{2}-\d{2})-([A-Za-z0-9._-]+)-a([1-9]\d{0,2})$/;
+
+/**
+ * The `.md` entries directly in a Hub's `notes/` folder, without `.md`, each marked whether it is a regular file; none when
+ * it has no such folder. Other failures throw. An entry that is no file (a folder, a link) is still listed, so an attempt
+ * page of that kind reads as unknown, by name, instead of vanishing.
+ */
+export function hubNotesNames(workspace: string, hub: string): { name: string; file: boolean }[] {
+  try {
+    return fs.readdirSync(path.join(workspace, 'collection', 'projects', hub, 'notes'), { withFileTypes: true })
+      .filter(entry => entry.name.endsWith('.md')).map(entry => ({ name: entry.name.slice(0, -3), file: entry.isFile() }));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+/**
+ * When a Hub page was first written: the UTC time in its oldest new-page publication journal's file name, or null. The
+ * journal folder is listed once, on the first question, however many pages are asked about (a Library keeps thousands).
+ */
+export function pageCreationTimes(workspace: string): (hub: string, page: string) => number | null {
+  let first: Map<string, number> | null = null;
+  return (hub, page) => {
+    if (first === null) {
+      first = new Map();
+      let names: string[] = [];
+      try { names = fs.readdirSync(path.join(workspace, 'internal', 'publication-journals')); } catch { /* no journals: no times */ }
+      for (const name of names) {
+        const stamp = /^project-new-page-(.+)-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-[A-Za-z0-9]+\.json$/.exec(name);
+        if (!stamp) continue;
+        const at = Date.UTC(+stamp[2]!, +stamp[3]! - 1, +stamp[4]!, +stamp[5]!, +stamp[6]!, +stamp[7]!);
+        const was = first.get(stamp[1]!);
+        if (Number.isFinite(at) && (was === undefined || at < was)) first.set(stamp[1]!, at);
+      }
+    }
+    return first.get(`${hub}-${page.replace(/\//g, '-')}`) ?? null;
+  };
+}
+
+/**
+ * The attempt pages among a Hub's note names, oldest first: by date, then by when each was first written (asked only when
+ * two share a date), then by attempt number.
+ */
+export function attemptPages(names: string[], createdAt: (page: string) => number | null): AttemptPage[] {
+  return names.flatMap(name => {
+    const found = ATTEMPT_PAGE.exec(name);
+    return found ? [{ page: `notes/${name}`, id: found[2]!, date: found[1]!, attempt: Number(found[3]) }] : [];
+  }).sort((a, b) => a.date.localeCompare(b.date) || (createdAt(a.page) ?? 0) - (createdAt(b.page) ?? 0) || a.attempt - b.attempt || a.page.localeCompare(b.page));
+}
+
+/** One attempt page's state: running with no Handback Outcome, handed back with one, unknown (naming the page) when unread. */
+export function attemptState(workspace: string, hub: string, attempt: AttemptPage): UnitState {
+  const { id: unit, page } = attempt;
+  try {
+    // A link is never followed out of the Hub, and a folder is no page: either is a page that cannot be read.
+    const file = path.join(workspace, 'collection', 'projects', hub, page + '.md');
+    if (!fs.lstatSync(file).isFile()) throw new Error('it is not a regular file');
+    const outcome = handbackOutcome(fs.readFileSync(file, 'utf8'));
+    return { unit, state: outcome === null ? 'running' : 'handed back', page, outcome, problem: null };
+  } catch (error) {
+    const reason = String((error as Error).message ?? error).split(/\r?\n/)[0]!.replace(/[\x00-\x1f\x7f-\x9f]/g, '');
+    return { unit, state: 'unknown', page, outcome: null, problem: `projects/${hub}/${page} is unreadable: ${reason}` };
+  }
+}
+
+/** Reads an attempt page of a Hub once, and gives that reading again to every later ask in the same command. */
+export type AttemptReader = (hub: string, attempt: AttemptPage) => UnitState;
+export function attemptReader(workspace: string): AttemptReader {
+  const read = new Map<string, UnitState>();
+  return (hub, attempt) => {
+    const key = `${hub}/${attempt.page}`;
+    if (!read.has(key)) read.set(key, attemptState(workspace, hub, attempt));
+    return read.get(key)!;
+  };
+}
+
+/**
+ * A unit's state from its newest attempt page (`attemptPages` order, its id matched without case); posted when it has none.
+ * `read` lets a caller that has already read a page give that reading again, so one command reads each page once.
+ */
+export function unitState(attempts: AttemptPage[], unit: string, read: (attempt: AttemptPage) => UnitState): UnitState {
+  const newest = attempts.findLast(attempt => attempt.id.toLowerCase() === unit.toLowerCase());
+  return newest === undefined ? { unit, state: 'posted', page: null, outcome: null, problem: null } : read(newest);
+}
+
+/** Whether a note name is an attempt page of `unit` (its id matched without case). */
+function isAttemptOf(name: string, unit: string): boolean {
+  return ATTEMPT_PAGE.exec(name)?.[2]!.toLowerCase() === unit.toLowerCase();
+}
+
+/**
+ * The Reports line's last sentence: who triages them, as this Library's Postbox cache records it (`triagePrepare`'s
+ * reading). A cache that cannot be read is said in the sentence and is no problem of the reading: the base read no cache,
+ * so a damaged Postbox must not stop the page or blank the dashboard's count.
+ */
+function reportsSorter(workspace: string, label: (seat: string) => string): string {
+  let state: Record<string, unknown> | null;
+  try {
+    // shortcut: postboxCache also lists the outbox, so a damaged outbox hides a readable state; upgrade when postbox.ts
+    // exports a reader of the state alone.
+    state = postboxCache(workspace).state;
+  } catch (error) {
+    return `Who triages them could not be read (the Postbox: ${String((error as Error).message).split(/\r?\n/)[0]}).`;
+  }
+  if (state === null) {
+    if (!fs.existsSync(path.join(workspace, 'internal', 'postbox', 'state.json'))) return 'No seat is assigned to triage them.';
+    return 'Who triages them could not be read (internal/postbox/state.json): deskpost postbox status names the fault.';
+  }
+  const pin = state['reports_triager'] as { library_id?: string; seat?: string } | null | undefined;
+  if (state['reports_triager_conflict']) return 'No seat is assigned to triage them: two Libraries claim them, so the assignment is in conflict.';
+  if (!pin || typeof pin !== 'object') return 'No seat is assigned to triage them.';
+  if (pin.library_id === state['library_id']) return pin.seat ? `${label(pin.seat)} triages them.` : 'No seat is assigned to triage them.';
+  const entries = state['entries_seen'] as { library_id?: string; library_card?: string }[] | undefined;
+  const card = (Array.isArray(entries) ? entries.find(entry => entry?.library_id === pin.library_id)?.library_card : null) || pin.library_id || 'another Library';
+  return pin.seat ? `${pin.seat} in the Library ${card} triages them.` : `The Library ${card} triages them.`;
+}
+
 /** The five sections, from the Library's files only. A reader that cannot read a part names it in `problems`. */
-export function readNeedsYou(workspace: string): NeedsYou {
+export function readNeedsYou(workspace: string, read: AttemptReader = attemptReader(workspace)): NeedsYou {
   const stateDirectory = path.join(workspace, '.claude');
   const problems: string[] = [];
   let rows: Record<string, unknown>[] = [];
@@ -110,7 +238,27 @@ export function readNeedsYou(workspace: string): NeedsYou {
     // THE FIRST POINTER IS THE ONE TO START (PLAN-hub-redesign.md A1-04; kickoffs/s213 row 5): a dev Hub queues up to
     // three, run in page order, so only the first waits on a start and a yes; the rest are one counted line.
     const runs = next.map((item) => /^- \[ \] Run ([A-Za-z0-9][A-Za-z0-9-]*):/.exec(item)?.[1]).filter((id): id is string => id !== undefined);
-    if (runs.length > 0) kickoffs.push({ seat: hubSeat(hub), text: `${hubSeat(hub)}: ${runs[0]}, waiting for you to start the seat and say yes.` });
+    // A STARTED UNIT IS NOT WAITING TO START (kickoffs/s250): a builder writes its attempt page before it ticks the
+    // pointer, and a pointer can stay open for a whole run, so the first pointer's unit is read from its attempt pages.
+    if (runs.length > 0) {
+      const unit = runs[0]!;
+      let found: UnitState;
+      try {
+        // Only this unit's pages are ranked, and the journal folder is listed after them, only when two share a date.
+        const createdAt = pageCreationTimes(workspace);
+        const names = hubNotesNames(workspace, hub).map(entry => entry.name).filter(name => isAttemptOf(name, unit));
+        found = unitState(attemptPages(names, (page) => createdAt(hub, page)), unit, (attempt) => read(hub, attempt));
+      } catch (error) {
+        found = { unit, state: 'unknown', page: 'notes', outcome: null, problem: `projects/${hub}/notes is unreadable: ${String((error as Error).message).split(/\r?\n/)[0]}` };
+      }
+      const said = found.state === 'posted' ? 'waiting for you to start the seat and say yes.'
+        : found.state === 'running' ? `running now (its attempt page projects/${hub}/${found.page}); there is nothing to start.`
+        : found.state === 'handed back' ? `handed back (Outcome: ${found.outcome}); its handback waits for its orchestrator, not for a start.`
+        : `state unknown, because ${found.problem}.`;
+      // The item names what was not read, so it is no problem of the reading: the page is written with it, never with
+      // an older start line left in place.
+      kickoffs.push({ seat: hubSeat(hub), text: `${hubSeat(hub)}: ${unit}, ${said}` });
+    }
     if (runs.length > 1) kickoffs.push({ seat: hubSeat(hub), text: `${hubSeat(hub)}: ${runs.length - 1} more queued` });
     for (const item of [...items(sectionLines(text, 'Now')), ...next]) {
       const open = /^- \[ \] (?:\*\*)?(Eric:.*)$/.exec(item);
@@ -200,6 +348,9 @@ export function readNeedsYou(workspace: string): NeedsYou {
     }
   }
 
+  // WHO TRIAGES THEM IS READ, NEVER WRITTEN IN (kickoffs/s250): the seat this Library's Postbox assigns, or why none is.
+  const sorter = reports.count ? reportsSorter(workspace, label) : '';
+
   const sections: NeedsYouSection[] = [
     { key: 'kickoffs', heading: 'Kickoffs ready to start', items: kickoffs },
     {
@@ -210,7 +361,7 @@ export function readNeedsYou(workspace: string): NeedsYou {
     },
     { key: 'answers', heading: 'Waiting on your answer', items: answers },
     { key: 'stopped', heading: 'Stopped saves', items: stopped },
-    { key: 'reports', heading: 'Reports to triage', items: reports.count ? [{ seat: null, text: `${reports.count} pending, the oldest from ${dateAndTime(reports.oldest)}. deskpost-lead triages them.` }] : [] },
+    { key: 'reports', heading: 'Reports to triage', items: reports.count ? [{ seat: null, text: `${reports.count} pending, the oldest from ${dateAndTime(reports.oldest)}. ${sorter}` }] : [] },
   ];
   return { sections, problems };
 }

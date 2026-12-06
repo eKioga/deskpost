@@ -35,9 +35,8 @@ internal/
 # session id: it means nothing in another checkout and nothing after the sessions in it have ended.
 .claude/.hook-served.json
 
-# Raw hook payloads, written only while this directory exists. Creating it is how the field sets in
-# .claude/hooks/payload-contract.json are re-measured after a client upgrade; the payloads carry the
-# reader's own tool inputs and paths, so the directory is never tracked and never exported.
+# Raw hook payloads the retired PowerShell hooks wrote while this directory existed (c214). Still ignored:
+# any capture left on disk carries the reader's own tool inputs and paths, so it is never tracked or exported.
 .claude/hooks/.capture/
 
 # Machine-local overrides. A global ignore rule also covers this, but relying on

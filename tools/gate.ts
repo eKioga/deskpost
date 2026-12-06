@@ -361,6 +361,10 @@ async function selftestSections(root: string, tier: Tier, chosen: Selection, wor
 /** Keep the changed text in an expensive commit; the runners retain its full selection. */
 export function boundedCommitSelection(root: string, chosen: Selection, workers: number): { selection: Selection; deferred: number; line: string | null } {
   const inventory = sectionNumbers(suiteText(path.join(root, SELFTEST_PATH)), '');
+  // KEPT SECTIONS (rp-u4, kickoffs/s248; ADR-0092's 2026-12-04 amendment): a map row's `kept` runs as smoke does, whatever the budget.
+  const kept = [...new Set(chosen.keptSections ?? [])].sort((a,b) => a-b);
+  const missingKept = kept.filter(section => !inventory.includes(section));
+  if (missingKept.length) throw new GateError(`bounded commit keeps missing sections: ${missingKept.join(', ')}`);
   const selected = chosen.all ? inventory : chosen.sections;
   const file = path.join(root, 'kernel/test/section-times.json');
   const times = parseTimes(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '{"schema":1,"from":[],"sections":{}}');
@@ -381,10 +385,12 @@ export function boundedCommitSelection(root: string, chosen: Selection, workers:
     if (sections.includes(section)) continue;
     if (!own.some(value => sections.includes(value)) || estimateSeconds([...sections, section], times, workers) <= COMMIT_SELECTION_BUDGET_SECONDS) sections.push(section);
   }
+  // Kept after the changed sections are budgeted, so keeping them never defers a changed section.
+  for (const section of kept) if (!sections.includes(section)) sections.push(section);
   sections.sort((a,b) => a-b);
   const deferredOwn = own.filter(section => !sections.includes(section)).sort((a,b) => a-b);
   const left = selected.filter(section => !sections.includes(section)).length;
-  return { selection: {...chosen, all:false, sections}, deferred:left, line:`commit check: ran ${sections.length} sections; left ${left} to the runners${deferredOwn.length ? '; deferred changed sections: ' + deferredOwn.join(', ') : ''}` };
+  return { selection: {...chosen, all:false, sections}, deferred:left, line:`commit check: ran ${sections.length} sections${kept.length ? ' (kept: ' + kept.join(', ') + ')' : ''}; left ${left} to the runners${deferredOwn.length ? '; deferred changed sections: ' + deferredOwn.join(', ') : ''}` };
 }
 
 /**

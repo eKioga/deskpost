@@ -589,10 +589,6 @@ export function deskOverview(options: DeskOptions): Record<string, PsJsonValue> 
         received_from_other_libraries: received.length,
         undeliverable: marked('stale_delivery'),
         damaged: marked('postbox_damaged'),
-        // WHETHER THE SERVER'S TOOL LIST IS THE ONE A PROOF RAN ON (kickoffs/s178-r2 row 9), by doctor's comparison.
-        server_tools_fingerprint_state: typeof state['server_tools_fingerprint'] !== 'string' || !state['server_tools_fingerprint'] ? 'unknown'
-          : typeof state['server_tools_proven_fingerprint'] !== 'string' || !state['server_tools_proven_fingerprint'] ? 'unproven'
-          : state['server_tools_fingerprint'] === state['server_tools_proven_fingerprint'] ? 'proven' : 'changed',
       };
     } catch {
       return null;

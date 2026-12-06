@@ -11,8 +11,8 @@ Read it before using *Book*, *Shelf*, *Notebook*, *Project*, *Desk*, or *Holding
 comments, or prose — these are defined terms here, not loose description.
 
 **Read `.claude/rules/library-development.md` before changing any tool, hook, or adapter.** It is
-the authoritative development guidance: the standing rules, the six defect families this codebase
-keeps producing, the Book write-lock and journalling contract, and the context budget. This file
+the authoritative development guidance: the standing rules, the lessons this codebase's defects
+taught, the Book write-lock and journalling contract, and the context budget. This file
 summarises the boundaries; that file governs the code.
 
 ## Start here
@@ -131,12 +131,10 @@ loopback listeners, and a sandboxed run can produce environmental failures that 
 Small, explicitly known-pure self-test sections may run inside the sandbox. If the outside-sandbox route is
 unavailable, report the run as partial rather than treating sandbox failures or skips as product evidence.
 
-**Say which suites you could not execute.** Two suites stand up a loopback HTTP stub and need
-`[Net.HttpListener]`, which some sandboxes report as unsupported: `mcp-helpers.boundary-suite` and
-`shared.manifest-backfill`. If they cannot start in your environment, your run is not a green gate —
-it is a partial one. Name them in your report, and never treat a suite you skipped as evidence for
-code you changed. Verified 2026-08-20: a delegated change added assertions to
-`tools/Test-McpHelpers.ps1`, reported success without running it, and the host run then failed 1 of
+**Say which sections you could not execute.** If a section cannot start in your environment, your
+run is not a green gate — it is a partial one. Name what did not run in your report, and never treat
+a section you skipped as evidence for code you changed. Verified 2026-08-20: a delegated change added
+assertions to a test it reported as passing without running it, and the host run then failed 1 of
 101 on an unrelated ordering fault the delegate could not have seen. Changing a test you cannot run
 is allowed; claiming it passes is not.
 
@@ -153,37 +151,13 @@ In Windows PowerShell 5.1, judge a native command by `$LASTEXITCODE` read immedi
 
 ## No new PowerShell
 
-Deskpost is going PowerShell-free (the reader's goal, 2026-09-30; `docs/roadmap.md`, 1.3.2 and
-after). [ADR-0028](docs/adr/0028-the-kernel-is-typescript-shipped-as-one-binary.md) already froze
-the PowerShell. Since then, **no new PowerShell file, tool, check or test is written**. New work is
-TypeScript. An existing `.ps1` changes only when:
+Deskpost is PowerShell-free: every `.ps1` but `install.ps1` was retired in 1.7.4 (c214), and
+**no new PowerShell file, tool, check or test is written**. New work is TypeScript run by Node.
+`install.ps1` is the optional Windows bootstrap: a short forwarder to `library install`, changed
+only to fix a defect, with the smallest edit that does the job.
 
-- it fixes a defect, or
-- it keeps a PowerShell oracle or a still-live PowerShell writer at parity with the kernel, so that
-  a differential row holds or a guard cannot be bypassed.
-
-That change is the smallest edit that does the job. Its commit says which of the two it is.
-
-## PowerShell defect families
-
-Named and explained in `.claude/rules/library-development.md`. The first two are linted by
-`powershell.defect-families`, which parses the AST — do not sweep for them by hand, fix what it
-reports. The last two have no lint and have each bitten this codebase in production.
-
-1. **Case-insensitive operator on a lowercase-only rule.** `-match`, `-notmatch`, `-like` accept
-   `Odysseus` against `[a-z0-9]` and write state nothing else matches. Use the `-c` variants.
-2. **A pipeline result counted or indexed without `@()`.** A one-item pipeline unrolls to a
-   scalar, so `.Count` and `[0]` throw under `Set-StrictMode`.
-3. **A list parsed one line at a time.** A wrapped bullet loses its continuation, and on a CRLF
-   file a `[ \t]*$` tail matches nothing where `\s*$` would. Parse the item, not the line.
-4. **A member collection's aggregate property read without enumerating.**
-   `$o.PSObject.Properties.Name` throws on an empty collection under `Set-StrictMode`. Enumerate:
-   `@($o.PSObject.Properties | ForEach-Object { $_.Name })`.
-
-Separately, a file-handling convention rather than a defect family: sources are UTF-8 **without
-BOM**. Do not round-trip through `Get-Content`/`Set-Content`. Use
-`[System.IO.File]::ReadAllText()` and
-`[System.IO.File]::WriteAllText($path, $text, [System.Text.UTF8Encoding]::new($false))`.
+The defect families this codebase kept producing, and what still holds from them in TypeScript,
+are in `.claude/rules/library-development.md`. Sources are UTF-8 **without BOM**.
 
 ## Always-on context budget
 

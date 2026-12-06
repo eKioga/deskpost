@@ -1660,14 +1660,15 @@ async function section1030(): Promise<void> {
     equal(JSON.stringify([one.current, one.state, one.attempt_page, one.minutes_running]), '["k1","running","notes/2026-11-19-k1-a1",41]', '1030: an attempt page without an Outcome is running, 41 minutes from its journal');
     f.section('one', 'Next', '- [x] Run k1: [[projects/one/kickoffs/k1]]\n- [ ] Run k2: [[projects/one/kickoffs/k2]]');
     equal(rowOf('b-one')!.state, 'running', '1030: a running unit stays current while the next pointer waits');
-    // Handed back, with each Outcome word.
-    for (const outcome of ['pushed', 'published', 'done', 'parked', 'stopped']) {
-      f.write('one', 'notes/2026-11-19-k1-a1', `# k1 attempt 1\n\n## Handback\n\nOutcome: ${outcome}. Pull request 9.\nRan: kickoffs/k1 r1\n`);
-      f.section('one', 'Next', '- [x] Run k1: [[projects/one/kickoffs/k1]]');
-      one = rowOf('b-one')!;
-      equal(JSON.stringify([one.current, one.state, one.outcome, one.minutes_running]), `["k1","handed back","${outcome}",null]`, '1030: handed back with Outcome ' + outcome);
-    }
+    // Handed back. Each Outcome word, and the running and unknown states, are proved once for needs-you and the dashboard
+    // together, at their shared reading (section 477; kickoffs/s250).
+    f.write('one', 'notes/2026-11-19-k1-a1', '# k1 attempt 1\n\n## Handback\n\nOutcome: pushed. Pull request 9.\nRan: kickoffs/k1 r1\n');
+    f.section('one', 'Next', '- [x] Run k1: [[projects/one/kickoffs/k1]]');
+    equal(rowOf('b-one')!.minutes_running, null, '1030: a unit handed back has no minutes running');
     // Reviewed by a dated review page on an open Hub; the same page on a closed Hub is not read.
+    fs.mkdirSync(f.hubFile('desk', 'notes/2026-11-19-k1-review'), { recursive: true });
+    equal(rowOf('b-one')!.state, 'handed back', '1030: a folder named like a review page is no review');
+    fs.rmdirSync(f.hubFile('desk', 'notes/2026-11-19-k1-review'));
     f.write('elsewhere', 'notes/2026-11-19-k1-review', '# k1 review\n');
     equal(rowOf('b-one')!.state, 'handed back', '1030: a review page on a Hub closed on this Desk leaves it handed back');
     f.write('desk', 'notes/2026-11-19-k1-review-accepted', '# k1 review\n');

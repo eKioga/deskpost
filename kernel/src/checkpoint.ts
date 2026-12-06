@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { requireWorkspace, readMarker } from './workspace.ts';
-import { writingSeat } from './journal.ts';
+import { clearJournalWriteNotes, setJournalWriteNotes, writingSeat } from './journal.ts';
 import { parseArguments } from './argv.ts';
 import { argumentTable, commandAction } from './verbs.ts';
 export type CheckpointKind = 'save' | 'closeout';
@@ -572,8 +572,8 @@ export type LedgerRecord = {
   targets?: CheckpointWrite[] | null; unattributed?: boolean;
   target?: string; settledJournal?: string;
 };
-type JournalSnapshot = { path: string; ctimeMs: number; mtimeMs: number; hash: string }[];
-export type LedgerRun = { workspace: string; record: LedgerRecord; receipts: unknown[]; journalEvidence?: { paths: string[]; snapshot: JournalSnapshot | null } };
+export type LedgerRun = { workspace: string; record: LedgerRecord; receipts: unknown[];
+  journalEvidence?: { paths: string[]; safeAtStart: boolean; writes: Map<string, boolean> } };
 const LEDGER_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
 function safeLedgerPath(workspace: string, components: string[]): string {
@@ -606,27 +606,22 @@ function appendLedger(run: LedgerRun, record: LedgerRecord): void {
   }
 }
 
-/** A failed probe or a link means unknown evidence, never an empty snapshot. */
-function ledgerJournalSnapshot(paths: string[]): JournalSnapshot | null {
+function safeJournalPath(file: string): string {
+  const root = path.parse(file).root;
+  return safeLedgerPath(root, file.slice(root.length).split(path.sep));
+}
+
+/** Probe just the supplied paths. A failed probe or a link means unknown evidence. */
+function canProbeJournalPaths(paths: string[]): boolean {
   try {
-    const rows: JournalSnapshot = [];
-    const safe = (file: string) => { const root = path.parse(file).root; return safeLedgerPath(root, file.slice(root.length).split(path.sep)); };
-    for (const file of paths) {
-      const full = safe(file);
-      let stat: fs.Stats;
-      try { stat = fs.statSync(full); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
-      const files = stat.isDirectory() ? fs.readdirSync(full).filter(name => name.endsWith('.json')).map(name => safe(path.join(full, name))) : [full];
-      for (const journal of files) {
-        const stat = fs.statSync(journal);
-        rows.push({ path: journal, ctimeMs: stat.ctimeMs, mtimeMs: stat.mtimeMs, hash: createHash('sha256').update(fs.readFileSync(journal)).digest('hex') });
-      }
-    }
-    return rows.sort((a, b) => a.path.localeCompare(b.path));
-  } catch { return null; }
+    for (const file of paths) safeJournalPath(file);
+    return true;
+  } catch { return false; }
 }
 
 /** Failure is advisory only, including resolution failures before the verb has selected a Library. */
 export function startWriteLedger(argv: string[]): LedgerRun | null {
+  setJournalWriteNotes();
   try {
     const claude_session = process.env['CLAUDE_CODE_SESSION_ID'] || null, codex_thread = process.env['CODEX_THREAD_ID'] || null;
     if (!claude_session && !codex_thread) return null;
@@ -649,8 +644,10 @@ export function startWriteLedger(argv: string[]): LedgerRun | null {
       : verb === 'hub' && action === 'edit' ? [path.join(workspace, 'internal', 'publication-journals')]
       : verb === 'publish' && action === 'refresh' && readMarker(workspace)?.['backend'] === 'local'
         ? [path.join(workspace, 'internal', 'publication-journals'), ...(option('journal-path') ? [path.resolve(option('journal-path')!)] : [])] : null;
-    const run: LedgerRun = { workspace, record, receipts: [], ...(paths ? { journalEvidence: { paths, snapshot: ledgerJournalSnapshot(paths) } } : {}) };
+    const journalEvidence = paths ? { paths, safeAtStart: canProbeJournalPaths(paths), writes: new Map<string, boolean>() } : undefined;
+    const run: LedgerRun = { workspace, record, receipts: [], journalEvidence };
     appendLedger(run, record);
+    setJournalWriteNotes(journalEvidence?.writes);
     return run;
   } catch { return null; }
 }
@@ -793,18 +790,21 @@ export function finishWriteLedger(run: LedgerRun | null, exit: number, beforeDis
   try {
     const at = Date.now(), receipts = run.receipts.map(value => ledgerReceipt(value, at, run.record));
     const written = receipts.some(r => r.written), targets = receipts.flatMap(r => r.targets);
-    const evidence = run.journalEvidence, after = evidence ? ledgerJournalSnapshot(evidence.paths) : null;
-    const state = written ? 'committed' : exit === 0 || beforeDispatch ? 'unchanged' : evidence
-      ? evidence.snapshot !== null && after !== null && JSON.stringify(evidence.snapshot) === JSON.stringify(after) ? 'unchanged' : 'started' : 'started';
-    if (state === 'committed' && evidence?.snapshot && after) {
-      const beforeHashes = new Map(evidence.snapshot.map(journal => [journal.path, journal.hash]));
-      for (const journal of after) {
-        if (beforeHashes.get(journal.path) !== journal.hash) claimLedgerJournal(run.workspace, journal.path, run.record.entry);
+    const evidence = run.journalEvidence;
+    const safe = evidence?.safeAtStart && canProbeJournalPaths(evidence.paths);
+    const state = written ? 'committed'
+      : exit === 0 || beforeDispatch || (safe && evidence.writes.size === 0) ? 'unchanged' : 'started';
+    if (state === 'committed' && safe) {
+      for (const [journal, completed] of evidence.writes) {
+        if (completed && canProbeJournalPaths([journal]) && fs.existsSync(journal)) {
+          claimLedgerJournal(run.workspace, journal, run.record.entry);
+        }
       }
     }
     appendLedger(run, { ...run.record, state, at: state === 'started' ? run.record.at : at, ...(written ? { targets: targets.length ? targets : null,
       ...(targets.length ? {} : { unattributed: true }) } : {}) });
   } catch { /* Ledger failures never become command failures. */ }
+  finally { clearJournalWriteNotes(run.journalEvidence?.writes); }
 }
 
 /** An exclusive claim also covers interrupted entries in other conversations. */

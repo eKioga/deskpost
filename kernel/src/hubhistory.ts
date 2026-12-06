@@ -7,6 +7,8 @@ import { hubSlug } from './hubslug.ts';
 import { deskEntriesForSeat, requireSeat } from './seatdesk.ts';
 import { answerReaderTool, readerContext } from './reader.ts';
 import type { PsJsonValue } from './psjson.ts';
+import { pageWord } from './hubtidy.ts';
+import { journalWriter, type JournalWriter } from './triageinventory.ts';
 
 export async function hubHistory(argv: string[], workspace: string): Promise<{ value: PsJsonValue; text: string }> {
   const parsed = parseArguments(argv, argumentTable('hub', 'history'));
@@ -33,8 +35,21 @@ export async function hubHistory(argv: string[], workspace: string): Promise<{ v
   const directory = path.join(workspace, 'internal', 'publication-journals');
   const entries: { timestamp_utc: string | null; sequence: number | null; operation: string | null; mode: string | null; state: string | null; sha256: string | null }[] = [];
   const unreadable: string[] = [];
+  // ONLY THE JOURNALS THAT CAN NAME THIS PAGE (kickoffs/s247 row 2): every journal was parsed for one page, and on a busy
+  // Library most are other pages' Hub edits. A journal whose name shows its writer (triageinventory.ts `journalWriter`) is
+  // read only when that writer would have named this page's journal so; one of no known writer is read, as before, and an
+  // unreadable one among those read is still named. Each label is the writer's own rule for its page.
+  const label: Record<JournalWriter, string | null> = {
+    'hub-edit': `${slug}-${page.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '')}`.toLowerCase(),
+    'hub-new-page': `${slug}-${page.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')}`.toLowerCase(),
+    'hub-tidy': `${slug}-${pageWord(page)}`.toLowerCase(),
+    'hub-close': page === '_project' ? slug.toLowerCase() : null,
+    'collection-page': null,
+  };
   if (fs.existsSync(directory)) {
     for (const name of fs.readdirSync(directory).filter(name => name.endsWith('.json')).sort()) {
+      const named = journalWriter(name);
+      if (named !== null && named.label !== label[named.writer]) continue;
       let record: Record<string, unknown>;
       try {
         const value: unknown = JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8').replace(/^\uFEFF/, ''));

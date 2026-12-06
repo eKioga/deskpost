@@ -47,7 +47,7 @@ Basic Memory  <server URL>   reachable
   Compared    3 Books only there · 1 only here · 2 differ · last import 2026-09-27 10:14
 ```
 
-The Access line uses the older shared-collection writer names. Those older routes remain retired on a 1.0 server; the new shared Book commands described in [Writing shared Books](#writing-shared-books) are available from 1.6.0 with a recorded tool-list proof.
+The Access line describes the older shared-collection writers, which retired on Basic Memory 1.0. For current commands and connection setup, see [Writing shared Books](#writing-shared-books).
 
 Status writes nothing, anywhere. **"Differ" says which side changed**, measured against the record of your
 last import: `there` (the server changed it), `here` (you did), `both`, or `unrecorded` for a Book in both
@@ -135,7 +135,7 @@ Library already holds the same card, setup refuses and names that Library's id.
 **Sending a letter to another Library:**
 
 ```
-deskpost capture letters --for <seat> --library <card or id> --title "<title>" --body "<text>"
+deskpost capture letters --for <seat> --library <card or id> --title "<title>" --content-path <file>
 ```
 
 The letter is kept in your own `letters` Book as usual, and sent through the Postbox once, right away. If the server
@@ -246,4 +246,4 @@ To bring back an archived Book of this Library's own collection, preview
 
 One previewed yes to `deskpost shared upkeep <book> --seats <seat>` lets named seats keep that Book current without another yes for each write. Removing a page, source list or Catalog line, making or promoting a Book, and granting upkeep still need your yes. Turn upkeep off with `deskpost shared upkeep <book> --off --preflight`, then apply its plan. Books made before the recorded shared writers have no making record and cannot be granted upkeep.
 
-A Basic Memory 1.0 server and a recorded proof of its tool list are required for shared writes. Doctor says whether the connected server's tool list has been proved. Discovery and full-text search cover open shared Books, and the Desk and Discovery show who maintains them. A first live server trial follows this release; the write contract has been tested against a stand-in.
+Shared writes require the Basic Memory 1.0 tool surface. Include `--shared-writes on` when setting up the connection. The shared writer tests exercise the write contract against a stand-in server. Discovery and full-text search cover open shared Books, and the Desk and Discovery show who maintains them.

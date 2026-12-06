@@ -60,6 +60,7 @@ import { assertCollectionWriteAllowed } from './ownership.ts';
 import { isLocalBackend, markerConnection } from './basicmemory.ts';
 import { withBookLocks } from './locks.ts';
 import { writeAtomicText } from './fsx.ts';
+import { noteJournalWrite } from './journal.ts';
 import { completeBookMutation, enterBookMutation, undoBookMutation, type BookMutation } from './mutation.ts';
 import { newBookManifestForCollectionBook } from './collectionbooks.ts';
 import { foldedMapLines, type MapPage } from './maplines.ts';
@@ -927,7 +928,8 @@ async function localCandidateConfirmed(
       reused_records: [...reused],
       error: errorText,
     };
-    fs.writeFileSync(journalPath, psConvertToJson(journal), 'utf8');
+    const body = psConvertToJson(journal);
+    noteJournalWrite(journalPath, () => fs.writeFileSync(journalPath, body, 'utf8'));
   };
   const readFile = (relative: string): string | null => {
     const file = fileFor(relative);

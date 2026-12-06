@@ -1715,9 +1715,15 @@ const REPORT_UPDATE_LIMIT_BYTES = 16 * 1024;
  * `closableLetter` is. Once triaged a Report is frozen: new evidence goes in a new Report.
  */
 function closableReport(book: ShelfBook, page: string, self: SeatIncarnation, verb: 'amend' | 'withdraw'): ShelfNoteRow {
-  const instead = verb === 'amend' ? 'File a new Report instead' : 'Ask triage to review it instead';
   const note = shelfNotes(book).find((row) => row.page === page);
   if (!note) refuse(`reports ${verb} names ${page}, and Book '${book.slug}' has no such note. Nothing was changed.`);
+  return closableReportNote(note, self, verb);
+}
+
+/** `closableReport`'s check of a note already read (kickoffs/s249 row 1), so `reports list` reads the Book once. */
+function closableReportNote(note: ShelfNoteRow, self: SeatIncarnation, verb: 'amend' | 'withdraw'): ShelfNoteRow {
+  const instead = verb === 'amend' ? 'File a new Report instead' : 'Ask triage to review it instead';
+  const page = note.page;
   if (note.malformed.length) {
     refuse(
       `${page} carries frontmatter this program does not trust (${note.malformed.join(', ')}), so reports ${verb} refuses it: ` +
@@ -1759,11 +1765,15 @@ export function reportsListVerb(argv: string[], workspace: string): WriterResult
     const seat = seatState.seat!;
     assertShelfBookOpen(workspace, REPORTS_BOOK, 'listing its Reports with deskpost reports list', seat);
     const self = seatIncarnation(stateDirectory(workspace), seat, readSeatIdentityView(stateDirectory(workspace)));
-    const reports = shelfNotes(book)
+    // A page's first row is the one `closableReport` finds: two files can share a page on a case-sensitive disk (x.MD, x.md).
+    const notes = shelfNotes(book);
+    const firstOfPage = new Map<string, ShelfNoteRow>();
+    for (const row of notes) if (!firstOfPage.has(row.page)) firstOfPage.set(row.page, row);
+    const reports = notes
       .filter((row) => {
         if (row.review === 'done' || row.malformed.length || !isWrittenBy(row, self)) return false;
         try {
-          closableReport(book, row.page, self, 'amend');
+          closableReportNote(firstOfPage.get(row.page)!, self, 'amend');
           return true;
         } catch {
           return false;

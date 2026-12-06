@@ -27,10 +27,12 @@ export const CHECK_MAP_PATH = 'tools/check-map.json';
 class UnmappedPathError extends Error {
   constructor(file: string) { super(`unmapped changed path ${file}: add its covering checks to ${CHECK_MAP_PATH}`); }
 }
-type CheckRule = { pattern: string; sections: number[] | 'named'; checks: string[]; contract?: string };
+// `kept`: sections a commit of a matching path always runs, whatever the commit tier's work budget (rp-u4, kickoffs/s248).
+type CheckRule = { pattern: string; sections: number[] | 'named'; checks: string[]; contract?: string; kept?: number[] };
 const checkMap = JSON.parse(fs.readFileSync(new URL('./check-map.json', import.meta.url), 'utf8')) as {schema:number;paths:CheckRule[];wholeSuite?:Record<string,string>};
 if (checkMap.schema !== 1 || !Array.isArray(checkMap.paths) || checkMap.paths.some(row =>
   typeof row.pattern !== 'string' || !(row.sections === 'named' || Array.isArray(row.sections) && row.sections.every(n => Number.isInteger(n) && n > 0))
+  || (row.kept !== undefined && !(Array.isArray(row.kept) && row.kept.length && row.kept.every(n => Number.isInteger(n) && n > 0)))
   || (row.contract !== undefined && (typeof row.contract !== 'string' || !row.contract || row.sections !== 'named' && !row.sections.length && !row.checks?.length))
   || !Array.isArray(row.checks) || row.checks.some(n => typeof n !== 'string' || !n))) throw Error(`${CHECK_MAP_PATH}: invalid mapping`);
 const rules = checkMap.paths.map(row => ({...row, match: new RegExp(row.pattern)}));
@@ -404,6 +406,8 @@ export interface Selection {
   sections: number[];
   /** Own changed self-test text and new claim keys, retained even when all is true. */
   ownSections?: number[];
+  /** Sections a map row keeps (its `kept`): the bounded commit runs them whatever its budget, even when all is true. Absent when none. */
+  keptSections?: number[];
   /** Why, one line each: `sections 12, 88: claim lifecycle.ts`. */
   reasons: string[];
 }
@@ -423,6 +427,7 @@ export function selectSections(input: { changed: readonly string[]; selftestHunk
   const reasons: string[] = [];
   const chosen = new Set<number>();
   const ownSections = new Set<number>();
+  const keptSections = new Set<number>();
   let all = false;
   let claimsJudged = false;
   const sources = [{ file: SELFTEST_PATH, text: input.selftestText, hunks: input.selftestHunks }, ...(input.laneSources ?? [])];
@@ -439,6 +444,10 @@ export function selectSections(input: { changed: readonly string[]; selftestHunk
     for (const row of mapped) if (Array.isArray(row.sections)) {
       row.sections.forEach(section => chosen.add(section));
       if (row.sections.length) reasons.push(`${listed(row.sections)}: ${CHECK_MAP_PATH} maps ${file}`);
+    }
+    for (const row of mapped) if (row.kept) {
+      row.kept.forEach(section => { chosen.add(section); keptSections.add(section); });
+      reasons.push(`${listed(row.kept)}: ${CHECK_MAP_PATH} keeps ${row.kept.length === 1 ? 'it' : 'them'} for ${file}`);
     }
     const staticChecks = pathChecks([file]);
     if (staticChecks.length) reasons.push(`${file}: ${staticChecks.join(', ')}`);
@@ -577,7 +586,8 @@ export function selectSections(input: { changed: readonly string[]; selftestHunk
       }
     }
   }
-  return { all, sections: all ? [] : [...chosen].sort((a, b) => a - b), ownSections: [...ownSections].sort((a, b) => a - b), reasons };
+  return { all, sections: all ? [] : [...chosen].sort((a, b) => a - b), ownSections: [...ownSections].sort((a, b) => a - b),
+    ...(keptSections.size ? { keptSections: [...keptSections].sort((a, b) => a - b) } : {}), reasons };
 }
 
 /**

@@ -1727,15 +1727,7 @@ function postboxServerTools(workspace: string): string {
   if (!when) return "SKIP: not yet read: no postbox check has recorded what the Postbox server offers";
   const names = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : []);
   const missing = names(state['server_tools_missing']);
-  if (!missing.length) {
-    const line = `the Postbox server offered every tool Deskpost needs at its last check, ${when}`;
-    // WHETHER THAT TOOL LIST IS THE ONE A PROOF RAN ON (kickoffs/s178-r2 row 6): no fingerprint cached keeps today's line.
-    const measured = typeof state['server_tools_fingerprint'] === 'string' ? state['server_tools_fingerprint'] : '';
-    const proven = typeof state['server_tools_proven_fingerprint'] === 'string' ? state['server_tools_proven_fingerprint'] : '';
-    if (!measured) return line;
-    if (!proven) return `WARN: ${line}; fingerprint not yet proven`;
-    return measured === proven ? `${line}; fingerprint proven` : `WARN: ${line}; the server's tool list changed since the last proof (node tools/bm-proof.mts re-proves it)`;
-  }
+  if (!missing.length) return `the Postbox server offered every tool Deskpost needs at its last check, ${when}`;
   const offered = names(state['server_tools']);
   return `WARN: at its last check, ${when}, the Postbox server offered ${offered.length ? offered.join(', ') : 'no tool list Deskpost could read'}; ` +
     `Deskpost needs bm_list, bm_read, bm_write, bm_move and bm_project, and it lacks ${missing.join(', ')}`;

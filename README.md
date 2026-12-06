@@ -214,7 +214,7 @@ what is in them.
 
 ## Roadmap
 
-The current release is **1.7.4**, "Deskpost retires its PowerShell scripts". The only PowerShell file it ships is `install.ps1`, which starts a Windows install from PowerShell. The full roadmap is [`docs/roadmap.md`](docs/roadmap.md).
+The current release is **1.7.5**, "Deskpost stops cut-short Hub and letter writes". On Windows, `deskpost hub edit` and `deskpost capture letters` refuse, before anything is written, an inline text the command line may have cut short. The full roadmap is [`docs/roadmap.md`](docs/roadmap.md).
 In short:
 
 - **Next: builders working from Webtop**, reading and writing the shared collection, alongside the remaining work for builders to share the gate.

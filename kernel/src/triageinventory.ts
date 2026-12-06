@@ -35,7 +35,7 @@ import { repositoryNeutralEnv } from './gitenv.ts';
 import type { PsJsonValue } from './psjson.ts';
 import { sha256OfBytes } from './sha.ts';
 import { listFilesRecursive, readUtf8, shelfCatalogSections, type ShelfBook } from './shelfbook.ts';
-import { isAddressedTo, letterStatus, shelfNotes, type SeatIncarnation } from './shelfnote.ts';
+import { isAddressedTo, letterStatus, shelfNotes, type SeatIncarnation, type ShelfNoteRow } from './shelfnote.ts';
 
 const LIBRARY_OUTPUT_SCHEMA = 1;
 
@@ -184,6 +184,79 @@ function journalEntries(journalPath: string): CoverageEntry[] {
   return entries;
 }
 
+/**
+ * WHAT A JOURNAL'S NAME PROVES (kickoffs/s247 row 2). A Library keeps every journal it ever wrote, and on a busy one most are
+ * Hub-edit journals, so a read-only command that parsed them all read hundreds of megabytes for rows none of them names. The
+ * Deskpost writers below name their journals by a fixed rule, unchanged since each began (the retired Edit-ProjectHub.ps1
+ * used hub edit's), so the name alone tells which writer made it and, from `label`, which Hub (and page) it is about:
+ *
+ * - `hub-edit`: `project-edit-<slug>-<page label>-<yyyyMMdd-HHmmss>-<plan id's last 8>` (hubedit.ts);
+ * - `hub-new-page`: `project-new-page-<slug>-<page label>-<stamp>-<8 or 12 hex>` (hubnewpage.ts);
+ * - `hub-tidy`: `project-tidy-<slug>-<pageWord>-<stamp, to the second or millisecond>-<8 hex>` (hubtidy.ts);
+ * - `hub-close`: `project-close-<slug>-<stamp>-<8 hex>`, always the Hub's `_project` (hubtidy.ts);
+ * - `collection-page`: `collection-page-` or `collection-replace-<book>-<12 hex>` (collectionpage.ts).
+ *
+ * Every other name (a Hub copy's or a publication's `<slug>-<64 hex>`, a batch, anything older or unknown) is `null`, and a
+ * reader that cannot tell what a journal covers reads it. A digest of 64 hex characters never fits a tail above, so a copy
+ * whose slug starts `edit-` is not taken for a Hub edit.
+ *
+ * shortcut: a journal written through the internal `--journal-path` option of hub copy-pages or publish, under one of these
+ * shapes inside internal/publication-journals/, is taken for that writer's (a journal path given elsewhere was never read
+ * here either); upgrade when those writers refuse such a path, or when a writer gains a new name.
+ */
+export type JournalWriter = 'hub-edit' | 'hub-new-page' | 'hub-tidy' | 'hub-close' | 'collection-page';
+const NAMED_JOURNALS: readonly (readonly [JournalWriter, RegExp])[] = [
+  ['hub-edit', /^project-edit-(.+)-\d{8}-\d{6}-[0-9a-f]{8}\.json$/i],
+  ['hub-new-page', /^project-new-page-(.+)-\d{8}-\d{6}-(?:[0-9a-f]{8}|[0-9a-f]{12})\.json$/i],
+  ['hub-tidy', /^project-tidy-(.+)-\d{8}-\d{6}(?:\d{3})?-[0-9a-f]{8}\.json$/i],
+  ['hub-close', /^project-close-(.+)-\d{8}-\d{6}(?:\d{3})?-[0-9a-f]{8}\.json$/i],
+  ['collection-page', /^collection-(?:page|replace)-(.+)-[0-9a-f]{12}\.json$/i],
+];
+
+export function journalWriter(name: string): { writer: JournalWriter; label: string } | null {
+  for (const [writer, pattern] of NAMED_JOURNALS) {
+    const match = pattern.exec(name);
+    if (match) return { writer, label: match[1]!.toLowerCase() };
+  }
+  return null;
+}
+
+/**
+ * Whether a journal can name a copy of a capture-Book note or of a Notebook page. Hub edits, new pages and collection pages
+ * record a source only from `notebook/` (their writers test for it); tidies and closes record none. A name of no known
+ * writer can name anything.
+ */
+function journalCanName(name: string, source: 'capture' | 'notebook'): boolean {
+  const named = journalWriter(name);
+  if (named === null) return true;
+  if (named.writer === 'hub-tidy' || named.writer === 'hub-close') return false;
+  return source === 'notebook';
+}
+// A journal that can name a capture note can name a Notebook page too, so the Notebook's test covers both.
+
+/** The copy records of the journals `wanted` keeps, by source path, and the ones it kept that could not be read. */
+function readCoverage(workspace: string, wanted: (name: string) => boolean): { coverage: Map<string, CoverageEntry[]>; journalErrors: string[] } {
+  const journalRoot = path.join(workspace, 'internal', 'publication-journals');
+  const coverage = new Map<string, CoverageEntry[]>();
+  const journalErrors: string[] = [];
+  if (fs.existsSync(journalRoot) && fs.statSync(journalRoot).isDirectory()) {
+    for (const name of fs.readdirSync(journalRoot).filter((item) => item.toLowerCase().endsWith('.json')).sort()) {
+      if (!wanted(name)) continue;
+      const full = path.join(journalRoot, name);
+      try {
+        for (const entry of journalEntries(full)) {
+          const list = coverage.get(entry.source) ?? [];
+          list.push(entry);
+          coverage.set(entry.source, list);
+        }
+      } catch (error) {
+        journalErrors.push(`${name}: ${(error as Error).message}`);
+      }
+    }
+  }
+  return { coverage, journalErrors };
+}
+
 /** Capture-enabled Books from the catalog, without throwing when there are none. */
 function captureBooks(workspace: string): ShelfBook[] {
   const catalogPath = path.join(workspace, 'shelf', '_catalog.md');
@@ -216,54 +289,17 @@ function sortedUnique(values: string[]): string[] {
   return [...new Set(values.filter((item) => item))].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
 }
 
+interface CopyRecords { copyStatus: string; knownBooks: string[]; knownProjects: string[]; journals: string[] }
+
 /**
- * `notebookRelative` is the Notebook root to read: `notebook` for the shared tree, `notebook/<seat>`
- * for a seat's own under ADR-0029. Every path it reports is under that root, so a reset's advisory
- * describes the Notebook that reset would take rather than every seat's at once.
- *
- * `pendingOnly` (`--pending`, kickoffs/s94 row 4) lists only the capture notes still waiting (review not done) in
- * `holding_notes`, and says so in `holding_notes_listed`; every count stays the whole inventory's, so a filtered list is
- * never read as the whole.
- *
- * `forSeat` (`--for-seat`, kickoffs/s141 row 6), with `pendingOnly` only, narrows that list to the notes addressed to
- * one seat by the Desk's own recipient test, so the Desk's letters route lists what its count counts; the counts stay
- * whole here too.
+ * Shared by both sources rather than written twice: the two halves ask the identical question of the identical journals,
+ * and a second copy is a second thing to keep in step with the format.
  */
-export function triageInventory(
-  workspace: string,
-  notebookRelative = 'notebook',
-  options: { pendingOnly?: boolean; forSeat?: SeatIncarnation | null; book?: string } = {},
-): Record<string, PsJsonValue> {
-  const root = path.resolve(workspace);
-  const notebookRoot = path.join(root, ...notebookRelative.split('/'));
-  const journalRoot = path.join(root, 'internal', 'publication-journals');
-  const notebookPresent = fs.existsSync(notebookRoot) && fs.statSync(notebookRoot).isDirectory();
-
-  const coverage = new Map<string, CoverageEntry[]>();
-  const journalErrors: string[] = [];
-  if (fs.existsSync(journalRoot) && fs.statSync(journalRoot).isDirectory()) {
-    for (const name of fs.readdirSync(journalRoot).filter((item) => item.toLowerCase().endsWith('.json')).sort()) {
-      const full = path.join(journalRoot, name);
-      try {
-        for (const entry of journalEntries(full)) {
-          const list = coverage.get(entry.source) ?? [];
-          list.push(entry);
-          coverage.set(entry.source, list);
-        }
-      } catch (error) {
-        journalErrors.push(`${name}: ${(error as Error).message}`);
-      }
-    }
-  }
-
-  const tracked = trackedPathSet(root);
-
-  // Shared by both sources rather than written twice: the two halves ask the identical question of
-  // the identical journals, and a second copy is a second thing to keep in step with the format.
-  const resolveCopyRecords = (
-    relative: string,
-    sha256: string,
-  ): { copyStatus: string; knownBooks: string[]; knownProjects: string[]; journals: string[] } => {
+function copyRecords(coverage: Map<string, CoverageEntry[]>): {
+  resolveCopyRecords: (relative: string, sha256: string) => CopyRecords;
+  hasComparableCopy: (relative: string) => boolean;
+} {
+  const resolveCopyRecords = (relative: string, sha256: string): CopyRecords => {
     const matched = coverage.get(relative) ?? [];
     const current = matched.filter((entry) => entry.quality === 'complete' && entry.sourceSha256 === sha256);
     const drifted = matched.filter(
@@ -288,13 +324,99 @@ export function triageInventory(
       journals: sortedUnique(matched.map((entry) => path.basename(entry.journal))),
     };
   };
-
   // Hidden rows still contribute copy counters. Only a proved copy needs the current hash for those counters.
   const hasComparableCopy = (relative: string): boolean =>
     coverage.get(relative)?.some(entry => entry.quality === 'complete') ?? false;
+  return { resolveCopyRecords, hasComparableCopy };
+}
+
+/** One capture note's row, as the inventory lists it. */
+function holdingRow(book: ShelfBook, note: ShelfNoteRow, hash: string, records: CopyRecords) {
+  return {
+    path: `${book.bookRoot}/wiki/${note.page}.md`,
+    book: book.slug,
+    page: note.page,
+    title: note.title,
+    review: note.review,
+    captured: note.captured,
+    // WHO WROTE IT AND WHOM IT IS FOR (kickoffs/s94 row 4): a letter's two seats, null when the note names none.
+    from_seat: note.fromSeat,
+    for_seat: note.forSeat,
+    ...(note.fromLibraryId ? { from_library_id: note.fromLibraryId, from_library_card: note.fromLibraryCard } : {}),
+    sha256: hash,
+    copy_status: records.copyStatus,
+    known_books: records.knownBooks,
+    known_projects: records.knownProjects,
+    journals: records.journals,
+    // A LETTER'S STATUS, WORKED OUT (kickoffs/s98 row 3, ruling 5): the last key, on every note of a Book that takes
+    // letters and on no other note.
+    ...(book.takesLetters ? { letter_status: letterStatus(note) } : {}),
+    // WHAT BECAME OF IT, beside the status and never as one (kickoffs/s108 ruling 2): on a done note closed with a note,
+    // in any capture Book since s130 (row 3), so a withdrawn Report reads apart from a fixed one.
+    ...(note.closedNote && note.review === 'done' ? { closed_note: note.closedNote } : {}),
+    // AMENDED BY ITS FILING SEAT (kickoffs/s130 row 3; ADR-0083): the latest update and how many, only when present.
+    ...(note.updated ? { updated: note.updated } : {}),
+    ...(note.updateCount !== null ? { update_count: note.updateCount } : {}),
+    // HELD BY AN EARLIER TRIAGE (kickoffs/s121 row 5): when, and where its record is, on a pending note that says so.
+    ...(note.held && note.review !== 'done' ? { held: note.held, held_record: note.heldRecord } : {}),
+  };
+}
+
+/**
+ * ONE CAPTURE BOOK'S PENDING NOTES, AND NOTHING ELSE (kickoffs/s247 row 1): `triage prepare` lists the pending Reports, and
+ * took a whole pending inventory to do it, reading every letter, Holding note and Notebook page and running Git for
+ * references it then dropped. This reads the catalog, that one Book's notes and the journals that can name a capture
+ * note's copy, and gives the rows `triageInventory(..., { pendingOnly: true, book })` lists, in its order. A Book the
+ * catalog does not name as a capture Book gives none, as there.
+ */
+export function pendingCaptureNotes(workspace: string, bookSlug: string): Record<string, PsJsonValue>[] {
+  const root = path.resolve(workspace);
+  const book = captureBooks(root).find((item) => item.slug === bookSlug);
+  if (!book) return [];
+  const { resolveCopyRecords } = copyRecords(readCoverage(root, (name) => journalCanName(name, 'capture')).coverage);
+  return shelfNotes(book)
+    .filter((note) => note.review !== 'done')
+    .map((note) => {
+      const hash = utf8Hash(note.fullPath);
+      return holdingRow(book, note, hash, resolveCopyRecords(`${book.bookRoot}/wiki/${note.page}.md`, hash)) as unknown as Record<string, PsJsonValue>;
+    });
+}
+
+/**
+ * `notebookRelative` is the Notebook root to read: `notebook` for the shared tree, `notebook/<seat>`
+ * for a seat's own under ADR-0029. Every path it reports is under that root, so a reset's advisory
+ * describes the Notebook that reset would take rather than every seat's at once.
+ *
+ * `pendingOnly` (`--pending`, kickoffs/s94 row 4) lists only the capture notes still waiting (review not done) in
+ * `holding_notes`, and says so in `holding_notes_listed`; every count stays the whole inventory's, so a filtered list is
+ * never read as the whole.
+ *
+ * `forSeat` (`--for-seat`, kickoffs/s141 row 6), with `pendingOnly` only, narrows that list to the notes addressed to
+ * one seat by the Desk's own recipient test, so the Desk's letters route lists what its count counts; the counts stay
+ * whole here too.
+ */
+export function triageInventory(
+  workspace: string,
+  notebookRelative = 'notebook',
+  options: { pendingOnly?: boolean; forSeat?: SeatIncarnation | null; book?: string } = {},
+): Record<string, PsJsonValue> {
+  const root = path.resolve(workspace);
+  const notebookRoot = path.join(root, ...notebookRelative.split('/'));
+  const notebookPresent = fs.existsSync(notebookRoot) && fs.statSync(notebookRoot).isDirectory();
+  const notebookFiles = notebookPresent ? listFilesRecursive(notebookRoot).filter((file) => file.toLowerCase().endsWith('.md')) : [];
+
+  // THE PENDING LIST READS ONLY THE JOURNALS THAT CAN NAME ITS ROWS OR ITS COUNTS (kickoffs/s247 row 2): a capture note's
+  // copy can be named only by a journal of no known writer, and a Notebook page's (whole counts, so only when the Notebook
+  // has pages) by a Hub edit, a new page or a collection page too. The whole inventory, which the reset advisory reads,
+  // still reads every journal and names every one it cannot read; the pending list names those of the journals it read.
+  const { coverage, journalErrors } = readCoverage(root, (name) =>
+    !options.pendingOnly || journalCanName(name, notebookFiles.length > 0 ? 'notebook' : 'capture'));
+  const { resolveCopyRecords, hasComparableCopy } = copyRecords(coverage);
+
+  const tracked = trackedPathSet(root);
 
   // --- Source one: the Notebook, whose topics a Reset quarantines --------------------------------
-  const pages = (notebookPresent ? listFilesRecursive(notebookRoot).filter((file) => file.toLowerCase().endsWith('.md')) : []).map(
+  const pages = notebookFiles.map(
     (file) => {
       const relative = notebookRelative + '/' + file.substring(notebookRoot.length).replace(/^[\\/]+/, '').replace(/\\/g, '/');
       const hash = !options.pendingOnly || hasComparableCopy(relative) ? utf8Hash(file) : '';
@@ -359,35 +481,7 @@ export function triageInventory(
       const hidden = options.pendingOnly && (note.review === 'done'
         || (options.forSeat && !addressed.has(relative)) || (options.book && book.slug !== options.book));
       const hash = !hidden || hasComparableCopy(relative) ? utf8Hash(note.fullPath) : '';
-      const records = resolveCopyRecords(relative, hash);
-      return {
-        path: relative,
-        book: book.slug,
-        page: note.page,
-        title: note.title,
-        review: note.review,
-        captured: note.captured,
-        // WHO WROTE IT AND WHOM IT IS FOR (kickoffs/s94 row 4): a letter's two seats, null when the note names none.
-        from_seat: note.fromSeat,
-        for_seat: note.forSeat,
-        ...(note.fromLibraryId ? { from_library_id: note.fromLibraryId, from_library_card: note.fromLibraryCard } : {}),
-        sha256: hash,
-        copy_status: records.copyStatus,
-        known_books: records.knownBooks,
-        known_projects: records.knownProjects,
-        journals: records.journals,
-        // A LETTER'S STATUS, WORKED OUT (kickoffs/s98 row 3, ruling 5): the last key, on every note of a Book that takes
-        // letters and on no other note.
-        ...(book.takesLetters ? { letter_status: letterStatus(note) } : {}),
-        // WHAT BECAME OF IT, beside the status and never as one (kickoffs/s108 ruling 2): on a done note closed with a note,
-        // in any capture Book since s130 (row 3), so a withdrawn Report reads apart from a fixed one.
-        ...(note.closedNote && note.review === 'done' ? { closed_note: note.closedNote } : {}),
-        // AMENDED BY ITS FILING SEAT (kickoffs/s130 row 3; ADR-0083): the latest update and how many, only when present.
-        ...(note.updated ? { updated: note.updated } : {}),
-        ...(note.updateCount !== null ? { update_count: note.updateCount } : {}),
-        // HELD BY AN EARLIER TRIAGE (kickoffs/s121 row 5): when, and where its record is, on a pending note that says so.
-        ...(note.held && note.review !== 'done' ? { held: note.held, held_record: note.heldRecord } : {}),
-      };
+      return holdingRow(book, note, hash, resolveCopyRecords(relative, hash));
     }),
   );
   const holdingPending = holdingNotes.filter((note) => note.review !== 'done');

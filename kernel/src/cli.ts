@@ -55,6 +55,7 @@ import { psConvertToJson, type PsJsonValue } from './psjson.ts';
 import { forgetLibrary, NO_WORKSPACE_REFUSAL, requireWorkspace, resolveWorkspace } from './workspace.ts';
 import { changeTrain, readTrain, trainText, trainLanePage, checkTrain } from './train.ts';
 import { checkArguments, parseArguments, quoteWarnings } from './argv.ts';
+import { inlineCutRefusal } from './inlinecut.ts';
 import { takeContentPathNote } from './contentpath.ts';
 import { programRoot, releaseTuple } from './programroot.ts';
 import { argumentTable, commandAction, globalTable, notPortedRefusal, usageText, verbInventory, verbUsageText, VERBS } from './verbs.ts';
@@ -161,7 +162,33 @@ async function sharedCatalogThroughConnection(workspace: string): Promise<Shared
   return { text: catalog, url: connection.url, collectionId: connection.collection_id, storage: '' };
 }
 
+/**
+ * A CUT `hub edit` OR `capture letters` THAT WOULD WRITE (kickoffs/s246-r2 row 1, inline-cut-lost-flag-writes): its
+ * refusal, or null. Judged on the arguments as typed, because `main` moves a leading `--workspace <path>` pair to the end
+ * and that hides the shape. It writes when no `--preflight` and no `--plan-id` is given; `--user-confirmed` alone does
+ * not bind an additive edit to a preview. Arguments the parser cannot read are left to `checkArguments`.
+ */
+function inlineCutWriteRefusal(typed: string[]): { message: string; verb: string; action: string } | null {
+  const argv = typed[0] === '--workspace' ? typed.slice(2) : typed;
+  const verb = argv[0] ?? '';
+  if (verb !== 'hub' && verb !== 'capture') return null;
+  if (argv.includes('--help') || argv.includes('-h')) return null;
+  const { action, argv: tail } = commandAction(verb, argv.slice(1));
+  if (verb === 'hub' && action !== 'edit') return null;
+  let parsed: ReturnType<typeof parseArguments>;
+  try { parsed = parseArguments(tail, argumentTable(verb, action)); } catch { return null; }
+  if (verb === 'capture' && parsed.positional[0] !== 'letters') return null;
+  const writes = !parsed.flags.has('preflight') && !parsed.options.get('plan-id')?.trim();
+  const message = inlineCutRefusal(argv, verb === 'hub' ? 'content' : 'body', writes);
+  return message === null ? null : { message, verb, action };
+}
+
 async function main(argv: string[]): Promise<number> {
+  const cut = inlineCutWriteRefusal(argv);
+  if (cut !== null) {
+    Object.assign(refusalOutput, { json: argv.includes('--json'), verb: cut.verb, action: cut.action || null });
+    refuse(cut.message);
+  }
   // The global workspace may precede the verb, as the top-level usage promises.
   if (argv[0] === '--workspace') {
     const workspace = argv[1];
@@ -1152,7 +1179,8 @@ if (invokedDirectly) {
       return Reflect.apply(writer, stream, args);
     },
   });
-  writeLedger = startWriteLedger(process.argv.slice(2));
+  // A CUT COMMAND LINE STARTS NO LEDGER ENTRY: `main` refuses it before anything else (kickoffs/s246-r2 row 1).
+  writeLedger = inlineCutWriteRefusal(process.argv.slice(2)) === null ? startWriteLedger(process.argv.slice(2)) : null;
   main(process.argv.slice(2))
     .then((code) => {
       process.exitCode = code;

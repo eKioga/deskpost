@@ -34,7 +34,7 @@ import { strayControlRefusal } from './controlchars.ts';
 import { localDate } from './localdate.ts';
 import { entryLabel, findUniqueBlock, headings, itemBlocks, joinLines, pageLimitBytes, pageSizeRemedy, pageSizeStatus, removeFrontmatter, sectionSpan, shownText, toLines, topLevelEntries } from './hubedit.ts';
 import { tickedEntries } from './hubpages.ts';
-import { capturePriorBytes, undoBlock, type UndoPathBefore } from './journal.ts';
+import { capturePriorBytes, noteJournalWrite, undoBlock, type UndoPathBefore } from './journal.ts';
 
 class HubTidyRefusal extends Error {}
 
@@ -1027,7 +1027,8 @@ function applyCloseItem(workspace: string, options: CloseOptions, plan: ClosePla
       ...(state === 'complete' ? { undo: undoBlock(workspace, { kind: 'hub-tidy', seat: requireSeat({ seat: options.seat, stateDirectory: path.join(workspace, '.claude') }), locks: [`projects/${plan.slug}`], before: prior }) } : {}),
     };
     fs.mkdirSync(path.dirname(journalPath), { recursive: true });
-    fs.writeFileSync(journalPath, psConvertToJson(journal), { encoding: 'utf8', flag: journalCreated ? 'w' : 'wx' });
+    const body = psConvertToJson(journal);
+    noteJournalWrite(journalPath, () => fs.writeFileSync(journalPath, body, { encoding: 'utf8', flag: journalCreated ? 'w' : 'wx' }));
     journalCreated = true;
   };
   const sameText = (left: string, right: string): boolean => left.replace(/\r\n/g, '\n') === right.replace(/\r\n/g, '\n');

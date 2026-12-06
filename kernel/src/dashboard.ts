@@ -2,10 +2,9 @@
 import type { PsJsonValue } from './psjson.ts';
 import { deskOverview, readSeatRegistry } from './desk.ts';
 import { isDevHubBody, nextShownLines, removeFrontmatter, toLines } from './hubedit.ts';
-import { handbackOutcome } from './kickoff.ts';
 import { deskEntriesForSeat } from './seatdesk.ts';
 import { daysBetween, frontCar, localDate, readTrain } from './train.ts';
-import { readNeedsYou } from './needsyou.ts';
+import { attemptPages, attemptReader, hubNotesNames, pageCreationTimes, readNeedsYou, unitState, type AttemptReader } from './needsyou.ts';
 import { readUpdateRecord } from './upgrade.ts';
 import { installRootOf } from './machine.ts';
 import { programRoot } from './programroot.ts';
@@ -445,32 +444,7 @@ export type BuilderRunState = {
   problem?: string; source: string; read_at: string;
 };
 
-// An attempt number is short: `notes/2026-11-09-c135-review-accepted-a504733` ends in a commit, not an attempt.
-const ATTEMPT_PAGE = /^(\d{4}-\d{2}-\d{2})-([A-Za-z0-9._-]+)-a([1-9]\d{0,2})$/;
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-/** The `.md` page names directly in a Hub's `notes/` folder, without `.md`; none when it has no such folder. */
-function hubNotesNames(workspace: string, hub: string): string[] {
-  try {
-    return fs.readdirSync(path.join(workspace, 'collection', 'projects', hub, 'notes'), { withFileTypes: true })
-      .filter(entry => entry.isFile() && entry.name.endsWith('.md')).map(entry => entry.name.slice(0, -3));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw error;
-  }
-}
-
-/** When a Hub page was first written: the UTC time in its oldest new-page publication journal's file name, or null. */
-function pageCreatedAt(workspace: string, hub: string, page: string): number | null {
-  const prefix = `project-new-page-${hub}-${page.replace(/\//g, '-')}-`;
-  let names: string[] = [];
-  try { names = fs.readdirSync(path.join(workspace, 'internal', 'publication-journals')); } catch { return null; }
-  const times = names.filter(name => name.startsWith(prefix) && name.endsWith('.json')).map(name => {
-    const stamp = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-[A-Za-z0-9]+\.json$/.exec(name.slice(prefix.length));
-    return stamp ? Date.UTC(+stamp[1]!, +stamp[2]! - 1, +stamp[3]!, +stamp[4]!, +stamp[5]!, +stamp[6]!) : NaN;
-  }).filter(Number.isFinite).sort((a, b) => a - b);
-  return times[0] ?? null;
-}
 
 /** The first path in backticks on the `## Repo` line naming the `Working tree:`, or null. */
 function repoWorkingTree(body: string): string | null {
@@ -486,17 +460,17 @@ function repoWorkingTree(body: string): string | null {
 
 /**
  * Every dev Hub builder's run state, as the caller's Desk can see it (kickoffs/s220 row 1; trains meanwhile-review-records,
- * meanwhile-tree-exists). The queue uses the same reading as `hub status` (`nextShownLines`). The Outcome comes
- * from the attempt page's Handback (`handbackOutcome`). A Hub closed on the caller's Desk is a problem row, never a guessed state.
+ * meanwhile-tree-exists). The queue uses the same reading as `hub status` (`nextShownLines`). A unit's state comes from
+ * needs-you's reading of its attempt pages (`attemptState`, `unitState`; kickoffs/s250). A Hub closed on the caller's Desk is a problem row, never a guessed state.
  */
-export function builderRunStates(workspace: string, seat: string, now: number = Date.now()): BuilderRunState[] {
+export function builderRunStates(workspace: string, seat: string, now: number = Date.now(), read: AttemptReader = attemptReader(workspace)): BuilderRunState[] {
   const stateDirectory = path.join(workspace, '.claude');
   const read_at = new Date(now).toISOString();
   const openHubs = deskEntriesForSeat(stateDirectory, seat, 'projects').map(entry => entry.replace(/^projects\//, ''));
   const rows: BuilderRunState[] = [];
   // Review pages may sit on any Hub open on this Desk (deskpost-lead keeps them on its own), so each is listed once.
-  const listed = new Map<string, string[]>();
-  const notesOf = (hub: string): string[] => {
+  const listed = new Map<string, { name: string; file: boolean }[]>();
+  const notesOf = (hub: string): { name: string; file: boolean }[] => {
     if (!listed.has(hub)) listed.set(hub, hubNotesNames(workspace, hub));
     return listed.get(hub)!;
   };
@@ -521,40 +495,36 @@ export function builderRunStates(workspace: string, seat: string, now: number = 
     const problems: string[] = [];
     const tree = repoWorkingTree(body);
     if (tree !== null && !fs.existsSync(tree)) problems.push(`the working tree ${label(tree)} named in ## Repo does not exist`);
-    let notes: string[] = [];
+    let notes: { name: string; file: boolean }[] = [];
     try { notes = notesOf(hub); } catch (error) { problems.push(`projects/${hub}/notes is unreadable: ${label((error as Error).message.split(/\r?\n/)[0])}`); }
-    // The attempt pages, oldest first: by date, then by creation time, then by attempt number.
-    const attempts = notes.flatMap(name => {
-      const found = ATTEMPT_PAGE.exec(name);
-      return found ? [{ page: `notes/${name}`, id: found[2]!, date: found[1]!, attempt: Number(found[3]), created: pageCreatedAt(workspace, hub, `notes/${name}`) }] : [];
-    }).sort((a, b) => a.date.localeCompare(b.date) || (a.created ?? 0) - (b.created ?? 0) || a.attempt - b.attempt || a.page.localeCompare(b.page));
-    const outcomes = new Map<string, string | null>();
-    const outcomeOf = (page: string): string | null => {
-      if (!outcomes.has(page)) {
-        try { outcomes.set(page, handbackOutcome(fs.readFileSync(path.join(hubFolder, page + '.md'), 'utf8'))); }
-        catch (error) { problems.push(`projects/${hub}/${page} is unreadable: ${label((error as Error).message.split(/\r?\n/)[0])}`); outcomes.set(page, null); }
-      }
-      return outcomes.get(page)!;
-    };
-    // The unit being run is the newest attempt page with no Outcome; else the first pending pointer; else the last run.
-    const newest = attempts[attempts.length - 1];
-    const chosen = newest !== undefined && outcomeOf(newest.page) === null ? newest
-      : queue.length ? [...attempts].reverse().find(attempt => attempt.id.toLowerCase() === queue[0]!.toLowerCase())
-      : newest;
-    if (chosen === undefined && queue.length) {
-      row.current = queue[0]!;
-      row.state = 'posted';
-    } else if (chosen !== undefined) {
-      const outcome = outcomeOf(chosen.page);
-      row.current = chosen.id;
+    // The journal folder is listed after this Hub's notes, so it holds the journal of every attempt page seen here.
+    const createdAt = pageCreationTimes(workspace);
+    const attempts = attemptPages(notes.map(entry => entry.name), page => createdAt(hub, page));
+    const notFiles = new Set(notes.filter(entry => !entry.file).map(entry => `notes/${entry.name}`));
+    // The unit being run is the newest regular-file attempt page not handed back (a folder named like an attempt never
+    // takes the place of a real one); else the first pending pointer's own state, read from every entry (its newest may
+    // be such a folder, which reads as unknown); else the last run. Each state is needs-you's reading (`attemptState`
+    // through `read`, `unitState`), so the two never disagree about one unit, and each page is read once.
+    const newestFile = attempts.findLast(attempt => !notFiles.has(attempt.page));
+    const fileState = newestFile === undefined ? null : read(hub, newestFile);
+    const chosen = fileState !== null && fileState.state !== 'handed back' ? fileState
+      : queue.length ? unitState(attempts, queue[0]!, attempt => read(hub, attempt))
+      : fileState;
+    for (const other of attempts) if (notFiles.has(other.page) && other.page !== chosen?.page) problems.push(label(read(hub, other).problem ?? ''));
+    if (chosen !== null) {
+      if (chosen.problem !== null) problems.push(label(chosen.problem));
+      row.current = chosen.unit;
+      // shortcut: an unreadable attempt page is shown as running with the problem naming it, as before s250, because
+      // meanwhile.ts reads any other state as a posted Kickoff; upgrade when meanwhile.ts renders 'unknown'.
+      row.state = chosen.state === 'unknown' ? 'running' : chosen.state;
       row.attempt_page = chosen.page;
-      if (outcome === null) {
-        row.state = 'running';
-        if (chosen.created !== null && chosen.created <= now) row.minutes_running = Math.floor((now - chosen.created) / 60000);
-      } else {
-        row.outcome = outcome;
-        const review = new RegExp(`^\\d{4}-\\d{2}-\\d{2}-${escapeRegExp(chosen.id)}-review`, 'i');
-        const reviewed = openHubs.some(open => { try { return notesOf(open).some(name => review.test(name)); } catch { return false; } });
+      if (chosen.state === 'running') {
+        const created = createdAt(hub, chosen.page!);
+        if (created !== null && created <= now) row.minutes_running = Math.floor((now - created) / 60000);
+      } else if (chosen.state === 'handed back') {
+        row.outcome = chosen.outcome;
+        const review = new RegExp(`^\\d{4}-\\d{2}-\\d{2}-${escapeRegExp(chosen.unit)}-review`, 'i');
+        const reviewed = openHubs.some(open => { try { return notesOf(open).some(entry => entry.file && review.test(entry.name)); } catch { return false; } });
         row.state = reviewed ? 'reviewed' : 'handed back';
       }
     }
@@ -641,7 +611,9 @@ export function dashboardReport(workspace: string, options: { seat: string; conv
   };
   // A caller that has just read the overview (the watch) passes it, so the Desk is read once per frame.
   const overview = options.overview ?? attempt('Desk overview', () => deskOverview({ workspace, seat }));
-  const needs = attempt('needs-you', () => readNeedsYou(workspace));
+  // One reading of each attempt page for the whole report, so Needs you and Builders never disagree about one unit.
+  const read = attemptReader(workspace);
+  const needs = attempt('needs-you', () => readNeedsYou(workspace, read));
   for (const problem of needs?.problems ?? []) problems.push({ source: 'needs-you', problem: label(problem) });
   // A source needs-you could not read leaves the count unknown: null, never the sum of what was read.
   const needs_you = needs === null ? null : {
@@ -649,7 +621,7 @@ export function dashboardReport(workspace: string, options: { seat: string; conv
     sections: needs.sections.map(section => ({ key: section.key, heading: section.heading, items: section.items.map(item => ({ seat: item.seat, text: label(item.text) })) })),
     source: 'needs-you: the active Hubs, the capture Books and the checkpoint records', read_at,
   };
-  const builders = attempt('builders', () => builderRunStates(workspace, seat, now));
+  const builders = attempt('builders', () => builderRunStates(workspace, seat, now, read));
   const train_front = attempt('internal/train/register.json', () => trainFront(workspace, now));
 
   let closeout: DisplayReport['closeout'] = null;

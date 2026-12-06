@@ -100,8 +100,8 @@ Match the code around what you are changing — its naming, its idiom, and in th
 comment density. Comments here explain **why**, usually with the measurement or the incident that
 made the decision necessary. A change that removes a hazard should say what the hazard was.
 
-`.claude/rules/library-development.md` documents the defect families this codebase keeps producing,
-several with a lint attached. It is worth reading once before a first change; it will save you a
+`.claude/rules/library-development.md` documents the standing rules for changing Deskpost and the
+lessons its defects taught. It is worth reading once before a first change; it will save you a
 review round.
 
 ## Reporting a problem

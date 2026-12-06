@@ -2,7 +2,6 @@
  * THE BASIC MEMORY 1.0 WRITE PRIMITIVES (kickoffs/s178-r2 row 5; PLAN-basic-memory-1-0.md Unit A item 2). Five changes
  * -- create, conditional replace, guarded edit, guarded move, guarded delete -- each sent EXACTLY ONCE and answered with a
  * typed verdict (`BmVerdict`): `written`, `refused` (the server's own typed refusal: nothing changed) or `unknown`.
- * No caller uses them yet; 1.6.0's shared writers will be the first, and `tools/bm-proof.mts` proves them on a server.
  *
  * WHEN A CHANGE IS UNCERTAIN -- `OUTCOME_UNKNOWN`, a dropped session (`SessionDropped`: re-opened and never resent), a
  * failure after the request reached `fetch` (`TransportUncertain`), or an answer with no receipt -- the primitive SETTLES

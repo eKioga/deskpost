@@ -1089,7 +1089,7 @@ async function section13(): Promise<void> {
     equal(run(['hub', 'new', 'demo', '--title', 'Demo — Hub', '--workspace', workspace]).exit, 0, 'hub new for the hub edit failed');
     const page = path.join(workspace, 'collection', 'projects', 'demo', '_project.md');
     const edit = (extra: string[]) => run(['hub', 'edit', 'demo', '--workspace', workspace, ...extra]);
-    const closed = edit(['--mode', 'add-section', '--section', 'Log', '--content', 'x']);
+    const closed = edit(['--mode', 'add-section', '--content', 'x', '--section', 'Log']);
     check(closed.exit !== 0 && closed.stderr.includes("Project 'demo' is not open."), `an edit of a Hub not open at this seat was not refused: ${closed.stderr}`);
     fs.mkdirSync(path.join(workspace, '.claude', 'seats', 'alpha'), { recursive: true });
     fs.writeFileSync(path.join(workspace, '.claude', 'seats', 'alpha', '.open-projects'), 'projects/demo\n');
@@ -1102,7 +1102,7 @@ async function section13(): Promise<void> {
     const hubResult = run(['hub', 'new', 'wire', '--title', 'Wire — Test', '--workspace', workspace, '--preflight', '--json']);
     check(![...Buffer.from(hubResult.stdout, 'utf8')].some((byte) => byte > 127), 'a result carrying U+2014 put non-ASCII bytes on stdout');
     check(hubResult.stdout.includes('\\u2014'), 'a result carrying U+2014 did not escape it');
-    const gated = edit(['--mode', 'replace-section', '--section', 'Log', '--content', 'Rewritten.']);
+    const gated = edit(['--mode', 'replace-section', '--content', 'Rewritten.', '--section', 'Log']);
     check(gated.exit !== 0 && gated.stderr.includes('replace-section removes existing text and is not yet performed'), 'a gated mode wrote without confirmation');
     const plan = JSON.parse(edit(['--mode', 'replace-section', '--section', 'Log', '--content', 'Rewritten.', '--preflight']).stdout) as { plan_id: string; section_before: string };
     equal(plan.section_before, '## Log\n\nAn entry — dated.', 'the preflight did not return section_before');
@@ -1117,7 +1117,7 @@ async function section13(): Promise<void> {
     // readback could not see it.
     const frontmatter = '---\ntitle: _project\ntype: note\npermalink: ai-library/projects/demo/project\n---\n\n';
     fs.writeFileSync(page, frontmatter + fs.readFileSync(page, 'utf8'));
-    equal(edit(['--mode', 'add-section', '--section', 'Imported', '--content', 'Kept.']).exit, 0, 'an edit of a page with frontmatter failed');
+    equal(edit(['--mode', 'add-section', '--content', 'Kept.', '--section', 'Imported']).exit, 0, 'an edit of a page with frontmatter failed');
     const kept = fs.readFileSync(page, 'utf8');
     check(kept.startsWith(frontmatter) && kept.endsWith('## Imported\n\nKept.\n'), `an edit dropped the page's frontmatter: ${kept.slice(0, 160)}`);
 
@@ -6894,7 +6894,10 @@ async function section70(): Promise<void> {
     fs.writeFileSync(path.join(lib, '.claude', 'seats', 'first', '.open-projects'), 'projects/work\n');
 
     const edit = (tail: string[]) => cli(['hub', 'edit', 'work', '--mode', 'append-section', '--section', 'Next', ...tail]);
-    warns(edit(['--content', '- [ ] Only the first line.']), '--content-path', 'a one-line hub edit --content as the last argument did not warn');
+    // A value-last hub edit that would write is refused on Windows (kickoffs/s246-r2; section 337 drives the refusal);
+    // its preview still runs and warns, and off Windows the write goes on.
+    warns(edit(['--preflight', '--content', '- [ ] Only the first line.']), '--content-path', 'a one-line hub edit --content as the last argument of a preview did not warn');
+    if (process.platform !== 'win32') quiet(edit(['--content', '- [ ] Only the first line.']), 'a value-last hub edit off Windows did not write');
     quiet(edit(['--content', '- [ ] Followed by more.', '--json']), 'a hub edit --content followed by another argument warned');
     quiet(edit(['--content', '- [ ] Line one.\n  Line two.']), 'a hub edit --content holding a line break warned');
     const file = path.join(root, 'entry.md');
@@ -29744,6 +29747,9 @@ if (selected(336)) await section336();
 // --- 337. THE CUT WARNING SAYS WHAT ARRIVED (kickoffs/s146 row 6) -------------------------------------------------------
 // The warning names what was saved (one line, its character count, the option) before it says what the shim may have
 // cut: for hub edit --content and capture --body. When it fires is unchanged: a value followed by another argument is quiet.
+// Since kickoffs/s246-r2, on Windows a hub edit or capture letters of that shape that would write (no --preflight, no
+// --plan-id) is refused before it writes, journals, closes an answered letter or starts a ledger entry, with or without a
+// leading --workspace; a preview, an apply with its plan id and a value holding a line break go on.
 async function section337(): Promise<void> {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-cut-words-')));
   try {
@@ -29757,17 +29763,106 @@ async function section337(): Promise<void> {
       equal(inlineCutWarning(['hub', '--' + option, value, '--json'], option, value, remedy, 'win32'), null, `a --${option} value followed by another argument warned`);
       equal(inlineCutWarning(['hub', '--' + option, value], option, value, remedy, 'linux'), null, `the --${option} warning fired off Windows`);
     }
+    // A CUT THAT WOULD WRITE IS REFUSED (kickoffs/s246-r2 row 1, inline-cut-lost-flag-writes): the same shape, only for a
+    // command that would write, and only on Windows.
+    const { inlineCutRefusal } = await import('../src/inlinecut.ts');
+    const typed = ['hub', 'edit', 'work', '--content', 'One line.'];
+    const refusal = String(inlineCutRefusal(typed, 'content', true, 'win32'));
+    check(refusal.startsWith('Nothing was written: --content is the last argument') && refusal.includes('--content-path <file>'), `the refusal's words: ${refusal}`);
+    equal(inlineCutRefusal(typed, 'content', false, 'win32'), null, 'a preview, or an apply with its plan id, was refused');
+    equal(inlineCutRefusal(typed, 'content', true, 'linux'), null, 'the refusal fired off Windows');
+    equal(inlineCutRefusal([...typed, '--json'], 'content', true, 'win32'), null, 'a value followed by another argument was refused');
+    equal(inlineCutRefusal(['hub', 'edit', 'work', '--content', 'a\nb'], 'content', true, 'win32'), null, 'a value holding a line break was refused');
     if (process.platform === 'win32') {
-      const env = { LIBRARY_WORKSPACES: path.join(root, 'reg'), LIBRARY_SEAT: 'first', LIBRARY_SEAT_CLAIM: '' };
+      const session = 's246-probe';
+      const env = { LIBRARY_WORKSPACES: path.join(root, 'reg'), LIBRARY_SEAT: '', LIBRARY_SEAT_CLAIM: '', LIBRARY_WORKSPACE: '', CLAUDE_CODE_SESSION_ID: session, CODEX_THREAD_ID: '' };
       const lib = path.join(root, 'lib');
-      equal(runCli(['init', lib], { cwd: root, env: { ...env, LIBRARY_SEAT: '' } }).exit, 0, 'the fixture Library did not initialise');
-      equal(runCli(['hub', 'new', 'work', '--title', 'Work', '--workspace', lib], { cwd: root, env }).exit, 0, 'the fixture Hub was not made');
-      equal(runCli(['seat', 'start', 'first', '--project', 'work', '--no-launch', '--workspace', lib], { cwd: root, env }).exit, 0, 'the fixture seat was not made');
-      fs.writeFileSync(path.join(lib, '.claude', 'seats', 'first', '.open-projects'), 'projects/work\n');
-      const value = '- [ ] Only the first line.';
-      const ran = runCli(['hub', 'edit', 'work', '--workspace', lib, '--mode', 'append-section', '--section', 'Next', '--content', value], { cwd: root, env });
-      const result = (() => { try { return JSON.parse(ran.stdout) as Record<string, unknown>; } catch { return { unreadable: `${ran.exit} ${ran.stdout} ${ran.stderr}` }; } })();
-      equal(result['inline_warning'], words('content', value, remedy), `hub edit's warning: ${JSON.stringify(result).slice(0, 400)}`);
+      // `leading` types `--workspace <path>` before the verb, which cli.ts moves to the end; otherwise it follows the action.
+      const as = (seat: string, args: string[], leading = false) =>
+        runCli(leading ? ['--workspace', lib, ...args] : [...args.slice(0, 2), '--workspace', lib, ...args.slice(2)], { cwd: root, env: { ...env, LIBRARY_SEAT: seat } });
+      const said = (ran: { stdout: string; stderr: string }) => (ran.stdout + ran.stderr).replace(/\s+/g, ' ');
+      const json = (ran: { exit: number; stdout: string; stderr: string }): Record<string, unknown> => {
+        try { return JSON.parse(ran.stdout) as Record<string, unknown>; } catch { return { unreadable: `${ran.exit} ${said(ran).slice(0, 400)}` }; }
+      };
+      equal(runCli(['init', lib], { cwd: root, env }).exit, 0, 'the fixture Library did not initialise');
+      for (const [seat, hub] of [['first', 'work'], ['second', 'play']] as const) {
+        equal(as('', ['hub', 'new', hub, '--title', hub]).exit, 0, `the fixture Hub ${hub} was not made`);
+        equal(as('', ['seat', 'start', seat, '--project', hub, '--no-launch']).exit, 0, `the fixture seat ${seat} was not made`);
+        fs.writeFileSync(path.join(lib, '.claude', 'seats', seat, '.open-projects'), `projects/${hub}\n`);
+        fs.writeFileSync(path.join(lib, '.claude', 'seats', seat, '.open-books'), 'shelf/letters\n');
+      }
+      const asked = json(as('second', ['capture', 'letters', '--for', 'first', '--title', 'Question', '--body', 'Please answer.', '--json']));
+      const question = String(asked['note_page'] ?? '').replace(/^shelf\/letters\/wiki\//, '');
+      check(question.startsWith('notes/'), `the fixture letter was not written: ${JSON.stringify(asked).slice(0, 300)}`);
+      const hubPage = path.join(lib, 'collection', 'projects', 'work', '_project.md');
+      const ledger = path.join(lib, 'internal', 'checkpoints', 'ledger', `${session}.jsonl`);
+      const read = (file: string) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '');
+      const tree = () => listFiles(lib)
+        .filter((name) => ['collection/', 'shelf/letters/', 'internal/checkpoints/', 'internal/publication-journals/', 'internal/shelf-journals/'].some((prefix) => name.startsWith(prefix)))
+        .map((name) => `${name} ${createHash('sha256').update(fs.readFileSync(path.join(lib, ...name.split('/')))).digest('hex')}`)
+        .join('\n');
+      const edit = ['hub', 'edit', 'work', '--mode', 'append-section', '--section', 'Next'];
+      const newPage = ['hub', 'edit', 'work', '--mode', 'new-page', '--page', 'notes/cut-probe'];
+      const cutValue = '- [ ] A cut line.';
+      const refusedCases: [string, string[]][] = [
+        ['hub edit', [...edit, '--content', cutValue]],
+        ['hub edit --user-confirmed', [...edit, '--user-confirmed', '--content', cutValue]],
+        ['hub edit with an empty plan id', [...newPage, '--plan-id', '', '--content', '# Cut probe']],
+        ['hub edit with a space-only plan id', [...newPage, '--plan-id', '   ', '--content', '# Cut probe']],
+        ['capture letters', ['capture', 'letters', '--for', 'second', '--title', 'Cut', '--body', 'A cut line.']],
+        ['capture letters with a plan-id flag', ['capture', 'letters', '--for', 'second', '--title', 'Cut', '--plan-id', '--body', 'A cut line.']],
+        ['capture letters --answers', ['capture', 'letters', '--answers', question, '--title', 'Reply', '--body', 'A cut line.']],
+      ];
+      for (const [label, args] of refusedCases) {
+        for (const leading of [false, true]) {
+          const before = tree();
+          const ran = as('first', args, leading);
+          const where = `${label}${leading ? ' after a leading --workspace' : ''}`;
+          check(ran.exit !== 0 && said(ran).includes('Nothing was written') && said(ran).includes('--content-path'), `a cut ${where} was not refused naming --content-path: ${said(ran).slice(0, 300)}`);
+          equal(tree(), before, `a refused cut ${where} wrote a page, a journal, a letter or a ledger entry`);
+        }
+      }
+      check(!read(hubPage).includes(cutValue), 'a refused cut reached the Hub page');
+      check(read(path.join(lib, 'shelf', 'letters', 'wiki', `${question}.md`)).includes('review: pending'), 'a refused answer closed the letter it answered');
+
+      // The same value as a preview, before or after it, still previews and writes nothing.
+      for (const [tail, leading] of [[['--preflight', '--content', cutValue], false], [['--preflight', '--content', cutValue], true], [['--content', cutValue, '--preflight'], false]] as const) {
+        const before = tree();
+        const preview = json(as('first', [...edit, ...tail], leading));
+        check(typeof preview['plan_id'] === 'string', `a hub edit preview ${tail.join(' ')} did not run: ${JSON.stringify(preview).slice(0, 300)}`);
+        equal(tree(), before, `a hub edit preview ${tail.join(' ')} wrote`);
+      }
+      const answer = ['capture', 'letters', '--answers', question, '--title', 'Reply'];
+      for (const tail of [['--preflight', '--body', 'A cut line.'], ['--body', 'A cut line.', '--preflight']]) {
+        const before = tree();
+        const preview = as('first', [...answer, ...tail]);
+        equal(preview.exit, 0, `a capture letters --answers preview ${tail.join(' ')} was refused: ${said(preview).slice(0, 300)}`);
+        equal(tree(), before, 'a capture letters --answers preview wrote or closed the letter');
+      }
+
+      for (const help of ['--help', '-h']) {
+        for (const args of [[...edit, help, '--content', cutValue], [...answer, help, '--body', 'A cut line.']]) {
+          const ran = as('first', args);
+          check(ran.exit === 0 && ran.stdout.includes('Usage:'), `${args.slice(0, 2).join(' ')} ${help} did not print usage: ${said(ran).slice(0, 300)}`);
+        }
+      }
+
+      // The same value with its preview's plan id is applied, and starts a ledger entry (so the checks above can see one).
+      const planned = json(as('first', [...edit, '--content', cutValue, '--preflight']));
+      const ledgerBefore = read(ledger);
+      const applied = as('first', [...edit, '--plan-id', String(planned['plan_id']), '--content', cutValue], true);
+      equal(applied.exit, 0, `a value-last hub edit with its plan id was refused: ${said(applied).slice(0, 300)}`);
+      check(read(hubPage).includes(cutValue), 'a value-last hub edit with its plan id did not write');
+      check(read(ledger).length > ledgerBefore.length, 'an applied hub edit started no ledger entry, so the refusals prove nothing about it');
+
+      // A value holding a line break was not cut, and is written by both verbs.
+      const whole = as('first', [...edit, '--content', '- [ ] Line one.\n  Line two.']);
+      check(whole.exit === 0 && read(hubPage).includes('  Line two.'), `a value-last hub edit holding a line break was not written: ${said(whole).slice(0, 300)}`);
+      const reply = as('first', [...answer, '--json', '--body', 'Line one.\nLine two.']);
+      equal(reply.exit, 0, `a value-last answer holding a line break was not written: ${said(reply).slice(0, 300)}`);
+      const replyPage = String(json(reply)['note_page'] ?? '').replace(/^shelf\/letters\/wiki\//, '');
+      check(replyPage.startsWith('notes/') && read(path.join(lib, 'shelf', 'letters', 'wiki', replyPage + '.md')).includes('Line one.\nLine two.'), 'the written reply lost its second line');
+      check(read(path.join(lib, 'shelf', 'letters', 'wiki', `${question}.md`)).includes('review: done'), 'the whole answer did not close the letter it answered');
     }
   } catch (error) {
     failures.push(`section 337 stopped early: ${(error as Error).message}`);
@@ -34332,11 +34427,132 @@ async function section477(): Promise<void> {
     check(texts[1]?.length === 1 && /^beta: 1 letter, the oldest from [A-Z][a-z]+ \d{1,2}, \d{4}, \d{1,2}:\d{2} (AM|PM)\.$/.test(texts[1][0]!), `477: the letters section is wrong: ${JSON.stringify(texts[1])}`);
     same(texts[2], ['beta: Eric: choose the vault folder.'], '477: the answers section is wrong');
     same(texts[3], ['Ace (alpha): hub work-alpha: waits for Eric: approve the tidy of Now'], '477: the stopped saves section is wrong');
-    check(texts[4]?.length === 1 && /^1 pending, the oldest from .+\. deskpost-lead triages them\.$/.test(texts[4][0]!), `477: the Reports section is wrong: ${JSON.stringify(texts[4])}`);
+    check(texts[4]?.length === 1 && /^1 pending, the oldest from .+\. No seat is assigned to triage them\.$/.test(texts[4][0]!), `477: the Reports section is wrong: ${JSON.stringify(texts[4])}`);
+    for (const section of sections) for (const item of section.items) same(Object.keys(item), ['seat', 'text'], `477: an item of ${section.heading} keeps its shape`);
     equal(watched(), before, '477: needs-you changed a Desk file, the marker or a Shelf Book');
     check(!fs.existsSync(path.join(root, 'vault')), '477: needs-you wrote outside the Library');
     const text = f.cli(['needs-you']);
     check(text.exit === 0 && text.stdout.includes('Kickoffs ready to start') && text.stdout.includes('Ace (alpha): s9'), `477: the text form does not list the sections: ${text.stdout.slice(0, 400)}`);
+
+    // THE FOUR STATES OF THE FIRST POINTER'S UNIT, read by needs-you and the dashboard on one fixture (kickoffs/s250 row 1,
+    // standing answer 15). work-alpha becomes a dev Hub open on alpha's Desk; s9's attempt page is written, handed back,
+    // and made unreadable while its pointer stays open.
+    f.addToSection('alpha', 'Repo', ['- **Working tree:** none recorded (a fixture).']);
+    fs.writeFileSync(path.join(f.lib, '.claude', 'seats', 'alpha', '.open-projects'), 'projects/work-alpha\n');
+    const attempt = path.join(f.lib, 'collection', 'projects', 'work-alpha', 'notes', '2026-12-01-s9-a1.md');
+    fs.mkdirSync(path.dirname(attempt), { recursive: true });
+    const read = () => {
+      const needs = f.json(f.cli(['needs-you', '--json']));
+      const kick = (((needs['sections'] ?? []) as { key: string; items: { text: string }[] }[]).find((section) => section.key === 'kickoffs')?.items ?? []).map((item) => item.text);
+      const dash = f.json(f.cli(['dashboard', '--json', '--seat', 'alpha']));
+      const row = (((dash['report'] as Record<string, unknown> | undefined)?.['builders'] ?? []) as Record<string, unknown>[]).find((builder) => builder['seat'] === 'alpha') ?? {};
+      return { kick, problems: (needs['problems'] ?? []) as string[], row: [row['current'], row['state'], row['outcome'] ?? null, row['attempt_page'] ?? null], problem: String(row['problem'] ?? '') };
+    };
+    let seen = read();
+    same(seen.kick, ['Ace (alpha): s9, waiting for you to start the seat and say yes.'], '477: a pointer with no attempt page still says start');
+    same(seen.row, ['s9', 'posted', null, null], '477: the dashboard calls the same unit posted');
+    fs.writeFileSync(attempt, '# s9 attempt 1\n\n## Run\n\n- State: started.\n\n## Progress\n\n');
+    seen = read();
+    same(seen.kick, ['Ace (alpha): s9, running now (its attempt page projects/work-alpha/notes/2026-12-01-s9-a1); there is nothing to start.'], '477: a unit with an attempt page and no Outcome is running, never start');
+    same(seen.row, ['s9', 'running', null, 'notes/2026-12-01-s9-a1'], '477: the dashboard calls the same unit running');
+    check(!f.cli(['needs-you']).stdout.includes('start the seat'), '477: the text form has no start line for a running unit');
+    for (const outcome of ['pushed', 'published', 'done', 'parked', 'stopped']) {
+      fs.writeFileSync(attempt, `# s9 attempt 1\n\n## Run\n\n- State: started.\n\n## Handback\n\nOutcome: ${outcome}. Pull request 9.\nRan: kickoffs/s9 r1\n`);
+      seen = read();
+      same(seen.kick, [`Ace (alpha): s9, handed back (Outcome: ${outcome}); its handback waits for its orchestrator, not for a start.`], `477: a unit handed back (${outcome}) with its pointer open waits for its orchestrator`);
+      same(seen.row, ['s9', 'handed back', outcome, 'notes/2026-12-01-s9-a1'], `477: the dashboard calls the same unit handed back (${outcome})`);
+    }
+    fs.rmSync(attempt);
+    fs.mkdirSync(attempt);
+    seen = read();
+    const unread = 'projects/work-alpha/notes/2026-12-01-s9-a1 is unreadable: ';
+    check(seen.kick.length === 1 && seen.kick[0]!.startsWith(`Ace (alpha): s9, state unknown, because ${unread}`), `477: an attempt page that cannot be read is unknown, by name: ${JSON.stringify(seen.kick)}`);
+    same(seen.problems, [], '477: the named unknown item is the whole answer, so the page can still be written with it');
+    // The dashboard keeps its earlier shape for this case (running, with the problem naming the page): meanwhile.ts reads
+    // any other state as a posted Kickoff (dashboard.ts's shortcut comment).
+    same(seen.row, ['s9', 'running', null, 'notes/2026-12-01-s9-a1'], '477: the dashboard never calls the unreadable unit posted');
+    check(seen.problem.includes(`${unread}it is not a regular file`), `477: and names the page: ${seen.problem}`);
+    fs.rmdirSync(attempt);
+    // A link is never followed out of the Hub (where this machine lets the test make one).
+    const outside = path.join(root, 'outside-attempt.md');
+    fs.writeFileSync(outside, '# elsewhere\n\n## Handback\n\nOutcome: pushed.\n');
+    let linked = true;
+    try { fs.symlinkSync(outside, attempt, 'file'); } catch { linked = false; }
+    if (linked) {
+      seen = read();
+      same(seen.kick, [`Ace (alpha): s9, state unknown, because ${unread}it is not a regular file.`], '477: a linked attempt page is unknown, never read through the link');
+      fs.rmSync(attempt);
+    } else console.log('477: this machine cannot make a file link, so the linked attempt page case is left to the Linux check');
+    // A folder named like a newer attempt beside the real one: the dashboard keeps the real attempt and names the folder;
+    // needs-you names it as unread. Neither says start.
+    fs.writeFileSync(attempt, '# s9 attempt 1\n\n## Run\n\n- State: started.\n');
+    const folder = attempt.replace(/-a1\.md$/, '-a2.md').replace('2026-12-01', '2026-12-02');
+    fs.mkdirSync(folder);
+    seen = read();
+    same(seen.row, ['s9', 'running', null, 'notes/2026-12-01-s9-a1'], '477: the dashboard keeps the real attempt beside a folder named like a newer one');
+    check(seen.problem.includes('projects/work-alpha/notes/2026-12-02-s9-a2 is unreadable: it is not a regular file'), `477: and names the folder: ${seen.problem}`);
+    same(seen.kick, ['Ace (alpha): s9, state unknown, because projects/work-alpha/notes/2026-12-02-s9-a2 is unreadable: it is not a regular file.'], '477: needs-you names the folder as its newest, unread attempt');
+    // Beside a finished file attempt (the same unit's or another's), the newer folder decides: unknown, never posted or
+    // handed back.
+    const finished = path.join(path.dirname(attempt), '2026-11-30-s7-a1.md');
+    for (const [label, older] of [['s9 handed back', attempt], ['another unit handed back', finished]] as const) {
+      fs.writeFileSync(older, '# an attempt\n\n## Handback\n\nOutcome: pushed.\n');
+      seen = read();
+      same(seen.row, ['s9', 'running', null, 'notes/2026-12-02-s9-a2'], `477: the dashboard lets the newer folder decide beside ${label}`);
+      check(seen.problem.includes('notes/2026-12-02-s9-a2 is unreadable'), `477: and names it (${label}): ${seen.problem}`);
+      check(seen.kick[0]?.includes('state unknown') === true, `477: needs-you says unknown too (${label}): ${JSON.stringify(seen.kick)}`);
+      fs.rmSync(older);
+    }
+    fs.rmdirSync(folder);
+    // A folder named like another unit's attempt never takes s9's place: s9's own state still shows.
+    const otherFolder = path.join(path.dirname(attempt), '2026-12-03-s10-a1.md');
+    fs.mkdirSync(otherFolder);
+    seen = read();
+    same([seen.row.slice(0, 2), seen.kick], [['s9', 'posted'], ['Ace (alpha): s9, waiting for you to start the seat and say yes.']], '477: another unit\'s folder leaves s9 posted in both');
+    fs.writeFileSync(attempt, '# s9 attempt 1\n\n## Handback\n\nOutcome: parked.\n');
+    seen = read();
+    same(seen.row, ['s9', 'handed back', 'parked', 'notes/2026-12-01-s9-a1'], '477: and leaves s9 handed back in the dashboard');
+    check(seen.kick[0]?.includes('handed back (Outcome: parked)') === true && seen.problem.includes('2026-12-03-s10-a1 is unreadable'), `477: as needs-you says, with the folder named: ${JSON.stringify(seen)}`);
+    fs.rmSync(attempt);
+    // With no pending pointer and only that folder, no run is made up: no unit, and the folder named.
+    const hubText = fs.readFileSync(f.hubFile('alpha'), 'utf8');
+    fs.writeFileSync(f.hubFile('alpha'), hubText.replace('- [ ] Run s9:', '- [x] Run s9:'));
+    seen = read();
+    check(seen.row[0] === null && seen.row[1] === null && seen.problem.includes('2026-12-03-s10-a1 is unreadable'), `477: a lone folder with no pointer is no run: ${JSON.stringify(seen)}`);
+    fs.writeFileSync(f.hubFile('alpha'), hubText);
+    fs.rmdirSync(otherFolder);
+
+    // WHO TRIAGES REPORTS IS THE POSTBOX'S ASSIGNMENT (kickoffs/s250 row 1, standing answer 16), never a name in the code.
+    const state = path.join(f.lib, 'internal', 'postbox', 'state.json');
+    fs.mkdirSync(path.dirname(state), { recursive: true });
+    const reportsLine = (cache: string) => {
+      fs.writeFileSync(state, cache);
+      const needs = f.json(f.cli(['needs-you', '--json']));
+      const line = ((needs['sections'] ?? []) as { key: string; items: { text: string }[] }[]).find((section) => section.key === 'reports')?.items[0]?.text ?? '';
+      return { said: line.replace(/^1 pending, the oldest from .+?\. /, ''), problems: (needs['problems'] ?? []) as string[] };
+    };
+    const triager = (library: string, seat: string) => ({ library_id: library, seat, seat_id: f.seatId(seat) || 'f'.repeat(32), source: 'manual' });
+    const cases: [string, object | string, string][] = [
+      ['this Library assigns beta', { library_id: 'lib-here', reports_triager: triager('lib-here', 'beta') }, 'beta triages them.'],
+      ['this Library assigns alpha', { library_id: 'lib-here', reports_triager: triager('lib-here', 'alpha') }, 'Ace (alpha) triages them.'],
+      ['no assignment', { library_id: 'lib-here', reports_triager: null }, 'No seat is assigned to triage them.'],
+      ['two Libraries claim them', { library_id: 'lib-here', reports_triager: null, reports_triager_conflict: { claimants: [{ library_id: 'lib-a' }, { library_id: 'lib-b' }] } },
+        'No seat is assigned to triage them: two Libraries claim them, so the assignment is in conflict.'],
+      ['another Library triages them', { library_id: 'lib-here', reports_triager: triager('lib-there', 'lead'), entries_seen: [{ library_id: 'lib-there', library_card: 'workshop' }] },
+        'lead in the Library workshop triages them.'],
+      ['an unreadable Postbox state', '{ not json', 'Who triages them could not be read (internal/postbox/state.json): deskpost postbox status names the fault.'],
+    ];
+    for (const [label, cache, said] of cases) {
+      const seenLine = reportsLine(typeof cache === 'string' ? cache : JSON.stringify(cache));
+      equal(seenLine.said, said, `477: the Reports line when ${label}`);
+      same(seenLine.problems, [], `477: the Postbox is said in the line, never a problem that stops the page (${label})`);
+    }
+    // A damaged outbox beside a readable state: the line says so, and no seat name is guessed.
+    const outbox = path.join(f.lib, 'internal', 'postbox', 'outbox');
+    fs.rmSync(outbox, { recursive: true, force: true });
+    fs.writeFileSync(outbox, 'not a folder');
+    const damaged = reportsLine(JSON.stringify({ library_id: 'lib-here', reports_triager: triager('lib-here', 'beta') }));
+    check(damaged.said.startsWith('Who triages them could not be read (the Postbox: ') && damaged.problems.length === 0, `477: a damaged outbox is said in the line: ${JSON.stringify(damaged)}`);
   } catch (error) {
     failures.push(`section 477 stopped early: ${(error as Error).message}`);
   } finally {
@@ -42245,11 +42461,10 @@ async function section629(): Promise<void> {
 }
 if (selected(629)) await section629();
 
-// --- 630. The server's tool list as one fingerprint, and doctor's clause on it (kickoffs/s178-r2 row 6;
+// --- 630. The server's tool list as one fingerprint, and doctor's tool availability check (kickoffs/s178-r2 row 6;
 // PLAN-basic-memory-1-0.md Unit A item 4). The same tools in another order, or with keys in another order, give the same
 // fingerprint and one changed inputSchema another; on the stand-in a session's fingerprint changes when a tool is left
-// out and is null when tools/list fails; doctor's postbox.server-tools line for a proven, changed, unproven and absent
-// fingerprint, and for missing tools, from fixture caches.
+// out and is null when tools/list fails. Doctor reports available and missing tools from the cache.
 async function section630(): Promise<void> {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-s178-fingerprint-')));
   const servers: { stop(): void }[] = [];
@@ -42301,16 +42516,11 @@ async function section630(): Promise<void> {
       return (checks ?? []).find((item) => item['check'] === 'postbox.server-tools');
     };
     const line = 'the Postbox server offered every tool Deskpost needs at its last check, 2026-11-03T09:00:00Z';
-    const a = 'a'.repeat(64), b = 'b'.repeat(64);
-    const proven = row({ server_tools_fingerprint: a, server_tools_proven_fingerprint: a });
-    check(proven?.['status'] === 'pass' && proven?.['detail'] === `${line}; fingerprint proven`, `630: a proven fingerprint is not doctor's PASS: ${JSON.stringify(proven)}`);
-    const moved = row({ server_tools_fingerprint: b, server_tools_proven_fingerprint: a });
-    check(moved?.['status'] === 'warn' && moved?.['detail'] === `${line}; the server's tool list changed since the last proof (node tools/bm-proof.mts re-proves it)`, `630: a changed fingerprint is not doctor's WARN: ${JSON.stringify(moved)}`);
-    const unproven = row({ server_tools_fingerprint: a });
-    check(unproven?.['status'] === 'warn' && unproven?.['detail'] === `${line}; fingerprint not yet proven`, `630: an unproven fingerprint is not doctor's WARN: ${JSON.stringify(unproven)}`);
-    const none = row({});
-    check(none?.['status'] === 'pass' && none?.['detail'] === line, `630: a cache with no fingerprint did not keep today's line: ${JSON.stringify(none)}`);
-    const lacking = row({ server_tools_missing: ['bm_move'], server_tools_fingerprint: a, server_tools_proven_fingerprint: a });
+    for (const extra of [{}, { server_tools_fingerprint: 'b'.repeat(64), server_tools_proven_fingerprint: 'a'.repeat(64) }]) {
+      const available = row(extra);
+      check(available?.['status'] === 'pass' && available['detail'] === line, `630: available tools: ${JSON.stringify(available)}`);
+    }
+    const lacking = row({ server_tools_missing: ['bm_move'] });
     check(lacking?.['status'] === 'warn' && String(lacking?.['detail']).includes('and it lacks bm_move') && !String(lacking?.['detail']).includes('fingerprint'), `630: missing tools did not keep today's WARN alone: ${JSON.stringify(lacking)}`);
   } catch (error) {
     failures.push(`section 630 stopped early: ${(error as Error).message}`);
@@ -42455,92 +42665,29 @@ async function section632(): Promise<void> {
 }
 if (selected(632)) await section632();
 
-// --- 633. The proof script, the proven fingerprint and the Desk's line (kickoffs/s178-r2 row 9; PLAN-basic-memory-1-0.md
-// Unit B). `tools/bm-proof.mts --trials 5` against a racing stand-in passes all four proofs and names its project, and
-// removes it only where the server offers removal; a stand-in that lets both writers through fails the create race and
-// --record writes nothing; --record on a passing run writes exactly the four fields, and doctor then says "fingerprint
-// proven"; and the Desk's postbox block names the fingerprint's state for each of the four cache states.
+// --- 633. The Desk reads an older Postbox cache without reporting proof state.
 async function section633(): Promise<void> {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-s178-proof-')));
-  const servers: { stop(): void }[] = [];
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-postbox-desk-')));
   try {
-    const script = path.join(PROGRAM_ROOT, 'tools', 'bm-proof.mts');
-    check(fs.existsSync(script), '633: tools/bm-proof.mts does not exist');
     const env = { LIBRARY_WORKSPACES: path.join(root, 'reg'), LIBRARY_WORKSPACE: '', LIBRARY_SEAT: '', LIBRARY_SEAT_CLAIM: '', AI_LIBRARY_MCP_URL: '', AI_LIBRARY_PROJECT_ID: '', LIBRARY_SHARED_COLLECTION_ROOT: '' };
-    const proof = async (label: string, extra: string[], args: string[] = []) => {
-      const storage = path.join(root, `${label}-server`);
-      fs.mkdirSync(storage, { recursive: true });
-      const server = await startFakeBasicMemory(storage, ['--race', ...extra]);
-      servers.push(server);
-      const out = path.join(root, `${label}-out`);
-      const ran = spawnSync(process.execPath, [script, '--url', server.url, '--out', out, '--trials', '5', ...args], { cwd: root, env: { ...process.env, ...QUIET_TAB, ...env }, encoding: 'utf8', timeout: 300000 });
-      const summary = fs.existsSync(path.join(out, 'summary.txt')) ? fs.readFileSync(path.join(out, 'summary.txt'), 'utf8') : '';
-      const result = fs.existsSync(path.join(out, 'result.json')) ? JSON.parse(fs.readFileSync(path.join(out, 'result.json'), 'utf8')) as Record<string, unknown> : {};
-      return { exit: ran.status ?? -1, stdout: ran.stdout ?? '', stderr: ran.stderr ?? '', summary, result, storage };
-    };
-    const fourPass = (summary: string) => ['create race: 5/5', 'conditional race: 5/5', 'S5: pass', 'S6: pass'].every((line) => summary.includes(line));
-
-    // 1. A passing run, its project left and named; with removal offered, removed.
-    const kept = await proof('kept', []);
-    const project = String(kept.result['project'] ?? '');
-    check(kept.exit === 0 && fourPass(kept.summary) && /^deskpost-proof-[0-9]{8}-[0-9]{6}$/.test(project) && kept.summary.includes(`project: ${project} (left for the reader to remove)`) && kept.result['project_removed'] === false,
-      `633: a passing proof did not pass all four runs and name its project: ${kept.exit} ${kept.summary.slice(0, 600)} ${kept.stderr.slice(0, 300)}`);
-    check(fs.existsSync(path.join(kept.storage, '.projects', project)), '633: the project was removed where the server offers no removal');
-    const removed = await proof('removed', ['--offer-project-delete']);
-    const gone = String(removed.result['project'] ?? '');
-    check(removed.exit === 0 && fourPass(removed.summary) && removed.result['project_removed'] === true && gone !== '' && !fs.existsSync(path.join(removed.storage, '.projects', gone)),
-      `633: a server offering removal did not have its project removed: ${removed.exit} ${removed.summary.slice(0, 400)}`);
-
-    // 2. A fixture Library with a Postbox cache; a failing proof records nothing there.
     const workspace = path.join(root, 'lib');
     equal(runCli(['init', workspace, '--registry-root', path.join(root, 'reg')], { cwd: root, env }).exit, 0, '633: the Library was not made');
     equal(runCli(['hub', 'new', 'work', '--title', 'Work', '--workspace', workspace], { cwd: root, env }).exit, 0, '633: the fixture Hub was not made');
     equal(runCli(['seat', 'start', 'alpha', '--project', 'work', '--no-launch', '--workspace', workspace], { cwd: root, env }).exit, 0, '633: the fixture seat was not made');
     const statePath = path.join(workspace, 'internal', 'postbox', 'state.json');
     fs.mkdirSync(path.dirname(statePath), { recursive: true });
-    const all = ['bm_read', 'bm_write', 'bm_edit', 'bm_move', 'bm_delete', 'bm_list', 'bm_find', 'bm_search', 'bm_context', 'bm_project', 'bm_schema', 'bm_man'];
-    const cache = { schema: 1, url: 'http://127.0.0.1:9/mcp', project_name: 'deskpost', project_id: 'aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa', library_id: 'bbbbbbbb-2222-4bbb-8bbb-bbbbbbbbbbbb', library_card: 'Home', last_check: '2026-11-03T09:00:00Z', server_tools: all, server_tools_missing: [], server_tools_utc: '2026-11-03T09:00:00Z' };
+    const cache = { schema: 1, url: 'http://127.0.0.1:9/mcp', project_name: 'deskpost', project_id: 'aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa', library_id: 'bbbbbbbb-2222-4bbb-8bbb-bbbbbbbbbbbb', library_card: 'Home', server_tools_proven_fingerprint: 'a'.repeat(64) };
     fs.writeFileSync(statePath, JSON.stringify(cache, null, 2) + '\n');
-    const before = fs.readFileSync(statePath, 'utf8');
-    const faulty = await proof('both-win', ['--fault-both-win'], ['--record', '--workspace', workspace]);
-    check(faulty.exit !== 0 && !faulty.summary.includes('create race: 5/5') && faulty.summary.includes('nothing recorded: a proof failed'), `633: a server letting both writers through did not fail the create race: ${faulty.exit} ${faulty.summary.slice(0, 400)}`);
-    equal(fs.readFileSync(statePath, 'utf8'), before, '633: a failing proof wrote to the Postbox cache');
-
-    // 3. A passing proof with --record writes exactly the four fields, and doctor says so.
-    const recorded = await proof('recorded', [], ['--record', '--workspace', workspace]);
-    const after = JSON.parse(fs.readFileSync(statePath, 'utf8')) as Record<string, unknown>;
-    const added = Object.keys(after).filter((key) => !(key in cache)).sort();
-    const changed = Object.keys(cache).filter((key) => JSON.stringify(after[key]) !== JSON.stringify((cache as Record<string, unknown>)[key]));
-    check(recorded.exit === 0 && JSON.stringify(added) === JSON.stringify(['server_tools_fingerprint', 'server_tools_proven_fingerprint', 'server_tools_proven_result', 'server_tools_proven_utc']) && changed.length === 0,
-      `633: --record did not write exactly the four fields: ${recorded.exit} added ${JSON.stringify(added)} changed ${JSON.stringify(changed)} ${recorded.summary.slice(0, 300)}`);
-    check(/^[0-9a-f]{64}$/.test(String(after['server_tools_fingerprint'])) && after['server_tools_fingerprint'] === after['server_tools_proven_fingerprint'] && after['server_tools_fingerprint'] === recorded.result['fingerprint'] && String(after['server_tools_proven_result']).endsWith('result.json'),
-      `633: the recorded fields are not the proof's: ${JSON.stringify(after).slice(0, 500)}`);
-    const doctor = runCli(['doctor', '--json', '--workspace', workspace], { cwd: root, env });
-    const checks = (JSON.parse(doctor.stdout || '{}') as Record<string, unknown>)['library_checks'] as Record<string, unknown>[] | undefined;
-    const tools = (checks ?? []).find((item) => item['check'] === 'postbox.server-tools');
-    check(tools?.['status'] === 'pass' && String(tools?.['detail']).endsWith('; fingerprint proven'), `633: doctor did not say "fingerprint proven" after --record: ${JSON.stringify(tools)}`);
-
-    // 4. The Desk's line, for each of the four states.
-    const a = 'a'.repeat(64), b = 'b'.repeat(64);
-    for (const [state, extra] of [['proven', { server_tools_fingerprint: a, server_tools_proven_fingerprint: a }], ['changed', { server_tools_fingerprint: b, server_tools_proven_fingerprint: a }], ['unproven', { server_tools_fingerprint: a }], ['unknown', {}]] as [string, Record<string, unknown>][]) {
-      fs.writeFileSync(statePath, JSON.stringify({ ...cache, ...extra }, null, 2) + '\n');
-      const desk = runCli(['desk', '--seat', 'alpha', '--workspace', workspace, '--json'], { cwd: root, env });
-      let box: Record<string, unknown> | undefined;
-      try {
-        box = (JSON.parse(desk.stdout || '{}') as Record<string, unknown>)['postbox'] as Record<string, unknown> | undefined;
-      } catch {
-        box = undefined;
-      }
-      equal(box?.['server_tools_fingerprint_state'], state, `633: the Desk's fingerprint state for a ${state} cache (${desk.exit} ${desk.stderr.trim().slice(0, 200)})`);
-    }
+    const desk = runCli(['desk', '--seat', 'alpha', '--workspace', workspace, '--json'], { cwd: root, env });
+    const box = JSON.parse(desk.stdout)['postbox'];
+    check(desk.exit === 0 && box && !('server_tools_fingerprint_state' in box), '633: Desk shows the Postbox without proof state');
   } catch (error) {
     failures.push(`section 633 stopped early: ${(error as Error).message}`);
   } finally {
-    for (const server of servers) server.stop();
     fs.rmSync(root, { recursive: true, force: true });
   }
 }
-if (selected(633) && prerequisite(633, () => !isCompiled(), 'requires the source tools/bm-proof.mts')) await section633();
+if (selected(633)) await section633();
 
 // --- 634. A finished Kickoff is history (kickoffs/s180 row 2(f)). A Notebook link in a Hub's `kickoffs/<id>` page counts
 // for the Reset's `inbound_links` and doctor's `notebook.links-resolve` only while that Hub's `## Next` holds an unticked
@@ -42646,34 +42793,26 @@ if (selected(635)) await section635();
 // --- 636. The listed read trusts 1.0's prefixed answer (kickoffs/s180 row 3). Against the
 // stand-in: (1) a note created, moved, and a new note created at its old path is read, by its listing, as the new note;
 // (2) a second read answering another project's name in front, another path, or a bare `/` with no project name is
-// still refused with today's words; (3)
-// `tools/bm-proof.mts --trials 5` passes S6.
+// still refused with today's words.
 async function section636(): Promise<void> {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-s180-listed-')));
-  const servers: { stop(): void }[] = [];
+  let server: Awaited<ReturnType<typeof startFakeBasicMemory>> | undefined;
   try {
     const w = await import('../src/bmwrite.ts');
     const bm = await import('../src/basicmemory.ts');
     const project = 'stand-in-collection';
     const named = { id: 'aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa', name: project };
-    const stand = async (label: string, extra: string[] = []) => {
-      const storage = path.join(root, label);
-      fs.mkdirSync(storage, { recursive: true });
-      const server = await startFakeBasicMemory(storage, extra);
-      servers.push(server);
-      return { storage, url: server.url, session: await s178Session(server.url) };
-    };
-
-    // 1. Re-created at a moved note's old path: the listing's read is the new note.
-    const r = await stand('recreate');
-    const made = [await w.createNote(r.session, project, 's6-from/note.md', 'The first note.'), await w.moveNote(r.session, project, 's6-from/note.md', 's6-to/'), await w.createNote(r.session, project, 's6-from/note.md', 'The new note.')];
+    // Re-create a note at a moved note's old path and read it through the listing.
+    server = await startFakeBasicMemory(root);
+    const session = await s178Session(server.url);
+    const made = [await w.createNote(session, project, 's6-from/note.md', 'The first note.'), await w.moveNote(session, project, 's6-from/note.md', 's6-to/'), await w.createNote(session, project, 's6-from/note.md', 'The new note.')];
     equal(JSON.stringify(made.map((v) => v.form)), '["written","written","written"]', `636(1): the fixture's create, move and create: ${JSON.stringify(made).slice(0, 400)}`);
-    const nodes = await bm.listFolderNodes(r.session, project, 's6-from', 'The folder s6-from', 'too many');
+    const nodes = await bm.listFolderNodes(session, project, 's6-from', 'The folder s6-from', 'too many');
     const node = nodes.find((item) => bm.field(item, 'file_path') === 's6-from/note.md');
     const permalink = bm.text(bm.field(node, 'permalink'));
     let read = '';
     try {
-      read = (await bm.readListedRecord(r.session, named, 's6-from/note.md', permalink))?.text ?? '(not found)';
+      read = (await bm.readListedRecord(session, named, 's6-from/note.md', permalink))?.text ?? '(not found)';
     } catch (error) {
       read = `refused: ${(error as Error).message}`;
     }
@@ -42698,23 +42837,14 @@ async function section636(): Promise<void> {
     for (const [answered, name] of [['other-project/s6-from/note.md', project], ['s6-to/note.md', project], ['/s6-from/note.md', '']]) {
       equal(await second(answered!, name!), `refused: Read 's6-from/note.md' answered '${answered}', not the file listed, so it was not trusted.`, `636(2): the second answer '${answered}' (project name '${name}')`);
     }
-
-    // 3. The proof script passes S6 against the stand-in; whole-file move identity is covered by section 644.
-    const script = path.join(PROGRAM_ROOT, 'tools', 'bm-proof.mts');
-    const p = await stand('proof', ['--race']);
-    const out = path.join(root, 'proof-out');
-    const env = { LIBRARY_WORKSPACES: path.join(root, 'reg'), LIBRARY_WORKSPACE: '', LIBRARY_SEAT: '', LIBRARY_SEAT_CLAIM: '', AI_LIBRARY_MCP_URL: '', AI_LIBRARY_PROJECT_ID: '', LIBRARY_SHARED_COLLECTION_ROOT: '' };
-    const ran = spawnSync(process.execPath, [script, '--url', p.url, '--out', out, '--trials', '5'], { cwd: root, env: { ...process.env, ...QUIET_TAB, ...env }, encoding: 'utf8', timeout: 300000 });
-    const summary = fs.existsSync(path.join(out, 'summary.txt')) ? fs.readFileSync(path.join(out, 'summary.txt'), 'utf8') : '';
-    check(ran.status === 0 && summary.includes('S6: pass'), `636(3): the proof did not pass S6 against the stand-in: ${ran.status} ${summary.slice(0, 600)} ${(ran.stderr ?? '').slice(0, 300)}`);
   } catch (error) {
     failures.push(`section 636 stopped early: ${(error as Error).message}`);
   } finally {
-    for (const server of servers) server.stop();
+    server?.stop();
     fs.rmSync(root, { recursive: true, force: true });
   }
 }
-if (selected(636) && prerequisite(636, () => !isCompiled(), 'requires the source tools/bm-proof.mts')) await section636();
+if (selected(636) && prerequisite(636, () => !isCompiled(), 'requires the source stand-in')) await section636();
 
 // --- 637. Postbox receipts preserve equal retries (c108-r3 A2/A3). ----------------------------------------
 async function filedConflictFixture(section: number, legacy = false) {
@@ -42996,45 +43126,6 @@ async function section644(): Promise<void> {
   }
 }
 if (selected(644)) await section644();
-
-// --- 645. S6 accepts the NAS's refusal (kickoffs/s181-r2 row 3.1). `tools/bm-proof.mts` against the stand-in passes S6
-// when the create at a moved note's old path is written (outcome a) and when it is refused ALREADY_EXISTS with nothing
-// listed there (outcome b, `--create-at-moved-path refuse`), printing the S6 line with the right counts; it fails S6 when
-// the create is answered written but nothing is listed there, or refused with another code.
-async function section645(): Promise<void> {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-s181-proof-')));
-  const servers: { stop(): void }[] = [];
-  try {
-    const script = path.join(PROGRAM_ROOT, 'tools', 'bm-proof.mts');
-    const env = { LIBRARY_WORKSPACES: path.join(root, 'reg'), LIBRARY_WORKSPACE: '', LIBRARY_SEAT: '', LIBRARY_SEAT_CLAIM: '', AI_LIBRARY_MCP_URL: '', AI_LIBRARY_PROJECT_ID: '', LIBRARY_SHARED_COLLECTION_ROOT: '' };
-    const proof = async (label: string, extra: string[]) => {
-      const storage = path.join(root, label);
-      fs.mkdirSync(storage, { recursive: true });
-      const server = await startFakeBasicMemory(storage, ['--race', ...extra]);
-      servers.push(server);
-      const out = path.join(root, `${label}-out`);
-      const ran = spawnSync(process.execPath, [script, '--url', server.url, '--out', out, '--trials', '2'], { cwd: root, env: { ...process.env, ...QUIET_TAB, ...env }, encoding: 'utf8', timeout: 300000 });
-      const summary = fs.existsSync(path.join(out, 'summary.txt')) ? fs.readFileSync(path.join(out, 'summary.txt'), 'utf8') : '';
-      return { status: ran.status, summary, said: `${ran.status} ${summary.slice(0, 900)} ${(ran.stderr ?? '').slice(0, 300)}` };
-    };
-    const a = await proof('written', []);
-    check(a.status === 0 && a.summary.includes('S6: pass\n'), `645: outcome (a) did not pass S6: ${a.said}`);
-    check(a.summary.includes('S6 create at the old path (two-second pause after each move): 10 written, 0 refused ALREADY_EXISTS\n'), `645: outcome (a)'s S6 line: ${a.said}`);
-    const b = await proof('refused', ['--create-at-moved-path', 'refuse']);
-    check(b.status === 0 && b.summary.includes('S6: pass\n'), `645: outcome (b) did not pass S6: ${b.said}`);
-    check(b.summary.includes('S6 create at the old path (two-second pause after each move): 0 written, 10 refused ALREADY_EXISTS\n'), `645: outcome (b)'s S6 line: ${b.said}`);
-    for (const fault of ['written-unlisted', 'refuse-other']) {
-      const c = await proof(fault, ['--create-at-moved-path', fault]);
-      check(c.status === 1 && c.summary.includes('S6: fail\n'), `645: a create at the old path answered ${fault} did not fail S6: ${c.said}`);
-    }
-  } catch (error) {
-    failures.push(`section 645 stopped early: ${(error as Error).message}`);
-  } finally {
-    for (const server of servers) server.stop();
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-}
-if (selected(645) && prerequisite(645, () => !isCompiled(), 'requires the source tools/bm-proof.mts')) await section645();
 
 /** Today's local date as YYYY-MM-DD, moved by whole days: the train's car dates are local dates. */
 function localDay(offset = 0): string {
@@ -43630,108 +43721,6 @@ async function section656(): Promise<void> {
 }
 if (selected(656)) await section656();
 
-// --- 657. THE OBSERVE TOOL RECORDS AND JUDGES NOTHING (kickoffs/s187 rows 1 to 3). `tools/bm-probe.mts` against the
-// stand-in: (a) a calls file holding one unsafe or malformed call is refused whole, naming the call, with nothing sent to
-// the server (its `.calls.log` stays empty), and a valid file is accepted; (b) a run records each call whole (a
-// refusal included), with its SHA-256, `SHA256SUMS` and a summary naming the project it leaves, and a tool the server does
-// not list is refused before any project is made; (c) the S6 scenario `s6-old-path.json` runs whole, 50 calls recorded.
-async function section657(): Promise<void> {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-s187-probe-')));
-  const servers: { stop(): void }[] = [];
-  try {
-    const script = path.join(PROGRAM_ROOT, 'tools', 'bm-probe.mts');
-    const env = { LIBRARY_WORKSPACES: path.join(root, 'reg'), LIBRARY_WORKSPACE: '', LIBRARY_SEAT: '', LIBRARY_SEAT_CLAIM: '', AI_LIBRARY_MCP_URL: '', AI_LIBRARY_PROJECT_ID: '', LIBRARY_SHARED_COLLECTION_ROOT: '' };
-    const standIn = async (label: string, extra: string[] = []) => {
-      const storage = path.join(root, label);
-      fs.mkdirSync(storage, { recursive: true });
-      const server = await startFakeBasicMemory(storage, ['--call-log', ...extra]);
-      servers.push(server);
-      return { storage, url: server.url };
-    };
-    const probe = (url: string, callsFile: string, out: string) => {
-      const ran = spawnSync(process.execPath, [script, '--url', url, '--calls', callsFile, '--out', out], { cwd: root, env: { ...process.env, ...QUIET_TAB, ...env }, encoding: 'utf8', timeout: 120000 });
-      return { status: ran.status, stdout: ran.stdout ?? '', stderr: ran.stderr ?? '', said: `${ran.status} ${(ran.stdout ?? '').slice(0, 400)} ${(ran.stderr ?? '').slice(0, 400)}` };
-    };
-    const callsFile = (name: string, calls: unknown) => {
-      const file = path.join(root, `${name}.json`);
-      fs.writeFileSync(file, typeof calls === 'string' ? calls : JSON.stringify(calls));
-      return file;
-    };
-    const logged = (storage: string) => (fs.existsSync(path.join(storage, '.calls.log')) ? fs.readFileSync(path.join(storage, '.calls.log'), 'utf8').trim() : '');
-    const list = { tool: 'bm_list', args: { path: '/', output_format: 'json' } };
-
-    // (a) Refused whole, before anything is sent.
-    const a = await standIn('a');
-    const unsafe: [string, unknown, RegExp][] = [
-      ['names project', [list, { tool: 'bm_read', args: { identifier: 'x', project: 'other' } }], /call 2 \(bm_read\): args name project/],
-      ['names project_id', [list, { tool: 'bm_read', args: { identifier: 'x', project_id: 'other' } }], /call 2 \(bm_read\): args name project_id/],
-      ['bm_project', [list, { tool: 'bm_project', args: { command: 'list' } }], /call 2 \(bm_project\): bm_project is refused/],
-      ['bm_project_delete', [list, { tool: 'bm_project_delete', args: { name: 'x' } }], /call 2 \(bm_project_delete\): bm_project_delete is refused/],
-      ['no args', [list, { tool: 'bm_read' }], /call 2 \(bm_read\): args must be an object/],
-      ['not an object', [list, 'bm_read'], /call 2: not an object/],
-      ['an extra field', [list, { tool: 'bm_read', args: {}, project: 'other' }], /call 2 \(bm_read\): unexpected field project/],
-      ['not a bm_ tool', [list, { tool: 'delete_project', args: {} }], /call 2 \(delete_project\): tool must be a bm_ tool name/],
-      ['a bad pause', [list, { tool: 'bm_read', args: {}, pause_ms: -1 }], /call 2 \(bm_read\): pause_ms must be/],
-      ['not an array', '{"tool":"bm_list","args":{}}', /not a non-empty JSON array/],
-    ];
-    for (const [label, calls, reason] of unsafe) {
-      const out = path.join(root, `a-out-${label.replace(/\W+/g, '-')}`);
-      const ran = probe(a.url, callsFile(`a-${label.replace(/\W+/g, '-')}`, calls), out);
-      check(ran.status === 2 && reason.test(ran.stderr) && ran.stderr.trim().split(/\r?\n/)[0]!.startsWith('bm-probe refused: '), `657 (a): a calls file that ${label} was not refused in one line naming the call: ${ran.said}`);
-      check(!fs.existsSync(path.join(out, 'calls.jsonl')), `657 (a): a refused file (${label}) wrote calls.jsonl`);
-    }
-    equal(logged(a.storage), '', '657 (a): a refused calls file reached the server');
-    const good = probe(a.url, callsFile('a-good', [list]), path.join(root, 'a-out-good'));
-    check(good.status === 0 && /calls sent: 1 /.test(good.stdout), `657 (a): a valid calls file was not accepted: ${good.said}`);
-
-    // (b) It records and judges nothing: the second call is refused ALREADY_EXISTS, recorded whole, and the run exits 0.
-    const b = await standIn('b');
-    const write = (content: string) => ({ tool: 'bm_write', args: { directory: 'probe', title: 'note', content, note_type: 'note', overwrite: false, output_format: 'json' } });
-    const sent = [write('first'), write('second'), { tool: 'bm_read', args: { identifier: 'probe/note.md', output_format: 'json' }, pause_ms: 10 }];
-    const bOut = path.join(root, 'b-out');
-    const ran = probe(b.url, callsFile('b', sent), bOut);
-    const summary = fs.existsSync(path.join(bOut, 'summary.txt')) ? fs.readFileSync(path.join(bOut, 'summary.txt'), 'utf8') : '';
-    const project = /project left for the reader to remove: (deskpost-probe-\d{8}-\d{6})\n/.exec(summary)?.[1] ?? '';
-    check(ran.status === 0 && project !== '', `657 (b): the run did not exit 0 naming its project: ${ran.said} ${summary}`);
-    const lines = fs.existsSync(path.join(bOut, 'calls.jsonl')) ? fs.readFileSync(path.join(bOut, 'calls.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>) : [];
-    equal(lines.length, 3, '657 (b): calls.jsonl does not hold one line per call');
-    lines.forEach((line, at) => {
-      check(line['index'] === at + 1 && line['tool'] === sent[at]!.tool && typeof line['started_utc'] === 'string' && typeof line['ended_utc'] === 'string', `657 (b): line ${at + 1}'s index, tool or times: ${JSON.stringify(line).slice(0, 300)}`);
-      equal(JSON.stringify(line['args']), JSON.stringify({ ...sent[at]!.args, project }), `657 (b): line ${at + 1}'s arguments as sent`);
-      check('answer' in line && line['sha256'] === createHash('sha256').update(JSON.stringify(line['answer'])).digest('hex'), `657 (b): line ${at + 1}'s SHA-256 is not that of its answer`);
-    });
-    const refusedText = JSON.stringify(lines[1]?.['answer'] ?? null);
-    check(/"isError":true/.test(refusedText) && refusedText.includes('ALREADY_EXISTS'), `657 (b): the stand-in's refusal was not recorded whole: ${refusedText.slice(0, 300)}`);
-    const sums = fs.existsSync(path.join(bOut, 'SHA256SUMS')) ? fs.readFileSync(path.join(bOut, 'SHA256SUMS'), 'utf8') : '';
-    for (const name of ['calls.jsonl', 'summary.txt']) {
-      check(sums.includes(`${createHash('sha256').update(fs.readFileSync(path.join(bOut, name))).digest('hex')}  ${name}\n`), `657 (b): SHA256SUMS does not hold ${name}'s hash: ${sums}`);
-    }
-    check(project !== '' && fs.existsSync(path.join(b.storage, '.projects', project)), `657 (b): the project ${project} is not there afterwards`);
-
-    // (b) A tool the server does not list is refused before the project is made.
-    const dropped = await standIn('b-dropped', ['--drop-tool', 'bm_move']);
-    const moved = probe(dropped.url, callsFile('b-dropped', [write('x'), { tool: 'bm_move', args: { identifier: 'probe/note.md', destination: 'moved/note.md', output_format: 'json' } }]), path.join(root, 'b-dropped-out'));
-    check(moved.status === 2 && /call 2 \(bm_move\): the server does not list bm_move/.test(moved.stderr), `657 (b): an unlisted tool was not refused: ${moved.said}`);
-    const writes = fs.existsSync(path.join(dropped.storage, '.writes.log')) ? fs.readFileSync(path.join(dropped.storage, '.writes.log'), 'utf8') : '';
-    check(!writes.includes('create_memory_project|'), `657 (b): a project was made before the unlisted tool was refused: ${writes}`);
-
-    // (c) The S6 scenario, tools/bm-probe/s6-old-path.json, runs whole: ten repetitions of five calls.
-    const c = await standIn('c');
-    const cOut = path.join(root, 'c-out');
-    const s6 = probe(c.url, path.join(PROGRAM_ROOT, 'tools', 'bm-probe', 's6-old-path.json'), cOut);
-    const s6Lines = fs.existsSync(path.join(cOut, 'calls.jsonl')) ? fs.readFileSync(path.join(cOut, 'calls.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as { tool: string }) : [];
-    const shape = Array.from({ length: 10 }, () => ['bm_write', 'bm_move', 'bm_write', 'bm_list', 'bm_list']).flat();
-    check(s6.status === 0 && /calls sent: 50 /.test(s6.stdout), `657 (c): the S6 scenario did not run whole: ${s6.said}`);
-    equal(JSON.stringify(s6Lines.map((line) => line.tool)), JSON.stringify(shape), '657 (c): the S6 scenario did not record ten repetitions of its five calls');
-  } catch (error) {
-    failures.push(`section 657 stopped early: ${(error as Error).message}`);
-  } finally {
-    for (const server of servers) server.stop();
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-}
-if (selected(657) && prerequisite(657, () => !isCompiled(), 'requires the source tools/bm-probe.mts')) await section657();
-
 // --- 658. Sensitive names under explicitly declared fixture folders (c115). ---
 async function section658(): Promise<void> {
   const kc = await import('../src/kickoffcheck.ts');
@@ -43782,20 +43771,18 @@ if (selected(658) && prerequisite(658, () => !isCompiled(), 'requires source Nod
 
 // --- 659. A BASIC MEMORY TOOL LETS ITS LOOP DRAIN (kickoffs/s188 row 2). Every `tools/*.mts` that imports
 // `../kernel/src/basicmemory.ts` sets `process.exitCode` and never calls `process.exit(`: exiting while fetch's sockets
-// close trips a libuv assertion on Windows (s187, bm-probe). The scan must find bm-proof and bm-probe, so an emptied
-// scan cannot pass.
+// close trips a libuv assertion on Windows.
 async function section659(): Promise<void> {
   try {
     const tools = path.join(PROGRAM_ROOT, 'tools');
-    const found: string[] = [];
+    const scripts = fs.readdirSync(tools).filter((entry) => entry.endsWith('.mts')).sort();
+    check(scripts.includes('land.mts'), '659: the source tool scan did not find land.mts');
     const exits: string[] = [];
-    for (const name of fs.readdirSync(tools).filter((entry) => entry.endsWith('.mts')).sort()) {
+    for (const name of scripts) {
       const text = fs.readFileSync(path.join(tools, name), 'utf8');
       if (!/['"]\.\.\/kernel\/src\/basicmemory\.ts['"]/.test(text)) continue;
-      found.push(name);
       text.split(/\r?\n/).forEach((line, index) => { if (line.includes('process.exit(')) exits.push(`tools/${name}:${index + 1}`); });
     }
-    for (const name of ['bm-probe.mts', 'bm-proof.mts']) check(found.includes(name), `659: the scan did not find tools/${name} importing ../kernel/src/basicmemory.ts (found: ${found.join(', ') || 'none'})`);
     check(exits.length === 0, `659: process.exit( in a Basic Memory tool; set process.exitCode and let the loop drain: ${exits.join(', ')}`);
   } catch (error) {
     failures.push(`section 659 stopped early: ${(error as Error).message}`);
@@ -44063,11 +44050,7 @@ async function section662(): Promise<void> {
   }
 }
 if (selected(662) && prerequisite(662, () => !isCompiled(), 'requires the source stand-in')) await section662();
-// --- 663. A SHARED PAGE WRITTEN, RECORD FIRST, ON A PROVEN FINGERPRINT (kickoffs/s191 row 2; PLAN-many-libraries.md r12
-// Stage 2 items 2, 4 and 15). Against the stand-in with its call log: with no proof recorded, and with a changed tool list
-// (`--drop-tool` on a tool the writer never calls), `shared replace-page` refuses with the sentence word for word and sends
-// no `bm_write`; the command it prints, run exactly as printed against a stand-in without `--race`, lets the next write
-// pass. Then `replace-page` and `add-page` are written, each record's companions decoding to the base and the body; a page
+// --- 663. Shared page writes record the change first on Basic Memory 1.0. A page
 // changed between preview and apply is refused by the plan id; a REVISION_CONFLICT is reported with the record left; a lost
 // page write (`--outcome-unknown bm_write:4:lost`) is unsettled, with the record id, and not sent again; and a session that
 // does not hold the seat's claim is refused.
@@ -44076,7 +44059,6 @@ async function section663(): Promise<void> {
   const servers: { stop(): void }[] = [];
   try {
     const sw = await import('../src/sharedwrite.ts');
-    const bm = await import('../src/basicmemory.ts');
     const agent = w.startAgent();
     w.seatMade('writer', 'alpha', agent, '663: the writing seat was not made');
     const lib = w.workspace;
@@ -44097,11 +44079,6 @@ async function section663(): Promise<void> {
       fs.rmSync(path.join(storage, '.calls.log'), { force: true });
       const writes = () => (fs.existsSync(path.join(storage, '.calls.log')) ? fs.readFileSync(path.join(storage, '.calls.log'), 'utf8') : '').split('\n').filter((line) => line.includes('"tool":"bm_write"')).length;
       return { ...server, storage, writes };
-    };
-    const fingerprintOf = async (url: string) => {
-      const session = new bm.McpSession(url, 'selftest-663');
-      await session.initialize();
-      return session.toolsFingerprint ?? '';
     };
     const textFile = (name: string, value: string) => {
       const file = path.join(w.root, name);
@@ -44124,35 +44101,8 @@ async function section663(): Promise<void> {
     };
     const said = (ran: { exit: number; stdout: string; stderr: string }) => `${ran.exit} ${(ran.stdout + ran.stderr).replace(/\s+/g, ' ').slice(0, 700)}`;
     const corrected = textFile('corrected.md', '# Start\n\nThe corrected text.\n');
-    const escaped = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const paused = (fingerprint: string, proven: string, url: string) =>
-      new RegExp(`Shared writes are paused: this server's tool-list fingerprint is ${fingerprint}, the proven one is ${proven}, so nothing was written; ` +
-        `re-prove it with: (node \\S+/tools/bm-proof\\.mts --url ${escaped(url)} --out \\S+/internal/bm-proof/[0-9]{8}T[0-9]{6}Z --record --workspace \\S+)$`);
-
-    // 1. No proof recorded: refused word for word, no bm_write; the printed command is the program's own, for this Library.
+    // Replace and add with no proof receipt. Both writes must have the expected record companions.
     const a = await stand();
-    const proofOf = await fingerprintOf(a.url);
-    const unproven = run('replace-page', 'start', corrected, ['--preflight']);
-    const line = unproven.stderr.trim().split(/\r?\n/).pop() ?? '';
-    const matched = paused(proofOf, 'none yet', a.url).exec(line.replace(/^.*?(Shared writes are paused)/, '$1'));
-    check(unproven.exit !== 0 && matched !== null, `663: with no proof recorded, the refusal was not the sentence: ${said(unproven)}`);
-    equal(a.writes(), 0, '663: an unproven fingerprint still sent a bm_write');
-    const printed = matched?.[1] ?? '';
-    const parts = printed.split(' ');
-    check(parts[1] === path.join(PROGRAM_ROOT, 'tools', 'bm-proof.mts').replace(/\\/g, '/') || path.resolve(parts[1] ?? '') === path.join(PROGRAM_ROOT, 'tools', 'bm-proof.mts'),
-      `663: the printed command does not name this program's own bm-proof: ${printed}`);
-    check(path.resolve(parts[parts.length - 1] ?? '') === path.resolve(lib), `663: the printed command does not name this Library: ${printed}`);
-
-    // 2. The printed command, run exactly as printed, records the proof; the next write passes the fingerprint check.
-    const began = Date.now();
-    const proved = spawnSync(process.execPath, parts.slice(1), { cwd: w.root, env: { ...process.env, ...QUIET_TAB, LIBRARY_WORKSPACE: '', LIBRARY_SEAT: '', LIBRARY_SEAT_CLAIM: '' }, encoding: 'utf8', timeout: 540000 });
-    const seconds = Math.round((Date.now() - began) / 1000);
-    check(proved.status === 0, `663: the printed proof did not pass in ${seconds} s: ${proved.status} ${(proved.stdout ?? '').slice(-500)} ${(proved.stderr ?? '').slice(0, 300)}`);
-    if (seconds > 180) process.stderr.write(`663: the printed proof took ${seconds} s\n`);
-    const passing = run('replace-page', 'start', corrected, ['--preflight']);
-    check(passing.exit === 0 && String(json(passing)['plan_id'] ?? '').startsWith('shared-write-'), `663: after the printed proof, the write did not pass the fingerprint check: ${said(passing)}`);
-
-    // 3. replace-page and add-page, written; each record's companions decode to the base and the body.
     const replaced = write('replace-page', 'start', corrected);
     const replacedId = String(json(replaced.applied)['record_id'] ?? '');
     check(replaced.applied.exit === 0 && json(replaced.applied)['verdict'] === 'written' && /^[0-9]{8}T[0-9]{6}Z-bbbbbbbb-2222-4bbb-8bbb-bbbbbbbbbbbb-[0-9a-f]{8}$/.test(replacedId),
@@ -44175,7 +44125,7 @@ async function section663(): Promise<void> {
     equal(companion(a.storage, addedId, 'body'), '# Fresh\n\nA new page.\n', "663: add-page's body companion does not decode to the new page");
     check(fs.readFileSync(path.join(a.storage, '_deskpost', 'changes', 'demo', `${addedId}.md`), 'utf8').includes('base: absent'), "663: add-page's record does not say base: absent");
 
-    // 4. A page changed between preview and apply: refused by the plan id, nothing written.
+    // A page changed between preview and apply: refused by the plan id, nothing written.
     const later = textFile('later.md', '# Start\n\nA later text.\n');
     const planned = run('replace-page', 'start', later, ['--preflight']);
     fs.writeFileSync(path.join(a.storage, 'books', 'demo', 'wiki', 'start.md'), '# Start\n\nChanged on the server.\n');
@@ -44184,7 +44134,7 @@ async function section663(): Promise<void> {
     check(stale.exit !== 0 && stale.stderr.includes("the plan_id given is not this preview's"), `663: a page changed after the preview was not refused by the plan id: ${said(stale)}`);
     equal(records(a.storage).join(), before, '663: a refused plan id still wrote a record');
 
-    // 5. REVISION_CONFLICT on the page write: reported, the record left.
+    // REVISION_CONFLICT on the page write: reported, the record left.
     fs.writeFileSync(path.join(a.storage, 'books', 'demo', 'wiki', 'refuse-revision-conflict-page.md'), '# Contested\n');
     const conflict = write('replace-page', 'refuse-revision-conflict-page', later);
     const conflictId = /change record (\S+) stays/.exec(conflict.applied.stderr)?.[1] ?? '';
@@ -44192,7 +44142,7 @@ async function section663(): Promise<void> {
       `663: a REVISION_CONFLICT was not reported with the page and its checksum: ${said(conflict.applied)}`);
     check(conflictId !== '' && records(a.storage).includes(`${conflictId}.md`), `663: the record of a refused write was not left: ${conflictId}`);
 
-    // 6. A lost page write: unsettled, its record id named, never sent again.
+    // A lost page write: unsettled, its record id named, never sent again.
     const lost = await stand(['--outcome-unknown', 'bm_write:4:lost']);
     const lostWrite = write('replace-page', 'start', corrected);
     const lostId = /change record is (\S+);/.exec(lostWrite.applied.stderr)?.[1] ?? '';
@@ -44201,15 +44151,19 @@ async function section663(): Promise<void> {
     equal(lost.writes(), 4, '663: a lost page write was sent again (base, body, record and page are four bm_write calls)');
     equal(fs.readFileSync(path.join(lost.storage, 'books', 'demo', 'wiki', 'start.md'), 'utf8'), START, '663: a lost page write changed the page');
 
-    // 7. A changed tool list: refused word for word, no bm_write.
-    const changed = await stand(['--drop-tool', 'bm_schema']);
-    const changedPrint = await fingerprintOf(changed.url);
-    const refusedChanged = run('replace-page', 'start', corrected, ['--preflight']);
-    const changedLine = (refusedChanged.stderr.trim().split(/\r?\n/).pop() ?? '').replace(/^.*?(Shared writes are paused)/, '$1');
-    check(refusedChanged.exit !== 0 && changedPrint !== proofOf && paused(changedPrint, proofOf, changed.url).test(changedLine), `663: a changed tool list was not refused with the sentence: ${said(refusedChanged)}`);
-    equal(changed.writes(), 0, '663: a changed fingerprint still sent a bm_write');
+    // An older cache can hold a stale receipt. The writer ignores and preserves it.
+    await stand(['--drop-tool', 'bm_schema']);
+    const oldCache = JSON.stringify({ ...JSON.parse(fs.readFileSync(statePath, 'utf8')), server_tools_proven_fingerprint: '0'.repeat(64) });
+    fs.writeFileSync(statePath, oldCache);
+    const changedWrite = write('replace-page', 'start', corrected);
+    check(changedWrite.applied.exit === 0 && json(changedWrite.applied)['verdict'] === 'written', `663: stale receipt blocked the write: ${said(changedWrite.applied)}`);
+    equal(fs.readFileSync(statePath, 'utf8'), oldCache, '663: shared write altered the old Postbox cache');
 
-    // 8. A session that does not hold the seat's claim.
+    const legacy = await stand(['--surface', 'legacy']);
+    const refused = run('replace-page', 'start', corrected, ['--preflight']);
+    check(refused.exit === 1 && refused.stderr.includes('require the Basic Memory 1.0 tool surface'), `663: legacy surface refusal: ${said(refused)}`);
+    equal(legacy.writes(), 0, '663: legacy surface received a write');
+
     const intruder = run('replace-page', 'start', corrected, ['--preflight'], process.pid);
     check(intruder.exit !== 0 && intruder.stderr.includes('does not hold seat'), `663: a session not holding the seat's claim was not refused: ${said(intruder)}`);
   } catch (error) {
@@ -44219,7 +44173,7 @@ async function section663(): Promise<void> {
     w.dispose();
   }
 }
-if (selected(663) && prerequisite(663, () => !isCompiled(), 'requires the source stand-in and tools/bm-proof.mts')) await section663();
+if (selected(663) && prerequisite(663, () => !isCompiled(), 'requires the source stand-in')) await section663();
 // --- 664. THE CREATE GUARD (kickoffs/s191 row 3; PLAN-many-libraries.md r12 point 4). After a create answered written, the
 // writer lists the folder; a file not listed is listed again after two seconds, then created once more (ALREADY_EXISTS
 // counting as "go and list") and listed again; still absent is unsettled with the record id. Through the stand-in's
@@ -44534,7 +44488,7 @@ if (selected(670) && prerequisite(670, () => !isCompiled(), 'requires source doc
 // --- 672. THE REST OF THE SHARED ACTIONS, OPTED INTO, AND A REFUSAL THAT LETS THE LOOP DRAIN (kickoffs/s192 row 1;
 // PLAN-many-libraries.md r12 points 3 and 5). `deskpost shared --help` names remove-page, catalog-line, sources, reconcile,
 // changes and replace-page's --from-change; with shared writes off each refuses in s191's one opt-in line and sends the
-// stand-in nothing; and a verb refusing after a stand-in call (an unproven fingerprint, found by `tools/list`) exits 1
+// stand-in nothing; and a verb refusing after a stand-in call (a legacy surface, found by `tools/list`) exits 1
 // with its message, five runs in a row, where `process.exit(1)` in cli.ts's `refuse` tripped Windows' libuv assertion.
 // The stand-in's `--change-before bm_write:1` changes the named note before the first write is answered.
 async function section672(): Promise<void> {
@@ -44545,7 +44499,7 @@ async function section672(): Promise<void> {
     const storage = path.join(root, 'server');
     fs.mkdirSync(path.join(storage, 'books', 'demo', 'wiki'), { recursive: true });
     fs.writeFileSync(path.join(storage, 'books', 'demo', 'wiki', '_book.md'), '# Demo\n');
-    const server = await startFakeBasicMemory(storage, ['--call-log']);
+    const server = await startFakeBasicMemory(storage, ['--call-log', '--surface', 'legacy']);
     servers.push(server);
     const lib = path.join(root, 'lib');
     equal(runCli(['init', lib, '--registry-root', path.join(root, 'reg')], { cwd: root, env }).exit, 0, '672: the Library was not made');
@@ -44584,12 +44538,12 @@ async function section672(): Promise<void> {
     equal(cli(['basic-memory', 'setup', '--url', server.url, '--collection', 'stand-in-collection', '--shared-writes', 'on', '--json']).exit, 0, '672: shared writes were not turned on');
     const statePath = path.join(lib, 'internal', 'postbox', 'state.json');
     fs.mkdirSync(path.dirname(statePath), { recursive: true });
-    fs.writeFileSync(statePath, JSON.stringify({ schema: 1, url: server.url, project_name: 'deskpost', project_id: 'aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa', library_id: 'bbbbbbbb-2222-4bbb-8bbb-bbbbbbbbbbbb', library_card: 'Home', server_tools_proven_fingerprint: '0'.repeat(64) }, null, 2) + '\n');
+    fs.writeFileSync(statePath, JSON.stringify({ schema: 1, url: server.url, project_name: 'deskpost', project_id: 'aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa', library_id: 'bbbbbbbb-2222-4bbb-8bbb-bbbbbbbbbbbb', library_card: 'Home' }, null, 2) + '\n');
     for (let run = 1; run <= 5; run += 1) {
       fs.rmSync(log, { force: true });
       const paused = cli(['shared', 'reconcile', 'demo', '--json']);
       const called = fs.existsSync(log) && fs.readFileSync(log, 'utf8').includes('"method":"tools/list"');
-      check(paused.exit === 1 && paused.stderr.includes('Shared writes are paused') && called,
+      check(paused.exit === 1 && paused.stderr.includes('require the Basic Memory 1.0 tool surface') && called,
         `672: run ${run} of a refusal after a stand-in call did not exit 1 with its message (3221226505 is the libuv assertion): ${said(paused)} (called the stand-in: ${called})`);
     }
 
@@ -47431,7 +47385,7 @@ async function section726(): Promise<void> {
       const invalid = f.cli([...init, ...flags, '--json']);
       check(invalid.exit !== 0 && invalid.stderr.includes('takes --preflight, or --user-confirmed'), '726: exactly one mode required');
     }
-    // Setup toggles only the fixture connection; the existing proven Postbox state stays unchanged.
+    // Toggle shared writes on the fixture connection.
     const url = String(JSON.parse(fs.readFileSync(statePath, 'utf8')).url);
     equal(f.cli(['basic-memory', 'setup', '--url', url, '--collection', 'stand-in-collection', '--shared-writes', 'off', '--json']).exit, 0, '726: turn fixture writes off');
     const off = f.cli([...init, '--preflight', '--json']);
@@ -47440,9 +47394,9 @@ async function section726(): Promise<void> {
     const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
     delete state.server_tools_proven_fingerprint;
     fs.writeFileSync(statePath, JSON.stringify(state));
-    const unproven = f.cli([...init, '--preflight', '--json']);
-    check(unproven.exit !== 0 && unproven.stderr.includes('Shared writes are paused') && unproven.stderr.includes('proven one is none yet'), '726: fingerprint gate');
-    equal(writes(), beforeGates, '726: rejected gates write nothing');
+    const ready = f.cli([...init, '--preflight', '--json']);
+    check(ready.exit === 0 && Array.isArray(f.json(ready)['catalogs']), '726: init previews its Catalogs without a proof receipt: ' + f.said(ready));
+    equal(writes(), beforeGates, '726: refused commands and previews write nothing');
   } catch (error) { failures.push('section 726 stopped early: ' + (error as Error).message); }
   finally { for (const server of servers) server.stop(); f.w.dispose(); }
 }

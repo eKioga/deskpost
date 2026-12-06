@@ -59,7 +59,7 @@ async function fixture(label: string, extra: string[] = []) {
     put('server/projects/README.md', '# Projects\n\n## Projects\n');
     server = await startFakeBasicMemory(storage, ['--call-log', ...extra]);
     const session = new McpSession(server.url, `selftest-${label}`); await session.initialize();
-    put('ws/internal/postbox/state.json', JSON.stringify({ schema: 1, url: server.url, project_name: 'deskpost', project_id: 'aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa', library_id: 'bbbbbbbb-2222-4bbb-8bbb-bbbbbbbbbbbb', library_card: 'Home', server_tools_fingerprint: session.toolsFingerprint, server_tools_proven_fingerprint: session.toolsFingerprint }));
+    put('ws/internal/postbox/state.json', JSON.stringify({ schema: 1, url: server.url, project_name: 'deskpost', project_id: 'aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa', library_id: 'bbbbbbbb-2222-4bbb-8bbb-bbbbbbbbbbbb', library_card: 'Home' }));
     const setup = cli(['basic-memory', 'setup', '--url', server.url, '--collection', 'stand-in-collection', '--shared-writes', 'on', '--json']);
     equal(setup.exit, 0, `${label}: connection ${setup.stderr}`);
     const gated = (args: string[]) => { const p = cli([...args, '--seat', 'first', '--preflight', '--json']); return cli([...args, '--seat', 'first', '--user-confirmed', '--plan-id', String(json(p)['plan_id']), '--json']); };

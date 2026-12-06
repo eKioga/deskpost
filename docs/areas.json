@@ -162,10 +162,7 @@
       "kernel/src/bmwrite.ts",
       "kernel/src/vault.ts",
       "kernel/src/vaultwrite.ts",
-      "kernel/test/fake-basic-memory.ts",
-      "tools/bm-probe.mts",
-      "tools/bm-probe/s6-old-path.json",
-      "tools/bm-proof.mts"
+      "kernel/test/fake-basic-memory.ts"
     ],
     "hubs": [
       "kernel/src/asks.ts",
