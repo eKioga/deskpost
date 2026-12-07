@@ -210,7 +210,11 @@ async function section1400(): Promise<void> {
       }
     }
     const help = fs.readFileSync(path.join(PROGRAM_ROOT, '.claude/skills/library-help/references/messages-between-seats.md'), 'utf8');
-    check(help.includes("So a Codex writer's capture names no ring in `next`; when the recipient is a held Claude seat, it returns a `relay_line` for the writer to put in its reply for Eric."), '1400: library-help describes the Codex ring and relay receipt');
+    check(help.includes('**To or from a Codex seat in Orca.** Use Orca mail.') && help.includes("A Codex writer's capture returns a `relay_line` for a held Claude seat."), '1400: library-help describes the Orca ring and relay receipt');
+    const orcaLookup = (help.split('**To or from a Codex seat in Orca.**')[1]?.split('```')[0] ?? '').replace(/\s+/g, ' ');
+    const libraryFilter = orcaLookup.indexOf("Keep only terminals whose `worktreePath` matches the recipient's Library folder.");
+    const screenRead = orcaLookup.indexOf('`orca terminal read --terminal <handle> --screen`');
+    check(libraryFilter >= 0 && screenRead > libraryFilter, "1400: the Orca lookup filters to the recipient's Library before reading screens");
     w.activity('second', { assistant: 'codex' });
     const codex = w.capture(0, ['--for', 'second', '--title', 'Codex recipient'], 'codex');
     check(!('relay_line' in codex) && !('ring_line' in codex), '1400: Codex recipient has no ring or relay');
@@ -5786,6 +5790,218 @@ async function section1599(): Promise<void> {
   });
 }
 
+function draftKickoff(fields: string, owns = '- `src/**`', header = ''): string {
+  return `# c1 kickoff: form fixtures\n\nRevision: **r1**. Base as committed at \`0123456789abcdef0123456789abcdef01234567\`; branch int/c1.\n${header}\nTRAIN: fixture\nWHY NOW: exercise the draft form\nOWNS PATHS:\n${owns}\nSTAY OUT OF: everything else\nROWS:\n1. Change a source file.\n${fields}\n   Done when: fixture passes.\nCHARTER: fixture only\nCLOSE:\n**Stop.**\n`;
+}
+
+async function section1485(): Promise<void> {
+  const { kickoffVerdict } = await import('../../src/kickoffcheck.ts');
+  const fields = '   Files: `src/nested/file.ts#1979-1985`, `src/file.ts#gitleaks`, `<path/to/file>`, `evidence.txt`';
+  const input = `INPUT: \`D:/fixture/one artifact.zip\` windows sha256 ${'a'.repeat(64)}`;
+  const tools = 'TOOLS:\n- inspect --version\n- check path/to/file';
+  const verdict = (body: string) => kickoffVerdict(body, { adrFiles: [] }).problems;
+  same(verdict(draftKickoff(fields, undefined, `${input}\n${tools}`)), [], '1485: whole well-formed page passes');
+  same(verdict(draftKickoff('   Files: none. The OWNS PATHS above except evidence.')), [], '1485: prose and none pass');
+  const wrongGlob = verdict(draftKickoff(fields, '- `src/*`'));
+  check(wrongGlob.some(problem => problem.includes('row 1 Files: src/nested/file.ts is outside OWNS PATHS')), '1485: glob that misses reports row and file');
+  check(wrongGlob.every(problem => !problem.includes('src/file.ts')), '1485: glob that matches accepts the function suffix');
+  for (const bad of [input.replace(/a$/, 'z'), input + ' another.zip', 'INPUT: one.zip two.zip windows sha256 ' + 'a'.repeat(64)]) {
+    check(verdict(draftKickoff(fields, undefined, bad)).some(problem => problem.includes('INPUT:')), `1485: rejects ${bad}`);
+  }
+  for (const syntax of ['|', '>', '<', ';', '&&', '`', '$(']) {
+    check(verdict(draftKickoff(fields, undefined, `TOOLS:\n- inspect ${syntax} next`)).some(problem => problem.includes('TOOLS:')), `1485: rejects shell syntax ${syntax}`);
+  }
+}
+
+async function section1486(): Promise<void> {
+  const { kickoffVerdict } = await import('../../src/kickoffcheck.ts');
+  const retired = 'tools/section-times.mts';
+  const adr = 'docs/adr/0092-bounded-commit-hooks-share-three-gate-slots.md';
+  const options = { adrFiles: [], trackedDeletionMentions: { [retired]: [{ file: adr, line: 26 }] } };
+  const declaration = '   Deletes: `' + retired + '`';
+  const page = (extra = '', owns = '- `tools/**`\n- `docs/**`') => draftKickoff(declaration + extra, owns);
+  const problems = (body: string) => kickoffVerdict(body, options).problems;
+  const mentionsAdr = (body: string) => problems(body).some(problem => problem.includes(adr + ':26'));
+  check(mentionsAdr(page()), '1486: broad ownership by itself leaves a live use unsettled');
+  same(problems(page('\n   Files: `' + adr + '`')), [], '1486: owned file named in a row settles the live use');
+  same(problems(page('\n   History: `' + adr + '`: It records how the former check was measured.')), [], '1486: explicit history settles the use');
+  check(mentionsAdr(page('\n   History: `docs/other.md`: It is historical.')), '1486: another historical file leaves this use unsettled');
+  check(mentionsAdr(page('\n   History: `' + adr + '`:')), '1486: history without a reason leaves the use unsettled');
+  check(problems(page('', '- `docs/**`')).some(problem => problem.includes(retired + ' is outside OWNS PATHS')), '1486: deleted path must be owned');
+  for (const value of ['none', '`tools/*`', '`../old.ts`', '`tools/old.ts` extra']) {
+    check(problems(draftKickoff('   Deletes: ' + value, '- `tools/**`')).some(problem => problem.includes('Deletes:')), '1486: refuse malformed deletion ' + value);
+  }
+  const noSearch = kickoffVerdict(page(), { adrFiles: [] });
+  same(noSearch.problems, [], '1486: a writer can check the form without a checkout');
+  same(noSearch.warnings, ['Deletes: tracked mentions were not searched'], '1486: a writer reports one skipped search');
+  same(kickoffVerdict(draftKickoff(''), { adrFiles: [] }).warnings, [], '1486: no deletion needs no search');
+}
+
+const receiptFixtureBase = '0123456789abcdef0123456789abcdef01234567';
+
+function receiptFixturePage(id: string): string {
+  return draftKickoff('', '- `none`')
+    .replace('# c1 kickoff:', '# ' + id + ' kickoff:')
+    .replace('TRAIN: fixture', 'TRAIN: `release-fixture`')
+    .replace('WHY NOW: exercise the draft form', 'WHY NOW:\n- **Audit:** library-auditor answered [[letters/notes/audit-answer]].');
+}
+
+function receiptFixtureCases(dir: string, body: string, destination: import('../../src/hubnewpage.ts').KickoffDestination) {
+  const hash = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+  const normal = { schema: 1, base: receiptFixtureBase, destinations: [destination], inputs: [{ ok: true }], probes: [{ ok: true }] };
+  const address = destination.kind === 'hub' ? 'hub ' + destination.hub : 'send ' + destination.library + ' ' + destination.seat;
+  const wrong = destination.kind === 'hub' ? { ...destination, hub: 'elsewhere' } : { ...destination, seat: 'elsewhere' };
+  const wrongAddress = address.replace(/\S+$/, 'elsewhere');
+  const stamp = (id: string, draft = body, changes: Record<string, unknown> = {}, lineAddress = address) => {
+    const file = path.join(dir, 'receipt-' + id + '.json');
+    const pageHash = hash(draft);
+    const receipt = JSON.stringify({ ...normal, page_sha256: pageHash, ...changes });
+    fs.writeFileSync(file, receipt, 'utf8');
+    const digest = hash(receipt);
+    const line = `PREFLIGHT: receipt sha256 ${digest}, base ${receiptFixtureBase}, destinations ${lineAddress}\n`;
+    return { file, pageHash, draft, digest, line, page: draft.replace(/^TRAIN:/m, line + 'TRAIN:') };
+  };
+  const good = stamp('match');
+  const duplicate = good.page.replace(/^TRAIN:/m, good.line + 'TRAIN:');
+  const probe = stamp('failed-probe', body, { probes: [{ ok: false }] });
+  const input = stamp('failed-input', body, { inputs: [{ ok: false }] });
+  const mismatch = stamp('destination', body, { destinations: [wrong] }, wrongAddress);
+  const differs = stamp('line-destination', body, {}, wrongAddress);
+  const swapped = stamp('wrong-schema', body, { schema: 2 });
+  const fixed = stamp('placeholder', body.replace('CHARTER: fixture only', 'CHARTER: fixture {{now}}'));
+  return {
+    good,
+    failures: [
+      { page: body, file: '', reason: 'requires --preflight-receipt' },
+      { ...good, page: good.page.replace('fixture passes', 'fixture succeeds'), reason: 'page_sha256' },
+      { ...mismatch, reason: 'actual destination' },
+      { ...differs, reason: 'destinations must match' },
+      { ...good, page: good.page.replace('as committed at `' + receiptFixtureBase, 'as committed at `' + 'b'.repeat(40)), reason: 'same base' },
+      { ...probe, reason: 'entry in probes' },
+      { ...input, reason: 'entry in inputs' },
+      { ...good, page: duplicate, reason: 'exactly one PREFLIGHT:' },
+      { ...good, page: good.page.replace('receipt sha256', 'receipt hash'), reason: 'exactly one PREFLIGHT:' },
+      { ...good, page: good.page.replace(good.digest, '0'.repeat(64)), reason: 'sha256 does not match' },
+      { ...swapped, reason: 'schema 1' },
+      { ...fixed, reason: 'fixed bytes' },
+    ],
+  };
+}
+
+async function section1487(): Promise<void> {
+  const w = await letterWorkspace('c223-hub-receipt');
+  try {
+    const hub = path.join(w.ws, 'collection', 'projects', 'first');
+    const page = path.join(hub, 'kickoffs', 'c1.md');
+    const rootBefore = fs.readFileSync(path.join(hub, '_project.md'), 'utf8');
+    const audit = w.file('notes/audit-answer');
+    fs.mkdirSync(path.dirname(audit), { recursive: true });
+    fs.writeFileSync(audit, '# Fixture audit answer\n');
+    const cases = receiptFixtureCases(w.root, receiptFixturePage('c1'), { kind: 'hub', hub: 'first' });
+    const source = path.join(w.root, 'draft.md');
+    const post = (id: string, text: string, receipt: string, extra: string[] = []) => {
+      fs.writeFileSync(source, text, 'utf8');
+      return w.cli(0, ['hub', 'edit', 'first', '--mode', 'new-page', '--page', 'kickoffs/' + id, '--content-path', source,
+        ...(receipt ? ['--preflight-receipt', receipt] : []), ...extra, '--json']);
+    };
+    for (const { page: draft, file, reason } of cases.failures) {
+      for (const extra of [['--preflight'], []]) {
+        const ran = post('c1', draft, file, extra);
+        check(ran.exit !== 0 && (ran.stderr + ran.stdout).includes(reason), '1487: Hub refusal for ' + reason + ' ' + extra + ': ' + ran.stderr);
+        check(!fs.existsSync(page), '1487: refusal wrote no page for ' + reason);
+        equal(fs.readFileSync(path.join(hub, '_project.md'), 'utf8'), rootBefore, '1487: refusal wrote no pointer for ' + reason);
+      }
+    }
+    const { good } = cases;
+    const plan = w.json(post('c1', good.page, good.file, ['--preflight']));
+    check(typeof plan.plan_id === 'string' && !fs.existsSync(page), '1487: matching receipt yields a read-only preview');
+    const wrote = w.json(post('c1', good.page, good.file, ['--plan-id', String(plan.plan_id)]));
+    const { answerReaderTool, readerContext } = await import('../../src/reader.ts');
+    const args: Record<string, string> = { slug: 'first', page: 'kickoffs/c1' };
+    const answer = await answerReaderTool(readerContext(w.ws, path.join(w.ws, '.claude'), 'first'), 'read_open_project_page',
+      { required: name => args[name]!, optional: name => args[name] });
+    equal(answer.text, good.page, '1487: the reader returns the stamped bytes unchanged');
+    equal(answer.sha256, wrote.written_sha256, '1487: the write journal binds the reader hash');
+    equal(createHash('sha256').update(answer.text.replace(good.line, '')).digest('hex'), good.pageHash, '1487: reader bytes minus stamp match receipt');
+    check(w.json(post('ordinary', kickoffText('ordinary'), '')).written === true, '1487: ordinary Hub posting requires no receipt');
+    const withExample = kickoffText('example', '\x60\x60\x60text\nTRAIN: release-example\n\x60\x60\x60\n\n');
+    check(w.json(post('example', withExample, '')).written === true, '1487: a code sample does not set the primary train item');
+  } finally { await w.dispose(); }
+}
+
+async function section1488(): Promise<void> {
+  await withReadingFixture(1488, async t => {
+    const server = await t.server();
+    try {
+      const home = t.library('asker', 'Home Office', server.url);
+      const far = t.library('clerk', 'Far Office', server.url);
+      const resolved = t.json(t.cli(home, ['postbox', 'resolve', 'Far Office', '--json'], 'asker'));
+      const library = String(resolved.library_id);
+      const cases = receiptFixtureCases(t.root, receiptFixturePage('c1'), { kind: 'send', library, seat: 'clerk' });
+      const source = path.join(home, 'collection', 'projects', 'work-asker', 'kickoffs');
+      fs.mkdirSync(source, { recursive: true });
+      const send = (id: string, body: string, receipt = '') => {
+        fs.writeFileSync(path.join(source, id + '.md'), body, 'utf8');
+        return t.cli(home, ['kickoff', 'send', 'kickoffs/' + id, '--library', 'Far Office', '--for', 'clerk',
+          ...(receipt ? ['--preflight-receipt', receipt] : []), '--json'], 'asker');
+      };
+      const outbox = path.join(home, 'internal', 'postbox', 'outbox');
+      const list = () => fs.existsSync(outbox) ? fs.readdirSync(outbox) : [];
+      const before = [t.files(home), list()];
+      for (const { page, file, reason } of cases.failures) {
+        const ran = send('c1', page, file);
+        check(ran.exit !== 0 && (ran.stderr + ran.stdout).includes(reason), '1488: send refusal for ' + reason + ': ' + ran.stderr);
+        same([t.files(home), list()], before, '1488: refusal wrote no letter or outbox entry for ' + reason);
+      }
+      const { good } = cases;
+      const sent = t.json(send('c1', good.page, good.file));
+      equal((sent.postbox as Record<string, unknown> | undefined)?.state, 'sent', '1488: matching receipt sent one envelope');
+      t.json(t.cli(far, ['letters', 'list', '--json'], 'clerk'));
+      const name = t.files(far).find(file => fs.readFileSync(path.join(t.notes(far), file), 'utf8').includes('\ndelivery_id: ' + sent.delivery_id + '\n'));
+      check(name !== undefined, '1488: the second Library filed the sent envelope');
+      const received = t.json(t.cli(far, ['kickoff', 'receive', 'notes/' + name?.replace(/\.md$/, ''), '--json'], 'clerk'));
+      equal(received.status, 'received', '1488: receive accepts the stamped envelope without a local receipt');
+      const hub = path.join(far, 'collection', 'projects', 'work-clerk');
+      equal(fs.readFileSync(path.join(hub, 'kickoffs', 'c1.md'), 'utf8'), good.page, '1488: receive keeps stamp and all payload bytes');
+      equal(fs.readFileSync(path.join(hub, '_project.md'), 'utf8').match(/^- \[ \] Run c1:/gm)?.length, 1, '1488: receive writes one pointer');
+      equal(t.json(send('ordinary', kickoffText('ordinary'))).status, 'sent-or-queued', '1488: ordinary send requires no receipt');
+    } finally { server.stop(); }
+  });
+}
+
+async function section1489(): Promise<void> {
+  const { kickoffVerdict, templateBlock } = await import('../../src/kickoffcheck.ts');
+  const raw = fs.readFileSync(path.join(PROGRAM_ROOT, 'docs', 'kickoff-template.md'), 'utf8');
+  const block = templateBlock(raw);
+  const deletionFields = /^```text\r?\n(   Deletes:[\s\S]*?)\r?\n```/m.exec(raw)?.[1];
+  check(deletionFields !== undefined, '1489: the template includes the optional deletion fields');
+  const base = '906d204d21961ea90e4426c77b0cdf1126ffdb17';
+  const filled = block
+    .replace(/^PREFLIGHT:.*\r?\n/m, '')
+    .replace(/^# .*$/m, '# c1 kickoff: retire the example tool')
+    .replaceAll('<SHA>', base)
+    .replaceAll('<path or pattern>', 'docs/fixture.md`\n- `tools/example-retired.mts')
+    .replaceAll('<path>', 'docs/fixture.md')
+    .replace(/^   Files:.*$/m, line => line + '\n' + deletionFields)
+    .replaceAll('example-retired.mts', 'retired-tool.mts')
+    .replaceAll('example-history.md', 'fixture-history.md')
+    .replace(/^CLOSE:[\s\S]*$/m, 'CLOSE:\n- File the handback.\n**Stop.**\n')
+    .replace(/<[^<>]*>/g, 'fixture');
+  const opts = { adrFiles: [], trackedDeletionMentions: {
+    'tools/retired-tool.mts': [{ file: 'docs/fixture-history.md', line: 2 }, { file: 'docs/fixture.md', line: 3 }],
+  } };
+  same(kickoffVerdict(filled, opts).problems, [], '1489: the filled template passes with a real base, owned Files and settled deletions');
+  same(kickoffVerdict(block, { adrFiles: [] }).warnings, [], '1489: the ordinary template makes no deletion declaration');
+  check(filled.includes(base) && !filled.includes('<'), '1489: all placeholders were filled or removed');
+  check(kickoffVerdict(filled.replace(/^.*History:.*\r?\n/m, ''), opts).problems.some(p => p.includes('docs/fixture-history.md:2')),
+    '1489: the historical entry in the template settles its mention');
+  const guide = fs.readFileSync(path.join(PROGRAM_ROOT, 'docs', 'dev-loop-orchestrator.md'), 'utf8');
+  for (const label of ['Deletes:', 'History:', 'INPUT:', 'TOOLS:', 'PREFLIGHT:']) {
+    equal(raw.split(label).length - 1, 1, '1489: template names ' + label + ' once');
+    equal(guide.split(label).length - 1, 1, '1489: authoring guide names ' + label + ' once');
+  }
+}
+
 export async function runLane(h: Harness): Promise<void> {
   ({ selected, prerequisite, check, equal, same, failures, runCli, runCliAsync, HERE, PROGRAM_ROOT, KERNEL_COMMAND, isCompiled } = h);
 if (selected(1400)) await section1400();
@@ -5868,6 +6084,11 @@ if (selected(1478)) await section1478();
 if (selected(1479)) await section1479();
 if (selected(1481)) await section1481();
 if (selected(1484)) await section1484();
+if (selected(1485)) await section1485();
+if (selected(1486)) await section1486();
+if (selected(1487)) await section1487();
+if (selected(1488)) await section1488();
+if (selected(1489)) await section1489();
 if (selected(1499)) await section1499();
 if (selected(1500)) await section1500();
 if (selected(1501)) await section1501();

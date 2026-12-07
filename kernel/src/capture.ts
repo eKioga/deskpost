@@ -1439,7 +1439,7 @@ export function captureVerb(
       plan['next'] += `\nRing: SendMessage to "${plan['recipient_message_name']}", first line "${plan['ring_line']}"`;
     } else if (plan['recipient_message_name'] === null) {
       const reason = plan['recipient_message_name_reason'];
-      plan['next'] += reason === 'codex' ? '\nCodex seats read letters at their next step.'
+      plan['next'] += reason === 'codex' ? '\nThe letter waits for the Codex seat. Ring it through Orca. See "The doorbell" in library-help.'
         : `\nRing unavailable: ${reason}.`;
     }
     if (typeof plan['relay_line'] === 'string') plan['next'] += `\nPut this line in your reply for Eric: "${plan['relay_line']}"`;

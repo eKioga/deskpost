@@ -32,7 +32,7 @@ import { captureVerb, lettersCloseVerb } from './capture.ts';
 import { readSeatRegistry } from './desk.ts';
 import { writeAtomicText } from './fsx.ts';
 import { fencedLineMask, hubEdit, nextShownLines, toLines } from './hubedit.ts';
-import { hubNewPage } from './hubnewpage.ts';
+import { hubNewPage, writerReceiptProblem } from './hubnewpage.ts';
 import { buildEnvelope, KICKOFF_ID, parseEnvelope } from './kickoffenvelope.ts';
 import { checkBeforeReading, keptBody, readOutbox, resolveRemoteSeat, sendAfterCapture } from './postbox.ts';
 import type { PsJsonValue } from './psjson.ts';
@@ -85,7 +85,7 @@ function kickoffId(word: string, prefix: string, verb: string): string {
 
 // --- send ----------------------------------------------------------------------------------------------------------
 
-export interface SendOptions { page: string; library: string; forSeat: string }
+export interface SendOptions { page: string; library: string; forSeat: string; preflightReceipt?: string }
 
 export function kickoffSend(options: SendOptions, workspace: string): Record<string, PsJsonValue> {
   const id = kickoffId(options.page, 'kickoffs', 'send');
@@ -111,6 +111,10 @@ export function kickoffSend(options: SendOptions, workspace: string): Record<str
 
   // THE LETTER ALREADY WRITTEN FOR THESE BYTES, if a send was interrupted: its delivery is resumed, never written twice.
   const remote = resolveRemoteSeat(workspace, options.library, options.forSeat);
+  const problem = writerReceiptProblem(envelope.payload, options.preflightReceipt, workspace, {
+    kind: 'send', library: remote.library_id, seat: remote.seat,
+  });
+  if (problem) refuse(problem + ' Nothing was sent.');
   const book = getShelfBook(workspace, LETTERS);
   const head = envelope.text.substring(0, envelope.text.indexOf('\n\n') + 2);
   const sentBefore = fs.existsSync(book.notesPath)
@@ -127,7 +131,7 @@ export function kickoffSend(options: SendOptions, workspace: string): Record<str
     return { ...answer, status: entry?.state === 'sent' ? 'already-sent' : 'resumed', letter: `notes/${sentBefore.replace(/\.md$/, '')}`, delivery_id: deliveryId, for_library_id: remote.library_id, for_library_card: remote.library_card, postbox };
   }
 
-  const captured = captureVerb(['letters', '--for', options.forSeat, '--library', options.library, '--why', 'for-seat', '--body', envelope.text], workspace, { literal: true });
+  const captured = captureVerb(['letters', '--for', remote.seat, '--library', remote.library_id, '--why', 'for-seat', '--body', envelope.text], workspace, { literal: true });
   if (captured.refusal !== null) refuse(captured.refusal);
   const value = captured.value as Record<string, PsJsonValue>;
   return {

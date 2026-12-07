@@ -1244,6 +1244,7 @@ async function hubEditUnwarned(argv: string[], workspace: string, loadedContent:
       content: parsed.options.get('content') ?? '',
       planId: (parsed.options.get('plan-id') ?? '').trim(),
       contentPath: parsed.options.get('content-path') ?? '',
+      preflightReceipt: parsed.options.get('preflight-receipt'),
       title: parsed.options.get('title') ?? '',
       seat: parsed.options.get('seat'),
       preflight: parsed.flags.has('preflight'),

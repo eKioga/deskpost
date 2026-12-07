@@ -416,7 +416,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
     usage:
       'library hub new <slug> --title <t> [--purpose <p>] [--next-action <a>] [--dev] [--preflight] [--json]; ' +
       'library hub edit <slug> --mode <add-section|append-section|remove-section|remove-page|replace-section|replace-body|check-item|close-item|replace-item|insert-item|new-page> [--title <t>] ' +
-      '[--section <s>] [--subsection <t>] [--match-text <t>] [--occurrence <n>] [--supersedes <t>] [--after <t>] [--content <c> | --content-path <f>] [--page <p>] [--uncheck] [--preflight | [--user-confirmed] --plan-id <id>]; ' +
+      '[--section <s>] [--subsection <t>] [--match-text <t>] [--occurrence <n>] [--supersedes <t>] [--after <t>] [--content <c> | --content-path <f>] [--page <p>] [--preflight-receipt <file>] [--uncheck] [--preflight | [--user-confirmed] --plan-id <id>]; ' +
       'library hub history <slug> <page> [--json]; ' +
       'library hub status <slug> [--json]; ' +
       'library hub notes <slug> [--prefix <text>] [--match <text>] [--json]; ' +
@@ -503,7 +503,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
       // EVERY MODE'S NAMES IN ONE TABLE; `--title` given to a mode but new-page is refused in hubedit.ts, and
       // `--user-confirmed` is accepted on every mode.
       edit: {
-        valued: ['mode', 'section', 'subsection', 'supersedes', 'after', 'occurrence', 'content', 'content-path', 'page', 'title', 'plan-id', 'seat', 'lock-timeout'],
+        valued: ['mode', 'section', 'subsection', 'supersedes', 'after', 'occurrence', 'content', 'content-path', 'page', 'title', 'plan-id', 'seat', 'lock-timeout', 'preflight-receipt'],
         repeatable: ['match-text'],
         boolean: ['uncheck', 'preflight', 'user-confirmed', 'show-sections'],
         positionals: 1,
@@ -589,7 +589,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
   kickoff: {
     summary: "Check a Kickoff file or which queued Kickoff opens first, send a Kickoff on this seat's Hub to a seat in another Library, byte for byte, receive one onto this seat's Hub, or show every builder's run state.",
     // kickoffs/s159 rows 2 and 3 (PLAN-cross-office-build-loop.md steps 2.1 and 2.2); `check`, kickoffs/s174 row 2.
-    usage: 'library kickoff check <file> [--json] [--posted]; library kickoff check --open <id> [--json]; library kickoff next; library kickoff send kickoffs/<id> --library <id-or-card> --for <seat> [--json]; library kickoff receive notes/<letter page> [--json]; library kickoff status [--seat <name>] [--json]',
+    usage: 'library kickoff check <file> [--json] [--posted]; library kickoff check --open <id> [--json]; library kickoff next; library kickoff send kickoffs/<id> --library <id-or-card> --for <seat> [--preflight-receipt <file>] [--json]; library kickoff receive notes/<letter page> [--json]; library kickoff status [--seat <name>] [--json]',
     details: {
       check: [
         "--posted checks a page already posted to a Hub: single-brace time placeholders are literal; without it, draft files need doubled braces.",
@@ -619,7 +619,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
     arguments: {
       check: { boolean: ['posted'], valued: ['open'], positionals: 1 },
       next: { boolean: ['compacted'], valued: ['context'], positionals: 0 },
-      send: { valued: ['library', 'for'], positionals: 1 },
+      send: { valued: ['library', 'for', 'preflight-receipt'], positionals: 1 },
       receive: { positionals: 1 },
       status: { valued: ['seat'], positionals: 0 },
     },

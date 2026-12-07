@@ -357,15 +357,20 @@ export function placeholderProblems(text: string): string[] {
 
 /** Read the primary TRAIN id consistently for lookup and release rules. */
 export function primaryTrainId(text: string): string {
-  const train = /^TRAIN:[ \t]*(.+)$/m.exec(text)?.[1] ?? '';
+  const train = trainHeaderValue(text);
   return (train.split(/[,\s]/)[0] ?? '').replace(/[;]$/, '').replace(/^`(.*)`$/, '$1');
+}
+
+function trainHeaderValue(text: string): string {
+  const line = sectionText(text, 'TRAIN').split('\n', 1)[0] ?? '';
+  return /^TRAIN(?: \([^)]*\))?:[ \t]*(.*)$/.exec(line)?.[1] ?? '';
 }
 
 /** Check the primary TRAIN id and each carried id; trailing register prose is not an id. */
 export function trainProblems(text: string, record: unknown): string[] {
   const r = record as { schema?: unknown; items?: { id?: unknown; status?: unknown }[] } | null;
   if (!r || r.schema !== 1 || !Array.isArray(r.items) || r.items.some(i => !i || typeof i.id !== 'string' || !['open', 'done', 'dropped'].includes(String(i.status))) || new Set(r.items.map(i => i.id)).size !== r.items.length) return ['train register is not a valid schema-1 record'];
-  const train = /^TRAIN:[ \t]*(.+)$/m.exec(text)?.[1] ?? '';
+  const train = trainHeaderValue(text);
   const unquote = (id: string): string => id.replace(/^`(.*)`$/, '$1');
   const primary = primaryTrainId(text);
   const ids = [primary];
@@ -868,11 +873,112 @@ function baseRunSectionWarnings(text: string): string[] {
     .map(number => `New sections: section ${number} appears in a base run before this unit adds it.`);
 }
 
+function rowFields(text: string, fields: RegExp): { row: string; name: string; value: string }[] {
+  const rows = sectionText(text, 'ROWS');
+  const { inside, markers } = fencedLines(rows);
+  const result: { row: string; name: string; value: string }[] = [];
+  let row: string | undefined;
+  for (const [index, line] of rows.split('\n').entries()) {
+    if (inside[index] || markers[index]) continue;
+    row = /^(\d+|S\d+)\. /.exec(line)?.[1] ?? row;
+    const field = fields.exec(line);
+    if (row && field) result.push({ row, name: field[1]!, value: field[2]!.trim() });
+  }
+  return result;
+}
+
+function rowFiles(value: string): string[] {
+  return [...value.matchAll(/`([^`]+)`/g)].filter(match => !match[1]!.includes('<'))
+    .map(match => match[1]!.split('#', 1)[0]!);
+}
+
+export type TrackedDeletionMentions = Readonly<Record<string, readonly { file: string; line: number }[]>>;
+
+function literalRepoPath(file: string): boolean {
+  return !!file && !/^[A-Za-z]:/.test(file) && !/[\\*?<>]/.test(file)
+    && !file.split('/').some(part => !part || part === '.' || part === '..');
+}
+
+function draftChecks(text: string, patterns: readonly string[], mentions?: TrackedDeletionMentions): { problems: string[]; warnings: string[] } {
+  const problems: string[] = [];
+  const live = new Set<string>();
+  const deletions = new Map<string, Set<string>>();
+  const histories = new Map<string, Set<string>>();
+  const ownership = new Map<string, boolean>();
+  const owned = (file: string) => {
+    if (!ownership.has(file)) ownership.set(file, patterns.some(pattern => ownsPatternMatches(pattern, file)));
+    return ownership.get(file);
+  };
+  const remember = (index: Map<string, Set<string>>, row: string, file: string) => {
+    if (!index.has(row)) index.set(row, new Set());
+    index.get(row)!.add(file);
+  };
+  let sawDeletes = false;
+  for (const { row, name, value } of rowFields(text, /^\s*(Files|Deletes|History):\s*(.*)$/)) {
+    if (name === 'Files') {
+      for (const file of rowFiles(value)) {
+        if (owned(file)) live.add(file);
+        // shortcut: skip unowned root-level names until we can distinguish repository files from evidence filenames.
+        else if (file.includes('/')) problems.push(`row ${row} Files: ${file} is outside OWNS PATHS`);
+      }
+    } else if (name === 'Deletes') {
+      sawDeletes = true;
+      if (!/^\x60[^\x60]+\x60(?:\s*,\s*\x60[^\x60]+\x60)*$/.test(value)) {
+        problems.push(`row ${row} Deletes: list literal old paths in backticks, separated by commas`);
+        continue;
+      }
+      for (const [, file] of value.matchAll(/\x60([^\x60]+)\x60/g)) {
+        if (!literalRepoPath(file!)) problems.push(`row ${row} Deletes: ${file} is not a literal repository path`);
+        else if (!owned(file!)) problems.push(`row ${row} Deletes: ${file} is outside OWNS PATHS`);
+        else remember(deletions, row, file!);
+      }
+    } else {
+      const entry = /^\x60([^\x60]+)\x60:[ \t]+\S/.exec(value);
+      if (!entry || !literalRepoPath(entry[1]!)) problems.push(`row ${row} History: use a literal path in backticks followed by a colon and a reason`);
+      else remember(histories, row, entry[1]!);
+    }
+  }
+  if (mentions) {
+    for (const [row, paths] of deletions) {
+      for (const oldPath of paths) {
+        const references = Object.hasOwn(mentions, oldPath) ? mentions[oldPath]! : [];
+        for (const { file, line } of references) {
+          if (!live.has(file) && !histories.get(row)?.has(file)) {
+            problems.push(`row ${row} Deletes: ${oldPath} still appears at ${file}:${line}; name the live file in Files or give a History reason`);
+          }
+        }
+      }
+    }
+  }
+  const { inside, markers } = fencedLines(text);
+  const headings = new Set(sectionStarts(text).map(start => start.line));
+  let tools = false;
+  for (const [index, line] of text.split(/\r?\n/).entries()) {
+    if (inside[index] || markers[index] || !line.trim() || headings.has(index)) tools = false;
+    if (inside[index] || markers[index]) continue;
+    if (line.startsWith('INPUT:')) {
+      tools = false;
+      if (!/^INPUT:[ \t]+(?:`[^`\n]+`|[^\s`]+)[ \t]+[a-z][a-z0-9-]*[ \t]+sha256[ \t]+[a-f0-9]{64}[ \t]*$/i.test(line)) {
+        problems.push(`line ${index + 1} INPUT: use one artifact path, platform and sha256 <64 hex>`);
+      }
+    } else if (/^TOOLS:/.test(line)) {
+      tools = true;
+      if (line.trim() !== 'TOOLS:') problems.push(`line ${index + 1} TOOLS: put each probe on its own line`);
+    } else if (tools) {
+      const probe = line.trim().replace(/^- /, '');
+      if (!/^[a-z][a-z0-9-]*(?:\s|$)/i.test(probe) || /[|<>;&`]|\$\(/.test(probe)) {
+        problems.push(`line ${index + 1} TOOLS: use one probe name and plain arguments, with no shell syntax`);
+      }
+    }
+  }
+  return { problems, warnings: sawDeletes && !mentions ? ['Deletes: tracked mentions were not searched'] : [] };
+}
+
 /** The tool and both posting paths share this verdict. Received pages skip names; a bare tool warns when it has names. */
 export function kickoffVerdict(
   text: string,
   options: { adrFiles: readonly string[]; train?: { record: unknown }; placeholders?: boolean; postedHint?: boolean; names?: boolean; missingAdrs?: 'refuse' | 'warn'; resolveName?: (name: string) => NameResolution; covers?: Record<string, readonly string[]>; areas?: KickoffAreas;
-    numbering?: KickoffNumbering | { unreadable: string }; newPathMapped?: (file: string) => boolean },
+    numbering?: KickoffNumbering | { unreadable: string }; newPathMapped?: (file: string) => boolean; trackedDeletionMentions?: TrackedDeletionMentions },
 ): { problems: string[]; warnings: string[]; sectionCount: number; sectionNames: string[] } {
   const names = options.names === false ? [] : kickoffNames(text);
   const nameProblems = options.resolveName ? names.flatMap(({ name, line }) => {
@@ -882,10 +988,13 @@ export function kickoffVerdict(
     } catch (error) { return ['line ' + line + ': page ' + name + ' is unreadable: ' + String(error)]; }
   }) : [];
   const { unclosed } = fencedLines(text);
+  const ownership = ownsPaths(text);
+  const draft = draftChecks(text, ownership.patterns, options.trackedDeletionMentions);
   const problems = [
     ...(unclosed === null ? [] : [`unclosed code fence at line ${unclosed}`]),
     ...describeProblems(checkKickoff(text)),
-    ...ownsPaths(text).problems,
+    ...ownership.problems,
+    ...draft.problems,
     ...nameProblems,
     ...requiredReadProblems(text),
     ...describeMissingAdrs(missingAdrs(text, options.adrFiles).filter(adr => options.missingAdrs !== 'warn' || adr.startsWith('new ')), options.adrFiles),
@@ -900,7 +1009,8 @@ export function kickoffVerdict(
     ...(options.train ? trainProblems(text, options.train.record) : []),
   ];
   const warnings = [
-    ...ownsPaths(text).patterns.filter(pattern => pattern.includes('*') && pattern.split('/').includes('fixtures')).map(pattern =>
+    ...draft.warnings,
+    ...ownership.patterns.filter(pattern => pattern.includes('*') && pattern.split('/').includes('fixtures')).map(pattern =>
       `OWNS PATHS ${pattern} covers a fixtures folder: sensitive-named fixtures under it are accepted; the handback names each one`),
     ...(options.missingAdrs === 'warn' ? missingAdrs(text, options.adrFiles).filter(adr => !adr.startsWith('new ')).map(adr =>
       `names ${adr}, which this installed release does not have (its docs/adr/ ends at ADR-${String(highestAdr(options.adrFiles)).padStart(4, '0')}); the source check, node tools/kickoff-check.mts in the build checkout, decides`) : []),
@@ -911,8 +1021,8 @@ export function kickoffVerdict(
     ...newActionWarnings(text),
     ...baseRunSectionWarnings(text),
     ...(options.covers ? pinnedSectionWarnings(text, options.covers) : []),
-    ...(options.newPathMapped && !ownsPaths(text).patterns.includes('tools/check-map.json')
-      ? ownsPaths(text).patterns.filter(file => file !== 'none' && !/^<[^<>]+>$/.test(file) && !file.includes('*') && !/^(?:kernel|tools|\.githooks)\//.test(file) && !options.newPathMapped!(file))
+    ...(options.newPathMapped && !ownership.patterns.includes('tools/check-map.json')
+      ? ownership.patterns.filter(file => file !== 'none' && !/^<[^<>]+>$/.test(file) && !file.includes('*') && !/^(?:kernel|tools|\.githooks)\//.test(file) && !options.newPathMapped!(file))
         .map(file => `OWNS PATHS: unmapped new path ${file}; own tools/check-map.json and add its covering checks`) : []),
     ...newSectionNumbers(text).filter(number => options.covers && Object.hasOwn(options.covers, String(number)))
       .map(number => `New sections: section ${number} is taken at the base; choose a free section number`),

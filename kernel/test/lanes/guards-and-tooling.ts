@@ -133,6 +133,11 @@ if (selected(1992)) await section1992();
 if (selected(1977) && prerequisite(1977, () => !isCompiled(), 'requires the source release preparation and Git')) await section1977();
 if (selected(1978) && prerequisite(1978, () => !isCompiled(), 'requires the source release proof runners')) await section1978();
 if (selected(1979) && prerequisite(1979, () => !isCompiled(), 'requires source release tools and real Git')) await section1979();
+if (selected(1981) && prerequisite(1981, () => !isCompiled(), 'requires source release tools and real Git')) await section1981();
+if (selected(1982) && prerequisite(1982, () => !isCompiled(), 'requires source release tools and real Git')) await section1982();
+if (selected(1983) && prerequisite(1983, () => !isCompiled(), 'requires source release tools and real Git')) await section1983();
+if (selected(1984) && prerequisite(1984, () => !isCompiled(), 'requires source release tools and real Git')) await section1984();
+if (selected(1985) && prerequisite(1985, () => !isCompiled(), 'requires source release tools and real Git')) await section1985();
 }
 
 // --- 1800. A lane section runs inside the real suite: its failing check fails the suite, a lane-only selection counts its
@@ -6478,7 +6483,7 @@ async function section1978(): Promise<void> {
 }
 
 // --- 1979. Archive identity rebuilds the reviewed commit and compares the held executables. ---
-async function section1979(): Promise<void> {
+async function section1979(phaseCase?: number): Promise<void> {
   const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
   const { pathToFileURL } = await import('node:url');
   const { execFileSync, spawnSync } = await import('node:child_process');
@@ -6488,12 +6493,17 @@ async function section1979(): Promise<void> {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'archive-identity-')));
   const source = path.join(root, 'source'), previous = path.join(root, 'previous'), built = path.join(root, 'built');
   const fixtureHome = path.join(root, 'home'), scanner = path.join(root, 'gitleaks');
+  const scannerName = process.platform === 'win32' ? 'gitleaks.exe' : 'gitleaks';
+  const scannerPathFolder = path.join(root, 'path-bin');
+  const pathScanner = path.join(scannerPathFolder, scannerName);
   const preload = path.join(root, 'preload.mjs'), compiler = path.join(root, 'compiler.mjs'), runner = path.join(root, 'prepare.mjs');
   const version = '9.9.9', targets = ['win-x64', 'linux-x64', 'linux-arm64'];
   const archive = 'deskpost-' + version + '-win-x64.zip';
   const receiptFile = path.join(root, 'receipt.json');
   const marker = 'fixture-hidden-rebuild-output'; // gitleaks:allow (a value this test plants)
   const env = { ...repositoryNeutralEnv(), HOME: fixtureHome, USERPROFILE: fixtureHome, DESKPOST_GITLEAKS: scanner,
+    GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
+    GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
     NODE_OPTIONS: '--import=' + pathToFileURL(preload).href, ARCHIVE_FIXTURE_MODE: '' };
   const git = (cwd: string, ...args: string[]) => {
     const config = ['-c', 'core.autocrlf=false', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgSign=false'];
@@ -6506,6 +6516,7 @@ async function section1979(): Promise<void> {
   };
   try {
     put(root, 'gitleaks', '');
+    if (phaseCase === 1981) put(scannerPathFolder, scannerName, 'fixture scanner bytes');
     put(fixtureHome, '.library/identity-denylist.txt', marker + '\n');
     put(root, 'settings/.claude/.library-project', 'fixture-deployment-value\n'); // gitleaks:allow (a value this test plants)
     put(root, 'compiler.mjs', [
@@ -6530,6 +6541,13 @@ async function section1979(): Promise<void> {
       "const spawn = child.spawnSync, node = realpathSync.native(process.execPath);",
       "const done = stdout => ({ pid: 0, status: 0, signal: null, output: [null, stdout, ''], stdout, stderr: '' });",
       "child.spawnSync = (command, args, options) => {",
+      ...(phaseCase === 1981 ? [
+        "  if (process.env.ARCHIVE_FIXTURE_MODE === 'phase-path-scanner' &&",
+        "      (command === " + JSON.stringify(pathScanner) + " || command === 'gitleaks')) {",
+        "    console.log('fixture scanner spawn ' + JSON.stringify([args[0], command]));",
+        "    return done(args[0] === 'version' ? '8.30.2' : 'no leaks found');",
+        "  }",
+      ] : []),
       "  if (command === process.env.DESKPOST_GITLEAKS) return done(args[0] === 'version' ? '8.30.2' : 'no leaks found');",
       "  if (command === 'bun' || (command === node && ['--version', 'build'].includes(args[0])))",
       "    return spawn(node, [" + JSON.stringify(compiler) + ", ...args], options);",
@@ -6563,14 +6581,6 @@ async function section1979(): Promise<void> {
     const commit = git(source, 'rev-parse', 'HEAD');
     const launch = (script: string, args: string[], mode = '') =>
       spawnSync(process.execPath, [script, ...args], { cwd: root, env: { ...env, ARCHIVE_FIXTURE_MODE: mode }, encoding: 'utf8' });
-    const build = launch(path.join(PROGRAM_ROOT, 'tools/build-release.ts'),
-      ['--source-root', source, '--destination', built, '--bun', fs.realpathSync.native(process.execPath), '--target', targets.join(','), '--json']);
-    if (build.status !== 0) throw Error('1979: fixture build failed: ' + build.stderr);
-    const receipt = JSON.parse(build.stdout);
-    equal(receipt.source_commit, commit, '1979: the build receipt names the source commit');
-    same(receipt.targets, targets, '1979: the build receipt lists all targets');
-    same(receipt.toolchain, { node: process.version, bun: '1.4.4' }, '1979: the build records the toolchain');
-    equal(fs.readdirSync(built).length, 10, '1979: the receipt is separate from the ten release files');
     const empty = path.join(root, 'empty.zip');
     writeReleaseZip(empty, archive.slice(0, -4), root, [], 'bin/library.exe');
     put(root, 'prepare.mjs', [
@@ -6585,16 +6595,40 @@ async function section1979(): Promise<void> {
       "const done = stdout => ({ pid: 0, status: 0, signal: null, output: [null, stdout, ''], stdout, stderr: '' });",
       "const archive = " + JSON.stringify(archive) + ", empty = " + JSON.stringify(empty) + ";",
       "const seams = {",
+      "  build: (argv, options) => {",
+      "    console.log('fixture first build');",
+      "    if (process.env.PHASE_FIXTURE_BUILD) {",
+      "      const proved = process.env.PHASE_FIXTURE_BUILD;",
+      "      fs.cpSync(path.join(proved, 'rel'), argv[argv.indexOf('--destination') + 1], { recursive: true });",
+      "      const { result } = JSON.parse(fs.readFileSync(path.join(proved, 'build-record.json'), 'utf8'));",
+      "      return done(JSON.stringify(result));",
+      "    }",
+      "    return spawnSync(process.execPath, argv, options);",
+      "  },",
+      "  beforeTransaction: pub => {",
+      "    if (mode === 'move-main') {",
+      "      const changed = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', 'update-ref', 'refs/heads/main', 'HEAD^'], { cwd: pub });",
+      "      if (changed.status !== 0) throw Error('fixture could not move main');",
+      "    }",
+      "  },",
+      "  afterTransaction: () => { if (mode === 'readback-fails') throw Error('fixture readback'); },",
       "  rebuild: (argv, options) => {",
+      "    if (mode.startsWith('phase-')) console.log('fixture rebuild ' + options.cwd);",
       "    const ran = spawnSync(process.execPath, argv, options);",
       "    if (mode === 'missing-rebuilt' && ran.status === 0)",
       "      fs.copyFileSync(empty, path.join(argv[argv.indexOf('--destination') + 1], archive));",
       "    if (mode === 'private') ran.stderr += " + JSON.stringify(marker) + ";",
       "    return ran;",
       "  },",
-      "  windowsLaunch: () => done(" + JSON.stringify(formatProofReceipt('Windows', '9.9.8', version)) + "),",
+      "  windowsLaunch: (argv, options) => {",
+      "    if (mode.startsWith('phase-')) console.log('fixture Windows proof ' + options.cwd);",
+      "    if (mode === 'phase-fail') return { ...done(''), status: 1 };",
+      "    if (mode === 'phase-previous-change') fs.appendFileSync(path.join(arg('--previous'), 'rel/SHA256SUMS'), 'changed');",
+      "    return done(" + JSON.stringify(formatProofReceipt('Windows', '9.9.8', version)) + ");",
+      "  },",
       "  wslLaunch: argv => done(argv[5] === 'mktemp' ? '/tmp/deskpost-proof.fixture\\n' :",
-      "    argv[6]?.endsWith('/tools/test-built-release.ts') ? " + JSON.stringify(formatProofReceipt('Linux', '9.9.8', version)) + " : ''),",
+      "    argv[6]?.endsWith('/tools/test-built-release.ts') ? (mode.startsWith('phase-') && console.log('fixture Linux proof'), " +
+        JSON.stringify(formatProofReceipt('Linux', '9.9.8', version)) + ") : ''),",
       "};",
       "if (mode === 'missing-judged' || mode === 'missing-rebuilt') {",
       "  const release = arg('--built-release'), receiptFile = arg('--build-receipt');",
@@ -6616,6 +6650,294 @@ async function section1979(): Promise<void> {
       "  process.exitCode = main(args, seams);",
       "}",
     ].join('\n'));
+    if (phaseCase !== undefined) {
+      const { createHash } = await import('node:crypto');
+      const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+      const previousPub = path.join(previous, 'pub');
+      git(previousPub, 'remote', 'add', 'origin', previousPub);
+      const tag = 'v' + version, mainRef = 'refs/heads/main', releaseRef = 'refs/releases/' + tag;
+      const settings = path.join(root, 'settings'), deployment = path.join(settings, '.claude/.library-project');
+      const prior = git(previousPub, 'rev-parse', 'HEAD');
+      const workFolder = () => {
+        const work = fs.mkdtempSync(path.join(root, 'phase-'));
+        put(work, 'pub-commit.txt', 'Fixture release notes\n');
+        put(work, 'pub-tag.txt', 'Fixture tag notes\n');
+        return work;
+      };
+      const run = (work: string, flags: string[], mode = 'phase-pass', overrides: Record<string, string> = {}, sameBuild = '') => {
+        const args = { '--version': version, '--previous': previous, '--checkout': source, '--commit': commit,
+          '--work': work, '--library': settings, ...overrides };
+        const date = mode === 'phase-different-identity' ? '2004-02-01T00:00:00Z' : '2003-01-01T00:00:00Z';
+        const phaseEnv: NodeJS.ProcessEnv = { ...env };
+        if (mode === 'phase-path-scanner') {
+          delete phaseEnv.DESKPOST_GITLEAKS;
+          const pathKey = Object.keys(phaseEnv).find(key => key.toUpperCase() === 'PATH') ?? 'PATH';
+          phaseEnv[pathKey] = [scannerPathFolder, phaseEnv[pathKey] ?? ''].join(path.delimiter);
+          phaseEnv.ARCHIVE_FIXTURE_MODE = mode;
+        }
+        return spawnSync(process.execPath, [runner, mode, ...Object.entries(args).flat(), ...flags], {
+          cwd: root, env: { ...phaseEnv, PHASE_FIXTURE_BUILD: sameBuild, GIT_AUTHOR_NAME: 'Another', GIT_COMMITTER_NAME: 'Another', GIT_AUTHOR_EMAIL: 'another@example.invalid',
+            GIT_COMMITTER_EMAIL: 'another@example.invalid', GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date }, encoding: 'utf8',
+        });
+      };
+      const keep = ['--phase', 'build-and-prove'];
+      const proofFile = (work: string) => path.join(work, 'proof-receipt.json');
+      const buildFile = (work: string) => path.join(work, 'build-record.json');
+      const pubOf = (work: string) => path.join(work, 'pub');
+      const refs = (work: string) => git(pubOf(work), 'for-each-ref', '--format=%(refname)', 'refs/tags', 'refs/releases');
+      const digest = (work: string) => hash(fs.readFileSync(proofFile(work)));
+      const finalize = (anchor: string) => ['--phase', 'finalize', '--receipt-sha256', anchor];
+      const noRef = (work: string, got: ReturnType<typeof run>, reason: RegExp) => {
+        check(got.status === 1 && reason.test(got.stderr) && !got.stdout.includes('READY:'),
+          'release phase refusal: ' + reason + ' ' + got.stdout + got.stderr);
+        equal(refs(work), '', 'the refusal leaves neither ref');
+      };
+      const provedWork = (mode = 'phase-pass') => {
+        const work = workFolder(), got = run(work, keep, mode);
+        if (got.status !== 0) throw Error(got.stdout + got.stderr);
+        return work;
+      };
+      const roster = (work: string) => fs.readdirSync(work, { recursive: true, withFileTypes: true })
+        .filter(entry => entry.isFile()).map(entry => {
+          const file = path.join(entry.parentPath, entry.name);
+          return [path.relative(work, file), hash(fs.readFileSync(file))];
+        }).sort();
+
+      if (phaseCase === 1981) {
+        const traced = workFolder(), scanRun = run(traced, keep, 'phase-path-scanner');
+        check(scanRun.status === 0, '1981: preparation with the PATH scanner fixture succeeds: ' + scanRun.stderr);
+        const spawnPrefix = 'fixture scanner spawn ';
+        const scannerCalls = scanRun.stdout.split(/\r?\n/).filter(line => line.startsWith(spawnPrefix))
+          .map(line => JSON.parse(line.slice(spawnPrefix.length)));
+        same(scannerCalls, ['version', 'detect', 'git', 'detect'].map(operation => [operation, pathScanner]),
+          '1981: each scanner launch receives the PATH scanner absolute path');
+        const scanTerms = { deny: [marker], allow: [], values: [fs.readFileSync(deployment, 'utf8').trim()] };
+        const fingerprint = hash(Buffer.from(JSON.stringify([
+          scanTerms, fs.realpathSync.native(pathScanner), hash(fs.readFileSync(pathScanner)), '8.30.2',
+        ])));
+        const scanReceipt = JSON.parse(fs.readFileSync(proofFile(traced), 'utf8'));
+        equal(scanReceipt.scanInputs, fingerprint, '1981: the receipt fingerprint binds the scanner used at spawn');
+
+        const work = workFolder(), prepared = run(work, keep);
+        check(prepared.status === 0 && prepared.stdout.includes('proof receipt sha256 ' + digest(work)) &&
+          !prepared.stdout.includes('READY:') && refs(work) === '', '1981: build-and-prove stops with an anchored receipt before refs');
+        const history = JSON.parse(fs.readFileSync(proofFile(work), 'utf8'));
+        const original = JSON.parse(fs.readFileSync(buildFile(work), 'utf8'));
+        same(history.toolchain, original.result.toolchain, '1981: the receipt binds the recorded toolchain');
+        equal(history.proofs.length, 2, '1981: both proof verdicts are recorded');
+        check(prepared.stdout.includes('fixture first build') && prepared.stdout.includes('fixture rebuild') &&
+          prepared.stdout.includes('fixture Windows proof') && prepared.stdout.includes('fixture Linux proof'), '1981: every build and proof ran');
+        const anchor = digest(work), retry = [...keep, '--receipt-sha256', anchor];
+        const provedFiles = roster(work);
+        const alreadyProved = run(work, retry);
+        check(alreadyProved.status === 0 && alreadyProved.stdout.includes('already proved'), '1981: the anchored proved-only retry succeeds');
+        same(roster(work), provedFiles, '1981: the proved-only retry leaves all files unchanged');
+        const finished = run(work, finalize(digest(work)), 'phase-different-identity');
+        check(finished.status === 0 && finished.stdout.includes('READY:') && !finished.stdout.includes('fixture '),
+          '1981: finalize reaches READY without building or proving: ' + finished.stderr);
+        const finalizedFiles = roster(work), tagRef = 'refs/tags/' + tag;
+        const releaseRefs = () => git(pubOf(work), 'for-each-ref', '--format=%(refname) %(objectname)', tagRef, releaseRef);
+        const finalizedRefs = releaseRefs();
+        for (const flags of [retry, finalize(anchor)]) {
+          const refused = run(work, flags);
+          check(refused.status === 1 && refused.stderr.includes(tagRef) && refused.stderr.includes(releaseRef) &&
+            refused.stderr.includes('already exist(s)') && !refused.stdout.includes('already proved'),
+            '1981: ' + flags[1] + ' names the existing release refs: ' + refused.stdout + refused.stderr);
+          same(roster(work), finalizedFiles, '1981: the refusal leaves all files unchanged');
+          equal(releaseRefs(), finalizedRefs, '1981: the refusal preserves both release refs');
+        }
+        const combined = workFolder(), implicit = run(combined, [], 'phase-pass', {}, work);
+        check(implicit.status === 0 && implicit.stdout.includes('READY:'), '1981: the existing command still reaches READY: ' + implicit.stderr);
+        for (const ref of [releaseRef, 'refs/tags/' + tag]) {
+          equal(git(pubOf(work), 'rev-parse', ref), git(pubOf(combined), 'rev-parse', ref), '1981: both routes produce the same ref object ' + ref);
+        }
+        const identity = (ref: string) => git(pubOf(work), 'show', '-s', '--format=%an <%ae> %aI%n%cn <%ce> %cI', ref);
+        equal(identity(releaseRef), identity(mainRef), '1981: the release commit copies the public commit identity and dates');
+        const tagObject = git(pubOf(work), 'cat-file', 'tag', tag).replaceAll('\r\n', '\n');
+        const { name, email, date } = history.publicCommit.committer;
+        check(tagObject.includes('\ntagger ' + name + ' <' + email + '> ' + date + '\n') &&
+          tagObject.endsWith('\n\nFixture tag notes') && !tagObject.includes('another@example.invalid'),
+          '1981: the tag keeps the proved identity, date and note');
+        for (const option of [['--dry-run'], ['--built-release', root], ['--build-receipt', proofFile(work)]]) {
+          const refused = run(workFolder(), [...keep, ...option]);
+          check(refused.status === 1 && /--phase cannot be used/.test(refused.stderr), '1981: phase refuses ' + option[0]);
+        }
+      }
+
+      if (phaseCase === 1982) {
+        const work = provedWork(), anchor = digest(work), pub = pubOf(work);
+        const replace = (file: string, changed: Buffer) => {
+          const original = fs.readFileSync(file);
+          fs.writeFileSync(file, changed);
+          return () => fs.writeFileSync(file, original);
+        };
+        const snap = path.join(work, 'snap'), priorSums = path.join(previous, 'rel/SHA256SUMS');
+        for (const [file, reason] of [[proofFile(work), /receipt does not match/], [path.join(work, 'pub-commit.txt'), /pub-commit.txt differs/],
+          [path.join(work, 'pub-tag.txt'), /pub-tag.txt differs/], [path.join(snap, 'install.sh'), /install.sh changed/],
+          [priorSums, /previous release changed/]] as const) {
+          const restore = replace(file, Buffer.from('fixture alternate bytes'));
+          noRef(work, run(work, finalize(anchor)), reason);
+          restore();
+        }
+        const denylist = path.join(fixtureHome, '.library/identity-denylist.txt');
+        for (const file of [deployment, denylist, scanner]) {
+          const change = 'alternate-fixture-scan-input';
+          const restore = replace(file, Buffer.from(change + '\n'));
+          const got = run(work, finalize(anchor));
+          noRef(work, got, /scan inputs changed/);
+          check(!got.stderr.includes(change), '1982: changed scan inputs stay private');
+          restore();
+        }
+        const extra = path.join(snap, 'extra.txt');
+        fs.writeFileSync(extra, 'extra');
+        noRef(work, run(work, finalize(anchor)), /snapshot changed/);
+        fs.unlinkSync(extra);
+        const removed = path.join(snap, 'install.sh'), held = fs.readFileSync(removed);
+        fs.unlinkSync(removed);
+        noRef(work, run(work, finalize(anchor)), /snapshot changed/);
+        fs.writeFileSync(removed, held);
+        noRef(work, run(work, finalize('0'.repeat(64))), /receipt does not match/);
+        noRef(work, run(work, finalize(anchor), 'phase-pass', { '--commit': '0'.repeat(40) }), /--commit differs/);
+        noRef(work, run(work, finalize(anchor), 'phase-pass', { '--version': '9.9.8' }), /--version differs/);
+        const publicHead = git(pub, 'rev-parse', 'HEAD');
+        git(pub, 'update-ref', '--no-deref', 'HEAD', publicHead);
+        git(pub, 'update-ref', mainRef, prior);
+        noRef(work, run(work, finalize(anchor)), /public main/);
+        git(pub, 'update-ref', mainRef, publicHead);
+        git(pub, 'update-ref', '--no-deref', 'HEAD', prior);
+        noRef(work, run(work, finalize(anchor)), /public HEAD/);
+        git(pub, 'symbolic-ref', 'HEAD', mainRef);
+        git(pub, 'replace', publicHead, prior);
+        noRef(work, run(work, finalize(anchor)), /replacement ref/);
+        git(pub, 'replace', '-d', publicHead);
+        git(source, 'commit', '--allow-empty', '-qm', 'Another candidate');
+        noRef(work, run(work, finalize(anchor)), /candidate checkout HEAD/);
+        git(source, 'reset', '--hard', commit);
+        const copy = path.join(root, 'copy');
+        fs.cpSync(work, copy, { recursive: true });
+        noRef(copy, run(copy, finalize(anchor)), /recorded destination/);
+        const hidden = path.join(work, 'held-pub');
+        fs.renameSync(pub, hidden);
+        put(pub, '.git', 'gitdir: ../held-pub/.git\n');
+        const redirect = run(work, finalize(anchor));
+        check(redirect.status === 1 && /redirected/.test(redirect.stderr), '1982: a redirected Git directory refuses');
+        fs.unlinkSync(path.join(pub, '.git'));
+        fs.rmdirSync(pub);
+        fs.renameSync(hidden, pub);
+        const nested = run(work, finalize(anchor), 'phase-pass', { '--work': path.join(source, 'work') });
+        check(nested.status === 1 && /overlaps the checkout/.test(nested.stderr), '1982: overlap with the candidate refuses');
+        const nearPrior = run(work, finalize(anchor), 'phase-pass', { '--work': path.join(previous, 'work') });
+        check(nearPrior.status === 1 && /overlaps the previous release/.test(nearPrior.stderr), '1982: overlap with the previous release refuses');
+        const changeProof = replace(proofFile(work), Buffer.from('{}'));
+        const changeArtifact = replace(removed, Buffer.from('alternate artifact'));
+        noRef(work, run(work, finalize(anchor)), /receipt does not match/);
+        changeArtifact();
+        changeProof();
+      }
+
+      if (phaseCase === 1983) {
+        const work = provedWork(), pub = pubOf(work), anchor = digest(work);
+        const hook = path.join(pub, '.git/hooks/reference-transaction');
+        const hookMarker = path.join(pub, '.git/hook-marker');
+        put(pub, '.git/hooks/reference-transaction', '#!/bin/sh\nprintf invoked > "' +
+          hookMarker.split(path.sep).join('/') + '"\nexit 1\n');
+        fs.chmodSync(hook, 0o755);
+        const racing = run(work, finalize(anchor), 'move-main');
+        noRef(work, racing, /git update-ref failed/);
+        const original = JSON.parse(fs.readFileSync(proofFile(work), 'utf8'));
+        git(pub, '-c', 'core.hooksPath=/dev/null', 'update-ref', mainRef, original.publicCommit.id, prior);
+        const lookupProbe = path.join(pub, 'git.exe');
+        if (process.platform === 'win32') fs.writeFileSync(lookupProbe, '');
+        const withDefaultHook = run(work, finalize(anchor));
+        if (process.platform === 'win32') fs.unlinkSync(lookupProbe);
+        check(withDefaultHook.status === 0 && withDefaultHook.stdout.includes('READY:') && !fs.existsSync(hookMarker),
+          '1983: the default hook does not run during a successful transaction: ' + withDefaultHook.stderr);
+        for (const ref of ['refs/tags/' + tag, releaseRef]) git(pub, '-c', 'core.hooksPath=/dev/null', 'update-ref', '-d', ref);
+        fs.unlinkSync(hook);
+        const inertHook = path.join(pub, 'configured-hooks/reference-transaction');
+        put(pub, 'configured-hooks/reference-transaction', '#!/bin/sh\nexit 1\n');
+        fs.chmodSync(inertHook, 0o755);
+        git(pub, 'config', 'core.hooksPath', path.dirname(inertHook));
+        git(pub, 'config', 'user.name', 'Different Configured Author');
+        git(pub, 'config', 'commit.gpgSign', 'true');
+        const got = run(work, finalize(anchor));
+        check(got.status === 0 && got.stdout.includes('READY:'), '1983: local hook and configuration cannot change finalize: ' + got.stderr);
+        check(!git(pub, 'cat-file', 'commit', releaseRef).includes('Different Configured Author'), '1983: local identity was ignored');
+      }
+
+      if (phaseCase === 1984) {
+        const work = workFolder(), failed = run(work, keep, 'phase-fail');
+        check(failed.status === 1 && fs.existsSync(buildFile(work)) && !fs.existsSync(proofFile(work)),
+          '1984: a failed proof leaves the build record and no proof receipt');
+        const history = JSON.parse(fs.readFileSync(buildFile(work), 'utf8'));
+        history.result.byte_audit = marker;
+        fs.writeFileSync(buildFile(work), JSON.stringify(history));
+        const retry = run(work, keep);
+        check(retry.status === 0 && /build reused/.test(retry.stdout) && !/fixture first build/.test(retry.stdout) &&
+          ["fixture rebuild", "fixture Windows proof", "fixture Linux proof"].every(line => retry.stdout.includes(line)) &&
+          retry.stdout.includes('attempt-'), '1984: resume reuses the build and runs the proofs in fresh folders: ' + retry.stdout + retry.stderr);
+        check(!(retry.stdout + retry.stderr).includes(marker), '1984: resumed build history cannot print private text');
+        const before = roster(work), anchor = digest(work);
+        const already = run(work, [...keep, '--receipt-sha256', anchor]);
+        check(already.status === 0 && /already proved/.test(already.stdout), '1984: the external anchor verifies a completed folder');
+        same(roster(work), before, '1984: already proved changes no bytes');
+        noRef(work, run(work, keep), /external --receipt-sha256/);
+        noRef(work, run(work, [...keep, '--receipt-sha256', '1'.repeat(64)]), /receipt does not match/);
+        put(work, 'pub-tag.txt', 'changed\n');
+        noRef(work, run(work, [...keep, '--receipt-sha256', anchor]), /pub-tag.txt differs/);
+
+        const unfinished = workFolder();
+        equal(run(unfinished, keep, 'phase-fail').status, 1, '1984: a second unfinished fixture reaches the proof');
+        const original = fs.readFileSync(buildFile(unfinished));
+        fs.writeFileSync(buildFile(unfinished), '{}');
+        let unchanged = roster(unfinished);
+        noRef(unfinished, run(unfinished, keep), /build record.*start a fresh preparation/);
+        same(roster(unfinished), unchanged, '1984: an invalid build record leaves the folder untouched');
+        fs.writeFileSync(buildFile(unfinished), original);
+        const wrongToolchain = JSON.parse(original.toString('utf8'));
+        wrongToolchain.result.toolchain.node = 'fixture alternate Node version';
+        fs.writeFileSync(buildFile(unfinished), JSON.stringify(wrongToolchain));
+        unchanged = roster(unfinished);
+        noRef(unfinished, run(unfinished, keep), /toolchain.*start a fresh preparation/);
+        same(roster(unfinished), unchanged, '1984: an unverifiable toolchain leaves the folder untouched');
+        fs.writeFileSync(buildFile(unfinished), original);
+        const pub = pubOf(unfinished), head = git(pub, 'rev-parse', 'HEAD'), tree = git(pub, 'rev-parse', 'HEAD^{tree}');
+        const wrongParent = git(pub, 'commit-tree', tree, '-p', head, '-F', path.join(unfinished, 'pub-commit.txt'));
+        git(pub, 'update-ref', mainRef, wrongParent, head);
+        unchanged = roster(unfinished);
+        noRef(unfinished, run(unfinished, keep), /parent.*start a fresh preparation/);
+        same(roster(unfinished), unchanged, '1984: a parent mismatch leaves the folder untouched');
+      }
+
+      if (phaseCase === 1985) {
+        const dry = workFolder(), rehearsal = run(dry, ['--dry-run']);
+        check(rehearsal.status === 0 && rehearsal.stdout.trimEnd().endsWith('dry run complete: every check passed; no tag or release ref was made'),
+          '1985: dry run keeps its completion line: ' + rehearsal.stderr);
+        check(!fs.existsSync(proofFile(dry)) && !fs.existsSync(buildFile(dry)), '1985: dry run writes neither record');
+        noRef(dry, run(dry, finalize('0'.repeat(64))), /no proof receipt/);
+        const sums = path.join(previous, 'rel/SHA256SUMS'), original = fs.readFileSync(sums);
+        const work = provedWork('phase-previous-change'), anchor = digest(work);
+        const saved = JSON.parse(fs.readFileSync(proofFile(work), 'utf8'));
+        equal(saved.previousFiles.SHA256SUMS, hash(original), '1985: the manifest comes from the buffers the runners were given');
+        noRef(work, run(work, finalize(anchor)), /previous release changed/);
+        fs.writeFileSync(sums, original);
+        const got = run(work, finalize(anchor), 'readback-fails');
+        check(got.status === 1 && /refs made, read-back failed/.test(got.stderr) && refs(work).includes(releaseRef),
+          '1985: a read-back failure preserves the distinct outcome');
+        const unchanged = roster(work), again = run(work, finalize(anchor));
+        check(again.status === 1 && /already exist/.test(again.stderr), '1985: a second finalization refuses to replace refs');
+        same(roster(work), unchanged, '1985: a repeated finalization changes no bytes');
+      }
+      return;
+    }
+    const build = launch(path.join(PROGRAM_ROOT, 'tools/build-release.ts'),
+      ['--source-root', source, '--destination', built, '--bun', fs.realpathSync.native(process.execPath), '--target', targets.join(','), '--json']);
+    if (build.status !== 0) throw Error('1979: fixture build failed: ' + build.stderr);
+    const receipt = JSON.parse(build.stdout);
+    equal(receipt.source_commit, commit, '1979: the build receipt names the source commit');
+    same(receipt.targets, targets, '1979: the build receipt lists all targets');
+    same(receipt.toolchain, { node: process.version, bun: '1.4.4' }, '1979: the build records the toolchain');
+    equal(fs.readdirSync(built).length, 10, '1979: the receipt is separate from the ten release files');
     const run = (mode: string, saved: unknown) => {
       const work = fs.mkdtempSync(path.join(root, 'work-'));
       put(work, 'pub-commit.txt', 'Fixture release notes\n');
@@ -6666,4 +6988,29 @@ async function section1979(): Promise<void> {
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+}
+
+// --- 1981. One command or two phases produce the same verified refs. ---
+async function section1981(): Promise<void> {
+  await section1979(1981);
+}
+
+// --- 1982. Finalize refuses changed inputs and destinations. ---
+async function section1982(): Promise<void> {
+  await section1979(1982);
+}
+
+// --- 1983. Finalize ignores local hooks and fixes main in the ref transaction. ---
+async function section1983(): Promise<void> {
+  await section1979(1983);
+}
+
+// --- 1984. Preparation reuses only supported builds and anchored proofs. ---
+async function section1984(): Promise<void> {
+  await section1979(1984);
+}
+
+// --- 1985. The receipt binds the previous proof bytes, and finalization has a distinct read-back outcome. ---
+async function section1985(): Promise<void> {
+  await section1979(1985);
 }

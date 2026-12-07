@@ -188,8 +188,9 @@ _Avoid_: forwarded, assigned, replied
 
 **Ring** (a letter):
 The one message a writer sends an open recipient right after writing a letter, naming the letter and
-nothing else to act on. Mandatory when the recipient has a `message_name`; never acknowledged, and
-never resent when held or denied (ADR-0071).
+nothing else to act on. Mandatory for an open recipient in this Library. Use the Claude Code seat's
+`message_name` between Claude Code sessions and Orca mail for a ring to or from a Codex seat in Orca.
+Send the ring once. The recipient answers or closes the letter itself (ADR-0071).
 _Avoid_: notification, ping, reminder
 
 **Letters close** (`deskpost letters close`):

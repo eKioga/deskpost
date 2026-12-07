@@ -298,16 +298,17 @@ instruction: the reader still decides whether to interrupt the builder.
 5. **The handback letter** (Eric, 2026-10-11), after the readback: every builder writes to its orchestrator,
    `--for deskpost-lead` here, naming the attempt page, branch, base, tip, changed files, hook line
    and its commit SHA, parked pieces and "Needs you" list. A Kickoff may name copies
-   to other builders; write none to yourself. Codex cannot ring.
-6. **Ring, then the reply.** (Decision, 2026-10-09) Right after its letter, the builder messages the orchestrator, as "Messages between the
-   seats" says, if it is listed by name: the message names the letter and the attempt page and nothing else
-   to act on, so it is the letter's **Ring** that CONTEXT.md makes mandatory for a recipient with a
-   `message_name`. A Codex builder skips the message. Then the builder ends the reply with, in this order:
+   to other builders; write none to yourself.
+6. **Ring, then the reply.** (Decision, 2026-10-09) Right after its letter, the builder rings the open orchestrator. A Claude Code builder sends
+   the message to the orchestrator's `message_name` when both seats use Claude Code. For a Codex recipient
+   or a Codex builder, use Orca mail as [The doorbell](../.claude/skills/library-help/references/messages-between-seats.md#the-doorbell)
+   describes. The ring names the letter and the attempt page and gives the recipient nothing else to act on.
+   Then the builder ends the reply with, in this order:
    - first, what only Eric can do (a typed yes, a release, a step on his machine), or "Nothing for you to do",
      and nothing else to do (Eric, 2026-11-09);
    - the handback summary;
    - the letters written (their pages), as the Kickoff template's CLOSE asks;
-   - only when the message did not go through (always for a Codex builder, which cannot ring), one line for the
+   - only when the ring did not go through, one line for the
      reader to paste into the orchestrator's session (Eric, 2026-11-09). The line names the Desk step as well as the task, because a Hub closed on the
      orchestrator's Desk makes it stop and ask, and the builder cannot open it there while the orchestrator has no live session:
 
@@ -366,8 +367,7 @@ peer's messages behind its approval dialog, as above.
 `claude --name <seat>` (Step 0), so `ListAgents` lists `deskpost-dev` and `deskpost-lead` by name from the first
 prompt; a session resumed from before that names itself after its seat on its second prompt (1.2.6), keeping any name
 the reader gave it. The Desk records the name a seat answers to as its `message_name`. Until a session has a name it
-is listed under a placeholder (`deskpost-NN`) that cannot be tied to a seat. A Codex seat has no inbox and cannot be
-messaged.
+is listed under a placeholder (`deskpost-NN`) that cannot be tied to a seat. Use Orca mail to ring a Codex seat and to ring from a Codex seat in Orca.
 
 **The four rules.** (Eric, 2026-09-30) These apply to every Kickoff, whether or not it has a RULES heading:
 
@@ -670,7 +670,7 @@ only differences, and they come from the harness, not the role:
 
 | | Claude Code (`deskpost-dev`) | Codex (`deskpost-codex-dev`) |
 |---|---|---|
-| Messages | has an inbox; CLOSE step 6's message (the letter's Ring) applies | no inbox: reads routine letters at OPEN and at handback; no Ring; CLOSE step 6's message is skipped, its summary and paste line are not (Eric, 2026-10-27) |
+| Messages | Follow CLOSE step 6. Ring through Claude Code messaging when both seats use Claude Code. Give Eric the paste line only if the ring fails or cannot be made. | Follow CLOSE step 6. Ring through Orca as [To or from a Codex seat in Orca](../.claude/skills/library-help/references/messages-between-seats.md#the-doorbell) describes. Give Eric the paste line only if the ring fails or cannot be made. |
 | Skills | `/name` | `$name` |
 | `## Run` agent line | `CLAUDE_PID` from its environment | `- Agent: unrecorded.` plus `- Harness: codex.` and `- Binding agent_pid:` (OPEN step 3) (Eric, 2026-10-11) |
 | Rules file | Claude Code loads the Library's `CLAUDE.md`, not the checkout's | Codex loads the Library's `AGENTS.md` and `~/.codex/AGENTS.md`, not the checkout's; OPEN step 0 covers both |

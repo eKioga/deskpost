@@ -55,7 +55,7 @@ export function reachWords(row: Record<string, unknown>): string {
   const reach = typeof row['reach'] === 'string' ? (row['reach'] as Reach) : seatReach(row);
   if (reach === 'ring') return `ring: SendMessage to ${String(row['message_name'])}`;
   if (reach === 'not yet named') return 'letter now, ring once named';
-  return reach === 'codex' ? 'letter only (Codex)' : 'letter only (closed)';
+  return reach === 'codex' ? 'ring through Orca (Codex)' : 'letter only (closed)';
 }
 
 /** One seat's line of the directory: the listed fields and nothing else. */

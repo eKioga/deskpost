@@ -6,6 +6,7 @@ import { requireWorkspace, readMarker } from './workspace.ts';
 import { clearJournalWriteNotes, setJournalWriteNotes, writingSeat } from './journal.ts';
 import { parseArguments } from './argv.ts';
 import { argumentTable, commandAction } from './verbs.ts';
+import { resolveContentPath, takeContentPathNote } from './contentpath.ts';
 export type CheckpointKind = 'save' | 'closeout';
 export type OpenItem = { kind: 'book' | 'hub'; name: string; where?: string; root?: string };
 export type CheckpointWrite = { kind: 'book' | 'hub' | 'report' | 'notebook'; name: string; page: string; where?: string; at: number; title?: string };
@@ -571,6 +572,7 @@ export type LedgerRecord = {
   claude_session: string | null; codex_thread: string | null;
   targets?: CheckpointWrite[] | null; unattributed?: boolean;
   target?: string; settledJournal?: string;
+  retryKey?: string; retryAfter?: number;
 };
 export type LedgerRun = { workspace: string; record: LedgerRecord; receipts: unknown[];
   journalEvidence?: { paths: string[]; safeAtStart: boolean; writes: Map<string, boolean> } };
@@ -619,6 +621,16 @@ function canProbeJournalPaths(paths: string[]): boolean {
   } catch { return false; }
 }
 
+function replacementRetryKey(workspace: string, seatId: string, args: string[], content: string): string | undefined {
+  try {
+    const file = resolveContentPath(workspace, content);
+    if (!fs.statSync(file).isFile()) return undefined;
+    const digest = createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    return evidenceHash(JSON.stringify([seatId, args, file, digest]));
+  } catch { return undefined; }
+  finally { takeContentPathNote(); }
+}
+
 /** Failure is advisory only, including resolution failures before the verb has selected a Library. */
 export function startWriteLedger(argv: string[]): LedgerRun | null {
   setJournalWriteNotes();
@@ -637,10 +649,20 @@ export function startWriteLedger(argv: string[]): LedgerRun | null {
     if (verb === 'book' && action === 'sources' && !parsed.flags.has('set') && !parsed.flags.has('mark-compiled')) return null;
     const option = (name: string) => parsed.options.get(name);
     const workspace = requireWorkspace({ explicit: option('workspace') });
+    const seat = writingSeat(workspace, option('seat'));
+    // A Shelf replacement binds the old page hash. Match the new input bytes too, without saving the text or arguments.
+    const content = option('content-path');
+    const retryKey = verb === 'book' && action === 'replace-page' && option('base-sha256') && seat?.id && content && !option('sources-compiled')
+      ? replacementRetryKey(workspace, seat.id, args, content) : undefined;
     const record: LedgerRecord = { schema: 1, entry: randomUUID(), state: 'started', at: Date.now(), verb, action,
-      mode: option('mode') ?? null, seat: writingSeat(workspace, option('seat'))?.name ?? null, claude_session, codex_thread,
+      mode: option('mode') ?? null, seat: seat?.name ?? null, claude_session, codex_thread,
+      ...(retryKey ? { retryKey } : {}),
       ...(['book', 'hub'].includes(verb) && parsed.positional[0] ? { target: parsed.positional[0] } : {}) };
-    const paths = verb === 'book' ? [path.join(workspace, 'internal', 'shelf-journals')]
+    // Local capture journals before writing a note or outbox entry. A routed Report can instead create
+    // a delivery intent before it journals a Shelf page, so an empty journal is insufficient there.
+    const journaledCapture = verb === 'capture' && (parsed.positional[0] !== 'reports' || parsed.flags.has('local'));
+    const paths = verb === 'book' || journaledCapture || (verb === 'letters' && action === 'close')
+      ? [path.join(workspace, 'internal', 'shelf-journals')]
       : verb === 'hub' && action === 'edit' ? [path.join(workspace, 'internal', 'publication-journals')]
       : verb === 'publish' && action === 'refresh' && readMarker(workspace)?.['backend'] === 'local'
         ? [path.join(workspace, 'internal', 'publication-journals'), ...(option('journal-path') ? [path.resolve(option('journal-path')!)] : [])] : null;
@@ -716,16 +738,20 @@ function publicationWrites(r: JsonObject, at: number): CheckpointWrite[] {
   });
 }
 
-function sharedPromotionWrites(r: JsonObject, at: number): CheckpointWrite[] {
+function sharedBookWrites(r: JsonObject, at: number, action: 'promote' | 'new-book' | 'catalog-line'): CheckpointWrite[] {
   const book = typeof r.book === 'string' && /^shared\/[a-z0-9][a-z0-9-]*$/.test(r.book) ? r.book : null;
-  if (!book || r.verdict !== 'written' || !Array.isArray(r.records)) return [];
+  if (!book || r.verdict !== 'written') return [];
   const slug = book.slice('shared/'.length);
+  const catalog: CheckpointWrite = { kind: 'book', name: slug, page: 'file:/books/README.md', where: 'shared', at };
+  if (action === 'catalog-line') return r.shared_library_write === true && r.page === 'books/README.md' ? [catalog] : [];
+  if (!Array.isArray(r.records) || action === 'new-book' && r.shared_library_write !== true) return [];
   const targets = r.records.flatMap(record => {
     const page = object(record)?.page;
-    if (page === 'books/README.md') return [{ kind: 'book' as const, name: slug, page: 'file:/books/README.md', where: 'shared', at }];
+    if (page === 'books/README.md') return [catalog];
     const write = typeof page === 'string' && page.startsWith(`books/${slug}/`) ? canonicalWrite(page, at, 'file') : null;
     return write ? [write] : [];
   });
+  if (action === 'new-book') return targets;
   if (r.records.length === 0) targets.push({ kind: 'book', name: slug, page: 'Book (completion)', where: 'shared', at });
   const moved = object(r.archive)?.moved_note;
   if (moved === `collection/archive/${slug}/wiki/_moved.md`) {
@@ -773,7 +799,9 @@ export function ledgerReceipt(value: unknown, at: number, command?: Pick<LedgerR
     targets.push(...publicationWrites(publication ?? r, at));
     if (deletion) targets.push(...shelfRemovalWrites(deletion, at));
   }
-  if (command?.verb === 'shared' && command.action === 'promote') targets.push(...sharedPromotionWrites(r, at));
+  if (command?.verb === 'shared' && (command.action === 'promote' || command.action === 'new-book' || command.action === 'catalog-line')) {
+    targets.push(...sharedBookWrites(r, at, command.action));
+  }
   if (command?.verb === 'shared' && command.action === 'sources') targets.push(...sharedSourcesWrites(r, at));
   for (const candidate of [...(Array.isArray(r.paths) ? r.paths : []), ...(Array.isArray(r.written) ? r.written : []), r.note, r.capture_note, r.path, r.page_file, r.kickoff, r.reader_map, r.article_path, r.topic_index_path, r.master_index_path,
     ...(r.status === 'withdrawn' && typeof r.book === 'string' && typeof r.report === 'string' ? [r.book + '/wiki/' + r.report] : [])]) {
@@ -785,15 +813,53 @@ export function ledgerReceipt(value: unknown, at: number, command?: Pick<LedgerR
     targets.findIndex(other => itemKey(other.kind, other.name, other.where) === itemKey(w.kind, w.name, w.where) && other.page === w.page) === index) };
 }
 
-export function finishWriteLedger(run: LedgerRun | null, exit: number, beforeDispatch = false): void {
+function refusedBeforeWriting(record: LedgerRecord, refusal: string): boolean {
+  // These messages are emitted by the named writers' validation paths before their first domain write.
+  if (record.verb === 'reset' && record.action === '') {
+    return refusal === 'Reset aborted: review the preflight. Rerun the current preflight and pass its exact plan_id as --plan-id.' ||
+      refusal.startsWith('Reset refused and nothing was moved: ') || refusal.startsWith('Reset aborted and nothing was moved: ');
+  }
+  if (record.verb === 'shared') {
+    return refusal.startsWith("Nothing was written: the plan_id given is not this preview's. ") ||
+      refusal.startsWith('Nothing was written: no upkeep grant from this Library names seat ');
+  }
+  if (record.verb === 'capture') return refusal === 'The note body is empty; nothing was captured.';
+  if (record.verb !== 'letters' || record.action !== 'close') return false;
+
+  if (refusal === 'deskpost letters close names one letter as notes/<page>, for example deskpost letters close notes/2026-10-09-a-question --note "answered by message". Nothing was closed.') return true;
+
+  // closableLetter runs before the mutation, both on entry and again under the Book lock.
+  const prefix = 'The letter was not closed. ', suffix = '. Rollback: not required.';
+  const validation = refusal.startsWith(prefix) && refusal.endsWith(suffix)
+    ? refusal.slice(prefix.length, -suffix.length) : refusal;
+  return [
+    /^letters close names notes\/[^/\r\n]+, and Book 'letters' has no such note\. Nothing was closed\.$/,
+    /^notes\/[^/\r\n]+ carries frontmatter this program does not trust \([^\r\n]+\), so letters close refuses it: repair the note's frontmatter by hand, or close it with triage\. Nothing was closed\.$/,
+    /^notes\/[^/\r\n]+ was addressed to an earlier seat named '[^'\r\n]+' \(its for_seat_id is not this seat's\), so this seat cannot close it\. Nothing was closed\.$/,
+    /^notes\/[^/\r\n]+ is a letter for seat '[^'\r\n]+', not for this seat '[^'\r\n]+', so this seat cannot close it\. Nothing was closed\.$/,
+    /^notes\/[^/\r\n]+ is addressed to no seat, so it is not a letter letters close can close\. Nothing was closed\.$/,
+    /^notes\/[^/\r\n]+ is already closed \(review: done\), so letters close refuses it\. Reason: (?:closed meanwhile by this seat|no proof of this seat closing it \(including a triage close\)|closed by another seat|changed text or invalid close proof)\. Nothing was closed\.$/,
+    /^notes\/[^/\r\n]+ was reopened and still carries (?:answered_by|routed_to): reopen is for triage, not for a second close; write a new letter\. Nothing was closed\.$/,
+  ].some(pattern => pattern.test(validation));
+}
+
+export function finishWriteLedger(run: LedgerRun | null, exit: number, beforeDispatch = false, refusal?: string): void {
   if (!run) return;
   try {
     const at = Date.now(), receipts = run.receipts.map(value => ledgerReceipt(value, at, run.record));
     const written = receipts.some(r => r.written), targets = receipts.flatMap(r => r.targets);
     const evidence = run.journalEvidence;
     const safe = evidence?.safeAtStart && canProbeJournalPaths(evidence.paths);
-    const state = written ? 'committed'
-      : exit === 0 || beforeDispatch || (safe && evidence.writes.size === 0) ? 'unchanged' : 'started';
+    const awaitingRecovery = run.record.verb === 'capture' && run.receipts.some(value => object(value)?.status === 'waiting-for-recovery');
+    // Capture and letter close can change the Book before they attempt their first journal write.
+    const canUseEmptyJournal = run.record.verb !== 'capture' && !(run.record.verb === 'letters' && run.record.action === 'close');
+    const unchanged = exit === 0 || beforeDispatch || (canUseEmptyJournal && safe && evidence.writes.size === 0) ||
+      (refusal !== undefined && refusedBeforeWriting(run.record, refusal));
+    const state = awaitingRecovery ? 'started' : written ? 'committed' : unchanged ? 'unchanged' : 'started';
+    // Only a returned failure with the Shelf replacement's verified rollback can be settled by a retry.
+    // Interrupted processes and failed rollbacks keep their own gap, even if a later invocation succeeds.
+    const retryAfter = state === 'started' && run.record.retryKey && safe && [...evidence.writes.values()].includes(true) &&
+      refusal?.startsWith('The page was not replaced. ') && refusal.endsWith('. Rollback: complete and verified.') ? at : undefined;
     if (state === 'committed' && safe) {
       for (const [journal, completed] of evidence.writes) {
         if (completed && canProbeJournalPaths([journal]) && fs.existsSync(journal)) {
@@ -801,7 +867,7 @@ export function finishWriteLedger(run: LedgerRun | null, exit: number, beforeDis
         }
       }
     }
-    appendLedger(run, { ...run.record, state, at: state === 'started' ? run.record.at : at, ...(written ? { targets: targets.length ? targets : null,
+    appendLedger(run, { ...run.record, state, at: state === 'started' ? run.record.at : at, ...(retryAfter === undefined ? {} : { retryAfter }), ...(state === 'committed' ? { targets: targets.length ? targets : null,
       ...(targets.length ? {} : { unattributed: true }) } : {}) });
   } catch { /* Ledger failures never become command failures. */ }
   finally { clearJournalWriteNotes(run.journalEvidence?.writes); }
@@ -871,6 +937,7 @@ export function readWriteLedger(workspace: string, conversation: string): {
     while (!fs.existsSync(probe) && path.dirname(probe) !== probe) probe = path.dirname(probe);
     fs.accessSync(probe, fs.constants.R_OK | fs.constants.W_OK);
     const latest = new Map<string, LedgerRecord>();
+    const starts = new Map<string, number>();
     if (!fs.existsSync(file)) {
       // A non-directory ledger is a damaged store, not an empty conversation.
       const root = path.dirname(file);
@@ -885,11 +952,22 @@ export function readWriteLedger(workspace: string, conversation: string): {
       if (typeof record.verb !== 'string' || typeof record.action !== 'string' ||
         record.targets != null && (!Array.isArray(record.targets) || !record.targets.every(target => target &&
           ['hub', 'book', 'report', 'notebook'].includes(target.kind) && typeof target.name === 'string' && typeof target.page === 'string' && Number.isFinite(target.at)))) throw Error('Damaged ledger targets.');
+      if (record.state === 'started' && !latest.has(record.entry)) starts.set(record.entry, record.at);
       latest.set(record.entry, record);
     }
     const used = new Set([...latest.values()].flatMap(record => record.settledJournal ? [record.settledJournal] : []));
+    const committedRetries = new Map<string, number>();
+    for (const record of latest.values()) {
+      if (record.state === 'committed' && record.retryKey && record.targets?.length && !record.unattributed) {
+        const started = starts.get(record.entry);
+        if (started !== undefined) committedRetries.set(record.retryKey, Math.max(committedRetries.get(record.retryKey) ?? 0, started));
+      }
+    }
     const entries = [...latest.values()].map(record => {
       if (record.state !== 'started') return record;
+      if (record.retryKey && record.retryAfter !== undefined && (committedRetries.get(record.retryKey) ?? 0) > record.retryAfter) {
+        return { ...record, state: 'rolled-back' as const };
+      }
       const completedJournal = completedLedgerJournal(workspace, record, Date.now(), used);
       if (completedJournal !== null) {
         const { targets, journal: settledJournal } = completedJournal;

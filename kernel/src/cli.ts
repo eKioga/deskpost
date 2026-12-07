@@ -702,7 +702,8 @@ async function main(argv: string[]): Promise<number> {
       }
       try {
         const result = action === 'send'
-          ? kickoffSend({ page: parsed.positional[0] ?? '', library: parsed.options.get('library') ?? '', forSeat: parsed.options.get('for') ?? '' }, workspace)
+          ? kickoffSend({ page: parsed.positional[0] ?? '', library: parsed.options.get('library') ?? '', forSeat: parsed.options.get('for') ?? '',
+            preflightReceipt: parsed.options.get('preflight-receipt') }, workspace)
           : await kickoffReceive({ letter: parsed.positional[0] ?? '' }, workspace);
         emit(result, true);
       } catch (error) {
@@ -1190,14 +1191,14 @@ if (invokedDirectly) {
       if (code === 0) refreshAfterCommand(process.argv.slice(2));
     })
     .catch((error: unknown) => {
-      finishWriteLedger(writeLedger, 1, !writerDispatched);
       const message = (error as Error).message ?? String(error);
+      const exitCode = error instanceof CliRefusal ? error.exitCode : 1;
+      finishWriteLedger(writeLedger, 1, !writerDispatched, error instanceof CliRefusal ? message : undefined);
       process.stderr.write((error instanceof CliRefusal ? hostRemedies(message) : message) + '\n');
       if (error instanceof CliRefusal && (refusalOutput.json || refusalOutput.verb === 'checkpoint') && !refusalOutput.written) {
         writeStdout(asciiJson(psConvertToJson(hostRemedyFields({ status: 'refused', refusal: hostRemedies(message),
           verb: refusalOutput.verb, action: refusalOutput.action }))));
       }
-      const exitCode = error instanceof CliRefusal ? error.exitCode : 1;
       process.exitCode = exitCode;
       // A BACKSTOP, NOT THE EXIT: the loop ends on its own once the transport has closed. Only a handle a refused verb left
       // open (a timer, a child's pipe) keeps it past ten seconds, and then the exit is forced; unref'd, it never waits.

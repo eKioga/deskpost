@@ -543,7 +543,10 @@ export async function drainWindowsJob(job: {
         member.end();
       }
       if (opened.length === 0) await new Promise(resolve => setTimeout(resolve, 10));
-      while (opened.some(member => !member.exited())) {
+      // Check every member still running on each pass, so a refused member's own limit is judged on time even while
+      // an earlier member is still exiting (kickoffs/s253 row 1). A member seen to exit is not checked again.
+      let running = opened;
+      while ((running = running.filter(member => !member.exited())).length) {
         remainingTime(until, 'Windows job cleanup');
         await new Promise(resolve => setTimeout(resolve, 10));
       }
@@ -642,7 +645,11 @@ function jobMembers(api: JobApi, job: number): number[] {
   throw Error('Windows job member list exceeded its bound');
 }
 
-export function openJobMember(api: JobMemberApi, job: number, pid: number) {
+/** How long a job member that refused termination with access denied may take to signal exit. Windows refuses
+ * TerminateProcess on a process that is already exiting; on the development PC that was conhost.exe ending itself once its
+ * console's processes were gone, signalled within 2ms (kickoffs/s253 row 1). */
+export const DENIED_EXIT_LIMIT = 5_000;
+export function openJobMember(api: JobMemberApi, job: number, pid: number, deniedExitLimit = DENIED_EXIT_LIMIT, now = () => performance.now()) {
   const member = api.OpenProcess(0x101001 /* SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE */, 0, pid);
   if (!member) {
     const error = api.GetLastError();
@@ -657,17 +664,24 @@ export function openJobMember(api: JobMemberApi, job: number, pid: number) {
     if (!checked) throw Error('IsProcessInJob failed: ' + error);
     return null;
   }
+  let deniedAt: number | null = null;
   const exited = () => {
     const result = api.WaitForSingleObject(member, 0);
     if (result === 0) return true;
-    if (result === 258 /* WAIT_TIMEOUT */) return false;
-    throw Error('WaitForSingleObject failed: ' + api.GetLastError());
+    if (result !== 258 /* WAIT_TIMEOUT */) throw Error('WaitForSingleObject failed: ' + api.GetLastError());
+    if (deniedAt !== null && now() - deniedAt >= deniedExitLimit) {
+      throw Error('TerminateProcess failed for Windows job member ' + pid + ': 5, and it was still running ' + deniedExitLimit + 'ms later');
+    }
+    return false;
   };
   return {
     exited,
     end() {
       if (exited() || api.TerminateProcess(member, 1)) return;
       const error = api.GetLastError();
+      // Already exiting. Do not block here: drainWindowsJob ends every member, then waits on exited(), which fails
+      // this one if it is still running after deniedExitLimit.
+      if (error === 5 /* ERROR_ACCESS_DENIED */) { deniedAt = now(); return; }
       if (!exited()) throw Error('TerminateProcess failed for Windows job member ' + pid + ': ' + error);
     },
     close: () => { api.CloseHandle(member); },

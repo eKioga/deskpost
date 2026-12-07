@@ -214,7 +214,7 @@ what is in them.
 
 ## Roadmap
 
-The current release is **1.7.5**, "Deskpost stops cut-short Hub and letter writes". On Windows, `deskpost hub edit` and `deskpost capture letters` refuse, before anything is written, an inline text the command line may have cut short. The full roadmap is [`docs/roadmap.md`](docs/roadmap.md).
+The current release is **1.7.6**, "Deskpost checks Kickoff rows and names fewer false closeout gaps". `deskpost kickoff check` refuses a Kickoff row whose `Files:` line names, in backticks, a path with a folder in it that no OWNS PATHS entry matches, and `deskpost checkpoint check closeout` no longer names a gap for the writes it recognizes as refused before anything was written. The full roadmap is [`docs/roadmap.md`](docs/roadmap.md).
 In short:
 
 - **Next: builders working from Webtop**, reading and writing the shared collection, alongside the remaining work for builders to share the gate.

@@ -248,7 +248,7 @@ export function seatConversationRecord(stateDirectory: string, seat: string): Co
 export function seatMessageAddress(stateDirectory: string, seat: string, claimState: string): { message_name?: string | null; assistant?: 'codex'; messaging?: string } {
   if (claimState !== 'held') return {};
   const record = seatConversationRecord(stateDirectory, seat);
-  if (record.assistant === 'codex') return { assistant: 'codex', messaging: 'unavailable (Codex)' };
+  if (record.assistant === 'codex') return { assistant: 'codex', messaging: 'unavailable in Claude Code. Ring through Orca' };
   const activity = readSeatActivity(stateDirectory, seat);
   const named = activity !== null && typeof activity['message_name'] === 'string' && record.session_id !== '' && activity['message_session_id'] === record.session_id;
   return { message_name: named ? String(activity!['message_name']) : null };

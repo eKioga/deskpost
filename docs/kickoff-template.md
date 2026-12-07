@@ -5,11 +5,20 @@ The Deskpost Standard governs its contracts, and Eric's signed `orchestrator-han
 Authoring rules, including Audit and Second read lines, are in [The Kickoff](dev-loop-orchestrator.md#the-kickoff).
 The builder follows [the session loop](dev-session-loop.md) for OPEN, the yes, default limits and CLOSE.
 
+Replace the example artifact and probe with the ones this Kickoff uses. Omit them when they do not apply.
+Only the posting tool writes the receipt line before TRAIN.
+The deletion declaration covers the old paths named by a row. Comparing it with the commit's actual deletions
+belongs to the commit ownership check, a separate change.
+
 ```markdown
 # <P><NN> kickoff: <outcome>
 
 <p><NN>, AT <build seat> (builder). author_seat: <orchestrator seat>.
 Revision: **r1**. Base and docs/dev-session-loop.md as committed at `<SHA>`; branch `<unit branch>`.
+PREFLIGHT: receipt sha256 <receipt SHA-256>, base <base SHA>, destinations <destinations>
+INPUT: `D:/proofs/example.zip` windows sha256 0000000000000000000000000000000000000000000000000000000000000000
+TOOLS:
+- read-version
 
 TRAIN: <primary item id> (lane:fixes; this unit also carries <carried item id>, <carried item id>)
 DELIVERABLE: <slug>
@@ -39,6 +48,13 @@ CLOSE:
 - <sensitive Kickoff, kept whenever OWNS PATHS holds a sensitive path: at the printed number, before anything else, ask deskpost-lead to hold it (Claude: `SendMessage`, first line `From <seat>: pull request <n> open for <unit>, sensitive: hold it`; Codex: a letter titled `<unit>: pull request <n> open, sensitive: hold it`); deskpost-lead holds with its own credential until library-auditor's read covers the current head and its required findings are resolved or Eric accepts them in writing>.
 - <handback with the pull request's number, the reviewed range, head and receipt, row outcomes, proofs, timings, Needs you and letter to the orchestrator; complete closeout>.
 **Stop.**
+```
+
+For a row that retires a tracked file, own the old path and add these fields after its file list.
+
+```text
+   Deletes: `tools/example-retired.mts`
+   History: `docs/example-history.md`: It records how the retired tool used to run.
 ```
 
 A row whose proof needs Claude Code's or Codex's own decision (what the harness does with a hook, a prompt or a

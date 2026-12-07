@@ -663,6 +663,10 @@ async function section1620(): Promise<void> {
     if (label === 'reset') same(named, ['first/_master-index'], '1620: rebuilt Notebook index');
     if (label === 'publish') same(named, [...receipt.publication.created_records.map((file: string) => file.split('/wiki/')[1]!.replace(/\.md$/, '')), ...receipt.deletion.files.map((file: { relative: string }) => 'deleted:' + file.relative)], '1620: published pages and deleted Shelf files');
     if (label === 'shared sources') same(named, ['file:_sources.md'], '1620: shared sources file');
+    if (label === 'shared new-book' || label === 'shared catalog-line') {
+      same(named, label === 'shared new-book' ? ['_book', '_index', 'file:/books/README.md'] : ['file:/books/README.md'], '1620: named ' + label + ' targets');
+      check(!entry?.unattributed && !ledger.checkpointLedger(ledger.emptyCheckpoint(env.CODEX_THREAD_ID), workspace).ledgerGaps?.some(gap => gap.includes(entry!.entry)), '1620: no closeout gap for ' + label);
+    }
     if (label === 'shared promote') same(named, [
       ...receipt.records.map((file: { page: string }) => file.page === 'books/README.md' ? 'file:/books/README.md' : file.page.split('/wiki/')[1]!.replace(/\.md$/, '')),
       '_moved',
@@ -944,18 +948,19 @@ async function section1621(): Promise<void> {
       const script = recovery.put('finish.mjs', `import fs from 'node:fs'; import path from 'node:path';
         import {startWriteLedger,finishWriteLedger,readWriteLedger,checkpointLedger,emptyCheckpoint} from ${JSON.stringify(module)};
         import {noteJournalWrite} from ${JSON.stringify(journalModule)};
-        const [workspace,conversation,args,change,beforeDispatch]=process.argv.slice(2);
+        const [workspace,conversation,args,change,beforeDispatch,receipt]=process.argv.slice(2);
         const run=startWriteLedger([...JSON.parse(args),'--workspace',workspace]);
         if(!run) throw Error('Writer did not start');
         if(change!=='null') {
           const {file,text}=JSON.parse(change);fs.mkdirSync(path.dirname(file),{recursive:true});
           noteJournalWrite(file,()=>fs.writeFileSync(file,text));
         }
-        finishWriteLedger(run,1,beforeDispatch==='true');
+        if(receipt!=='null') run.receipts.push(JSON.parse(receipt));
+        finishWriteLedger(run,receipt==='null'?1:0,beforeDispatch==='true');
         console.log(JSON.stringify({started:run.record.at,entry:readWriteLedger(workspace,conversation).entries.at(-1),gaps:checkpointLedger(emptyCheckpoint(conversation),workspace).ledgerGaps}));`);
-      const attempt = (id: string, args: string[], change: { file: string; text: string } | null = null, beforeDispatch = false) => {
+      const attempt = (id: string, args: string[], change: { file: string; text: string } | null = null, beforeDispatch = false, receipt: unknown = null) => {
         recovery.conversation(id);
-        const ran = spawnSync(process.execPath, [script, recovery.workspace, id, JSON.stringify(args), JSON.stringify(change), String(beforeDispatch)], { cwd: recovery.root, env: { ...process.env, ...recovery.env }, encoding: 'utf8', windowsHide: true, timeout: 15000 });
+        const ran = spawnSync(process.execPath, [script, recovery.workspace, id, JSON.stringify(args), JSON.stringify(change), String(beforeDispatch), JSON.stringify(receipt)], { cwd: recovery.root, env: { ...process.env, ...recovery.env }, encoding: 'utf8', windowsHide: true, timeout: 15000 });
         equal(ran.status, 0, '1621: simulated writer finishes ' + id + ': ' + ran.stderr); return JSON.parse(ran.stdout);
       };
       const args = ['publish', 'refresh', 'missing'];
@@ -972,6 +977,88 @@ async function section1621(): Promise<void> {
       result = attempt('unknown-journal-evidence', [...args, '--journal-path', linked]); equal(result.entry.state, 'uncertain', '1621: a linked journal probe is unknown evidence');
       result = attempt('before-dispatch', ['capture', 'reports', '--title', 'Fixture'], null, true); equal(result.entry.state, 'unchanged', '1621: refusal before dispatch wrote nothing');
       result = attempt('without-journal-evidence', ['capture', 'reports', '--title', 'Fixture']); equal(result.entry.state, 'uncertain', '1621: a dispatched failure with no journal evidence stays uncertain'); check(result.gaps.some((gap: string) => gap.includes(result.entry.entry)), '1621: a dispatched failure with no journal evidence gives a named gap');
+      for (const [id, argv] of [['capture-partial', ['capture', 'holding']], ['close-partial', ['letters', 'close', 'notes/fixture']]] as const) {
+        const journal = path.join(recovery.workspace, 'internal/shelf-journals', id + '.json');
+        result = attempt(id, [...argv], { file: journal, text: '{}' });
+        equal(result.entry.state, 'uncertain', '1621: ' + id + ' retains a gap after starting its journal');
+        check(result.gaps.some((gap: string) => gap.includes(result.entry.entry)), '1621: ' + id + ' gives a named gap');
+      }
+      result = attempt('report-awaits-recovery', ['capture', 'reports'], null, false, {
+        status: 'waiting-for-recovery', note_page: 'shelf/reports/wiki/notes/proposed',
+      });
+      equal(result.entry.state, 'uncertain', '1621: a queued Report still needs recovery');
+      check(result.gaps.some((gap: string) => gap.includes(result.entry.entry)), '1621: incomplete Report capture gives a named gap');
+      recovery.conversation('c224-r2-letter-setup');
+      const letterBody = recovery.put('letter.md', 'Fixture letter.\n');
+      const captureLetter = ['capture', 'letters', '--title', 'Fixture letter', '--why', 'for-seat', '--content-path', letterBody];
+      equal(recovery.cli(['hub', 'new', 'beta', '--title', 'Beta']).exit, 0, '1621: other recipient Hub');
+      const second = recovery.cli(['seat', 'start', 'second', '--project', 'beta', '--command', 'codex', '--no-launch']);
+      equal(second.exit, 0, '1621: other letter recipient: ' + second.stderr);
+      equal(recovery.cli(['desk', 'open', 'book', 'letters', '--location', 'shelf']).exit, 0, '1621: open letters');
+      const fileLetter = (seat: string): string => {
+        const filed = recovery.cli([...captureLetter, '--for', seat, '--json']);
+        if (filed.exit !== 0) throw Error('1621: could not file letter for ' + seat + ': ' + filed.stderr);
+        return String(JSON.parse(filed.stdout).note_page).replace(/^shelf\/letters\/wiki\//, '').replace(/\.md$/, '');
+      };
+      const ownLetter = fileLetter('first');
+      const otherLetter = fileLetter('second');
+
+      recovery.conversation('c224-refusals');
+      const empty = recovery.put('empty.md', '');
+      const refusalCases = [
+        { args: ['reset'], says: 'Reset aborted: review the preflight.' },
+        { args: ['capture', 'holding', '--content-path', empty], says: 'nothing was captured.' },
+        { args: ['capture', 'reports', '--content-path', empty], says: 'nothing was captured.' },
+        { args: ['letters', 'close', 'missing'], says: 'Nothing was closed.' },
+        { args: ['letters', 'close', 'notes/missing'], says: "Book 'letters' has no such note." },
+        { args: ['letters', 'close', otherLetter], says: "is a letter for seat 'second', not for this seat 'first'" },
+      ];
+      for (const { args, says } of refusalCases) {
+        const refused = recovery.cli(args);
+        equal(refused.exit, 1, '1621: refuses ' + args.join(' '));
+        check(refused.stderr.includes(says), '1621: intended refusal: ' + refused.stderr);
+        equal(ledger.readWriteLedger(recovery.workspace, recovery.env.CODEX_THREAD_ID).entries.at(-1)?.state, 'unchanged', '1621: refusal leaves no write');
+      }
+      equal(recovery.cp(['request', 'closeout']).exit, 0, '1621: request closeout after refusals');
+      const answer = '```closeout\nreports: none: fixture only\nbook letters: nothing new: fixture only\nhub alpha: nothing new: fixture only\n```';
+      const closed = recovery.cp(['check', 'closeout'], answer);
+      equal(closed.exit, 0, '1621: check closeout after refusals');
+      same(JSON.parse(closed.stdout).gaps, [], '1621: no gap after refusals');
+
+      const { bookManifestStorePath, setBookManifestDirty } = await import('../../src/manifeststore.ts');
+      const dirtyMarker = path.join(bookManifestStorePath(recovery.workspace, 'letters', 'shelf'), 'dirty.json');
+      const shelfJournals = path.join(recovery.workspace, 'internal/shelf-journals');
+      const savedJournals = shelfJournals + '-saved';
+      for (const [writer, argv] of [
+        ['capture', [...captureLetter, '--for', 'first']],
+        ['letters-close', ['letters', 'close', ownLetter]],
+      ] as const) {
+        for (const alreadyDirty of [false, true]) {
+          const id = writer + (alreadyDirty ? '-dirty' : '-clean');
+          recovery.conversation(id);
+          if (alreadyDirty) setBookManifestDirty({ workspace: recovery.workspace, slug: 'letters', reason: 'Earlier fixture mutation' });
+          equal(fs.existsSync(dirtyMarker), alreadyDirty, '1621: dirty marker before ' + id);
+          fs.renameSync(shelfJournals, savedJournals);
+          try {
+            // Block journal setup without making the ledger's path probe fail.
+            fs.writeFileSync(shelfJournals, 'A file where the journal directory belongs.');
+            const failed = recovery.cli([...argv]);
+            equal(failed.exit, 1, '1621: writer fails before its journal ' + id);
+            check(failed.stderr.includes('shelf-journals') && failed.stderr.includes('Rollback: not required.'), '1621: journal setup failed ' + id + ': ' + failed.stderr);
+          } finally {
+            fs.rmSync(shelfJournals, { force: true });
+            fs.renameSync(savedJournals, shelfJournals);
+          }
+          const entry = ledger.readWriteLedger(recovery.workspace, id).entries.at(-1);
+          equal(recovery.cp(['request', 'closeout']).exit, 0, '1621: request closeout after ' + id);
+          const checked = recovery.cp(['check', 'closeout'], answer);
+          equal(checked.exit, 0, '1621: check closeout after ' + id);
+          check(entry && JSON.parse(checked.stdout).gaps.some((gap: string) => gap.includes(entry.entry)), '1621: closeout names the failed writer ' + id);
+          // Each fixture case owns its dirty marker, whether or not the writer clears it.
+          fs.rmSync(dirtyMarker, { force: true });
+        }
+      }
+
       const article = path.join(recovery.workspace, 'notebook/topics/partial/article.md');
       result = attempt('compile-partial', ['compile', 'raw/batch', '--topic', 'partial', '--topic-title', 'Partial', '--topic-overview', 'Fixture.', '--article-slug', 'article'], { file: article, text: 'Partial article.\n' });
       equal(result.entry.state, 'uncertain', '1621: a compile that fails after its article write stays uncertain'); check(result.gaps.some((gap: string) => gap.includes(result.entry.entry)), '1621: a partial compile gives a named gap');
@@ -980,6 +1067,36 @@ async function section1621(): Promise<void> {
       const source = recovery.put('source.md', '# Page\n\nFixture source.\n');
       equal(recovery.cli(['book', 'add-page', 'partial', 'guide', '--content-path', source]).exit, 0, '1621: partial source page');
       equal(recovery.cli(['book', 'reader-map', 'partial']).exit, 0, '1621: partial source map');
+      const replaceInput = recovery.put('retry.md', '# Page\n\nReplacement.\n');
+      const replace = ['book', 'replace-page', 'partial', 'guide', '--content-path', replaceInput];
+      const replacePreview = recovery.cli([...replace, '--preflight']);
+      equal(replacePreview.exit, 0, '1621: retry preflight: ' + replacePreview.stderr);
+      replace.push('--base-sha256', JSON.parse(replacePreview.stdout).current_sha256);
+      const guide = path.join(recovery.workspace, 'shelf/partial/wiki/guide.md');
+      const original = fs.readFileSync(guide, 'utf8');
+      recovery.conversation('c224-retry');
+      const afterFault = (args: string[]) => {
+        const ran = runCli([...args, '--workspace', recovery.workspace], { cwd: recovery.root, env: { ...recovery.env, LIBRARY_BOOK_REPLACE_PAGE_FAULT: 'after-write' } });
+        equal(ran.exit, 1, '1621: failed replacement');
+        check(ran.stderr.includes('Rollback: complete and verified.'), '1621: verified rollback: ' + ran.stderr);
+        equal(fs.readFileSync(guide, 'utf8'), original, '1621: original page restored');
+        return ledger.readWriteLedger(recovery.workspace, recovery.env.CODEX_THREAD_ID).entries.at(-1)?.entry;
+      };
+      fs.writeFileSync(replaceInput, '# Page\n\nDifferent replacement.\n');
+      const other = afterFault(replace);
+      fs.writeFileSync(replaceInput, '# Page\n\nReplacement.\n');
+      const retried = afterFault(replace);
+      const retryGaps = () => ledger.checkpointLedger(ledger.emptyCheckpoint(recovery.env.CODEX_THREAD_ID), recovery.workspace).ledgerGaps ?? [];
+      check(retryGaps().some(gap => gap.includes(retried!)), '1621: failed attempt has a gap before retry');
+      const replacement = recovery.cli(replace);
+      equal(replacement.exit, 0, '1621: successful retry: ' + replacement.stderr);
+      check(!retryGaps().some(gap => gap.includes(retried!)), '1621: matching retry clears only its own gap');
+      check(retryGaps().some(gap => gap.includes(other!)), '1621: different input bytes at the same path retain their gap');
+      equal(recovery.cp(['request', 'closeout']).exit, 0, '1621: request closeout after retry');
+      const retryAnswer = answer.replace('hub alpha:', 'book partial: updated guide\nhub alpha:');
+      const retryClosed = recovery.cp(['check', 'closeout'], retryAnswer);
+      equal(retryClosed.exit, 0, '1621: check closeout after retry');
+      same(JSON.parse(retryClosed.stdout).gaps, retryGaps(), '1621: closeout reports only the different attempt');
       const refresh = ['publish', 'refresh', 'partial', '--title', 'Partial', '--summary', 'Fixture.'];
       const preview = recovery.cli([...refresh, '--preflight']); equal(preview.exit, 0, '1621: partial publisher preflight: ' + preview.stderr);
       const plan = JSON.parse(preview.stdout || '{}');
@@ -990,7 +1107,6 @@ async function section1621(): Promise<void> {
       recovery.conversation('real-partial-refresh');
       const partial = recovery.cli([...refresh, '--user-confirmed', '--plan-id', plan.refresh_plan_id]);
       equal(partial.exit, 1, '1621: real publisher fails on second record'); check(fs.existsSync(path.join(wiki, '_book.md')), '1621: real failed refresh retains first write');
-      const { bookManifestStorePath } = await import('../../src/manifeststore.ts');
       check(partial.stderr.includes('Journal:') && fs.existsSync(path.join(bookManifestStorePath(recovery.workspace, 'partial', 'collection'), 'dirty.json')), '1621: real failed refresh retains journal and mutation marker: ' + partial.stderr);
       const interrupted = ledger.readWriteLedger(recovery.workspace, recovery.env.CODEX_THREAD_ID).entries.at(-1);
       equal(interrupted?.state, 'uncertain', '1621: real failed refresh is uncertain'); check(ledger.checkpointLedger(ledger.emptyCheckpoint(recovery.env.CODEX_THREAD_ID), recovery.workspace).ledgerGaps!.some(gap => gap.includes(interrupted!.entry)), '1621: real partial refresh gives a named gap');

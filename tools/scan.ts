@@ -69,8 +69,7 @@ export function gitleaksCommand(): string {
   }
   return 'gitleaks';
 }
-export function gitleaks(root: string): { ran: boolean; clean: boolean; detail: string } {
-  const scanner = gitleaksCommand();
+export function gitleaks(root: string, scanner = gitleaksCommand()): { ran: boolean; clean: boolean; detail: string } {
   const ran = spawnSync(scanner, ['git', '--staged', '--no-banner', '--redact'], { cwd: root, env: scanGitEnv(root), windowsHide: true, encoding: 'utf8', timeout: 60_000, maxBuffer: 1 << 24 });
   if (ran.error && 'code' in ran.error && ran.error.code === 'ENOENT') return { ran: false, clean: false, detail: 'gitleaks is not installed, so nothing scanned the staged blobs on this machine' };
   if (ran.error) throw Error(`gitleaks could not run: ${ran.error.message}`);

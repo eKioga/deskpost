@@ -570,6 +570,11 @@
       "kernel/src/desk.ts",
       "kernel/src/verbs.ts"
     ],
+    "1485": ["kernel/src/kickoffcheck.ts"],
+    "1486": ["kernel/src/kickoffcheck.ts"],
+    "1487": ["kernel/src/kickoffcheck.ts", "kernel/src/hubnewpage.ts", "kernel/src/hubedit.ts", "kernel/src/verbs.ts"],
+    "1488": ["kernel/src/kickoffcheck.ts", "kernel/src/hubnewpage.ts", "kernel/src/kickoff.ts", "kernel/src/cli.ts", "kernel/src/verbs.ts"],
+    "1489": ["kernel/src/kickoffcheck.ts"],
     "1484": [
       "kernel/src/cli.ts",
       "kernel/src/desk.ts"

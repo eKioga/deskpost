@@ -29,7 +29,7 @@ The next milestones are listed below.
 
 ## Next
 
-**1.7.5 is released.** On Windows, `deskpost hub edit` and `deskpost capture letters` refuse, before anything is written, an inline text the command line may have cut short. Next are seats working from Webtop and the remaining work for builders sharing the gate.
+**1.7.6 is released.** `deskpost kickoff check` refuses a Kickoff row whose `Files:` line names, in backticks, a path with a folder in it that no OWNS PATHS entry matches, and `deskpost checkpoint check closeout` no longer names a gap for the writes it recognizes as refused before anything was written. Next are seats working from Webtop and the remaining work for builders sharing the gate.
 
 ### Libraries on more than one computer (plan signed off 2026-10-08)
 
@@ -132,6 +132,12 @@ Set aside on purpose, not planned, until real use calls for them again:
   may see your material.
 
 ## Released
+
+### 1.7.6: Deskpost checks Kickoff rows and names fewer false closeout gaps (released 2026-12-06)
+
+- `deskpost kickoff check`, and the check a new Kickoff page gets as it is written, refuse a row whose `Files:` line names, in backticks, a path with a folder in it that no OWNS PATHS entry matches (`row <n> Files: <path> is outside OWNS PATHS`); bare file names and placeholders are not judged. They also refuse a malformed `Deletes:`, `History:`, `INPUT:` or `TOOLS:` line, and the refusal says what is wrong with it. A Kickoff whose primary TRAIN item starts with `release-` is posted or sent only with `--preflight-receipt <file>`; other Kickoffs need none.
+- `deskpost checkpoint check closeout` no longer names a gap for a write it recognizes as refused before anything was written: a reset, or a shared write, given a plan id that is not its preview's; a reset refused or aborted with nothing moved; a shared write with no upkeep grant for the seat; a capture with an empty note body; and a `letters close` refused because it named no letter, a missing letter, or a letter this seat cannot close. Nor does it name one for a Shelf Book page replace whose rollback was verified and which then succeeded on a retry by the same seat with the same arguments and input bytes. An interrupted write, a write that stopped partway and a failed rollback keep their gaps.
+- library-help explains how to ring a Codex seat through Orca mail, choosing only among the terminals in the recipient's own Library folder. For an open Codex seat, `deskpost seat cards` shows `ring through Orca (Codex)` where it said `letter only (Codex)`, and `deskpost seat status` and a letter captured for that seat say to ring it through Orca. New seats made from the built-in seat templates are told to ring a Codex seat through Orca.
 
 ### 1.7.5: Deskpost stops cut-short Hub and letter writes (released 2026-12-05)
 

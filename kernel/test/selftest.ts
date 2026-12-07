@@ -8975,10 +8975,10 @@ async function section95(): Promise<void> {
     // A RECORD FOR AN EARLIER CONVERSATION IS NOT THIS ONE'S NAME.
     setActivity({ message_name: 'first', message_session_id: '95000000-0000-4000-8000-000000000009' });
     equal(status().first['message_name'], null, 'a name recorded for another conversation was offered as this one\'s');
-    // CODEX: no inbox.
+    // CODEX: Orca route, with no Claude Code message name.
     setActivity({ assistant: 'codex' });
     const codex = status().first;
-    check(codex['messaging'] === 'unavailable (Codex)' && !('message_name' in codex), `a Codex seat did not say messaging is unavailable: ${JSON.stringify(codex)}`);
+    check(codex['messaging'] === 'unavailable in Claude Code. Ring through Orca' && !('message_name' in codex), `a Codex seat did not say how to ring it: ${JSON.stringify(codex)}`);
     // THE DESK HOOK'S CONTEXT does not carry the address.
     setActivity({ message_name: 'first', message_session_id: conversation });
     equal(context(), unnamedContext, 'the Desk hook\'s context changed with the address');
@@ -9708,7 +9708,7 @@ async function section104(): Promise<void> {
     // PEERS: a held peer's name, a Codex peer's assistant, and nothing for this seat's own row.
     equal(peer(mine, 'second')['message_name'], 'second-peer', 'a held peer\'s name was not on the Desk');
     const codexPeer = peer(mine, 'third');
-    check(codexPeer['assistant'] === 'codex' && codexPeer['messaging'] === 'unavailable (Codex)' && !('message_name' in codexPeer), `a Codex peer was not said as one: ${JSON.stringify(codexPeer)}`);
+    check(codexPeer['assistant'] === 'codex' && codexPeer['messaging'] === 'unavailable in Claude Code. Ring through Orca' && !('message_name' in codexPeer), `a Codex peer was not said as one: ${JSON.stringify(codexPeer)}`);
     // A HELD CODEX SEAT says so on its own Desk and in `seat status`.
     equal(desk(c, 'third')['this_seat']?.['assistant'], 'codex', 'a held Codex seat\'s Desk did not say assistant: codex');
     check(!('assistant' in (mine['this_seat'] ?? {})), `a Claude seat said an assistant: ${JSON.stringify(mine['this_seat'])}`);
@@ -9895,7 +9895,7 @@ async function section105(): Promise<void> {
 
     // THE LIBRARY-HELP REFERENCE says the per-seat route, the doorbell and what unset means; its Codex line stands.
     const reference = fs.readFileSync(path.join(PROGRAM_ROOT, '.claude', 'skills', 'library-help', 'references', 'messages-between-seats.md'), 'utf8');
-    check(reference.includes('library seat settings <seat> --inbound') && reference.includes('a letter for you') && reference.includes('**`unset` means') && reference.includes('**Codex has no inbox.**') && !reference.includes('Nothing in the Library sets'), 'the library-help reference does not describe the per-seat inbound route');
+    check(reference.includes('library seat settings <seat> --inbound') && reference.includes('a letter for you') && reference.includes('**`unset` means') && reference.includes('Use Orca mail for Codex rings.') && !reference.includes('Nothing in the Library sets'), 'the library-help reference does not describe the per-seat inbound route');
   } catch (error) {
     failures.push(`section 105 stopped early: ${(error as Error).message}`);
   } finally {
@@ -9941,7 +9941,7 @@ if (selected(105)) await section105();
 
 // --- 106: `seat status --text`, the roster for a person (kickoffs/s79 row 4, S75 parked item 1) ---------------------
 // The JSON stays the default, as every caller reads it. `--text` renders the same rows as lines: a held, unnamed seat
-// says when it is named, a named one the name it answers to, a Codex one that it cannot be messaged, each with its
+// says when it is named, a named one the name it answers to, a Codex one how to ring it, each with its
 // inbound policy; a free seat says only its claim and Project.
 async function section106(): Promise<void> {
   const w = await seatClaimWorkspace('status-text');
@@ -9972,7 +9972,7 @@ async function section106(): Promise<void> {
     check(text.stdout.startsWith(`Deskpost seats  ${ws}`), `the roster did not name its Library: ${text.stdout.slice(0, 200)}`);
     check(/\bheld\b/.test(line('first')) && line('first').includes('Project alpha') && line('first').includes('not yet named (it names itself on its second prompt)') && line('first').includes('inbound unset') && line('first').endsWith('(this seat)'), `a held, unnamed seat was not said as one: ${line('first')}`);
     check(line('second').includes('answers to second-peer') && line('second').includes('inbound seat file: hold') && !line('second').includes('(this seat)'), `a named seat was not said with its name and policy: ${line('second')}`);
-    check(line('third').includes('Codex, messaging unavailable (Codex)') && !line('third').includes('answers to'), `a Codex seat was not said as one: ${line('third')}`);
+    check(line('third').includes('Codex, messaging unavailable in Claude Code. Ring through Orca') && !line('third').includes('answers to'), `a Codex seat was not said as one: ${line('third')}`);
     check(/\bfree\b/.test(line('fourth')) && line('fourth').includes('Project delta') && !line('fourth').includes('inbound') && !line('fourth').includes('named'), `a free seat said more than its claim and Project: ${line('fourth')}`);
     check(!text.stdout.includes('null') && !text.stdout.trimStart().startsWith('{'), `the roster carried JSON: ${text.stdout.slice(0, 300)}`);
     const checkAskedText = () => {
@@ -15294,9 +15294,9 @@ async function section162(): Promise<void> {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-seat-templates-')));
   try {
     const checkout = path.resolve(HERE, '..', '..');
-    const performerText = "This seat is a performer, working on {project}. It keeps true the one job its card names, and records its work on this Hub. A question with no clear destination goes to its department's orchestrator, which `deskpost seat cards` names. Every request and every answer to another seat is a letter; when that seat is open, ring it once with a message naming the letter. A Codex seat has no inbox, so its letters wait for its Desk. A Library defect goes to the Report Inbox. Read your letters before other work. A letter that carries the reader's go, for work inside this seat's role, is started the turn it is read. Without a go, do what needs no yes from the reader and ask the reader once about the rest, in one question that names the letter; never leave a letter waiting in silence. A go removes the wait, never a gate. Close each letter once you have dealt with it. Reports, letters and Hubs never carry a secret: name the 1Password item, never its value. Seat template: performer v4.";
+    const performerText = "This seat is a performer, working on {project}. It keeps true the one job its card names, and records its work on this Hub. A question with no clear destination goes to its department's orchestrator, which `deskpost seat cards` names. Every request and every answer to another seat is a letter; when that seat is open, ring it once with a message naming the letter. Ring a Codex seat through Orca. See The doorbell in library-help. A Library defect goes to the Report Inbox. Read your letters before other work. A letter that carries the reader's go, for work inside this seat's role, is started the turn it is read. Without a go, do what needs no yes from the reader and ask the reader once about the rest, in one question that names the letter; never leave a letter waiting in silence. A go removes the wait, never a gate. Close each letter once you have dealt with it. Reports, letters and Hubs never carry a secret: name the 1Password item, never its value. Seat template: performer v4.";
     // C147: the orchestrator is version 5; both purposes are pinned word for word.
-    const orchestratorText = "This seat is the orchestrator of its department, working on {project}. It keeps true that the department builds the right next thing, one approved unit at a time. It keeps the order of work on this Hub, writes one bounded Kickoff per unit, reviews each handback before the next unit, and tidies its builders' Hubs. It answers or routes every letter addressed to the department, and passes to the reader, with evidence, what keeps failing or is the reader's to decide. It does not build a Kickoff's rows while a builder exists for them. Read library-help's Building software with seats guide. Every request and every answer to another seat is a letter; when that seat is open, ring it once with a message naming the letter. A Codex seat has no inbox, so its letters wait for its Desk. A Library defect goes to the Report Inbox. Read your letters before other work. A letter that carries the reader's go, for work inside this seat's role, is started the turn it is read. Without a go, do what needs no yes from the reader and ask the reader once about the rest, in one question that names the letter; never leave a letter waiting in silence. A go removes the wait, never a gate. Close each letter once you have dealt with it. Reports, letters and Hubs never carry a secret: name the 1Password item, never its value. Seat template: orchestrator v5.";
+    const orchestratorText = "This seat is the orchestrator of its department, working on {project}. It keeps true that the department builds the right next thing, one approved unit at a time. It keeps the order of work on this Hub, writes one bounded Kickoff per unit, reviews each handback before the next unit, and tidies its builders' Hubs. It answers or routes every letter addressed to the department, and passes to the reader, with evidence, what keeps failing or is the reader's to decide. It does not build a Kickoff's rows while a builder exists for them. Read library-help's Building software with seats guide. Every request and every answer to another seat is a letter; when that seat is open, ring it once with a message naming the letter. Ring a Codex seat through Orca. See The doorbell in library-help. A Library defect goes to the Report Inbox. Read your letters before other work. A letter that carries the reader's go, for work inside this seat's role, is started the turn it is read. Without a go, do what needs no yes from the reader and ask the reader once about the rest, in one question that names the letter; never leave a letter waiting in silence. A go removes the wait, never a gate. Close each letter once you have dealt with it. Reports, letters and Hubs never carry a secret: name the 1Password item, never its value. Seat template: orchestrator v5.";
 
     // BOTH LOAD, AND FILL.
     equal(seatTemplateNames(checkout).join(','), 'auditor,builder,orchestrator,performer,planner', 'the program tree does not carry exactly the five built-in templates');
@@ -19860,7 +19860,7 @@ async function section207(): Promise<void> {
     const reach = Object.fromEntries(((cards['without_department'] ?? []) as Record<string, unknown>[]).map((row) => [String(row['seat']), String(row['reach'])]));
     equal(JSON.stringify(reach), JSON.stringify({ first: 'ring', fourth: 'codex', second: 'not yet named', third: 'closed' }), `seat cards did not give each seat's reach: ${JSON.stringify(cards).slice(0, 600)}`);
     const text = w.as(process.pid, ['seat', 'cards', '--all', '--workspace', ws]).stdout;
-    for (const words of ['ring: SendMessage to first-peer', 'letter now, ring once named', 'letter only (closed)', 'letter only (Codex)']) check(text.includes(words), `seat cards' text lacks '${words}': ${text.slice(0, 600)}`);
+    for (const words of ['ring: SendMessage to first-peer', 'letter now, ring once named', 'letter only (closed)', 'ring through Orca (Codex)']) check(text.includes(words), `seat cards' text lacks '${words}': ${text.slice(0, 600)}`);
     check(!text.includes('open, answers to') && !text.includes('open, not yet named'), `seat cards still says the state words: ${text.slice(0, 400)}`);
 
     // (b) Two letters for the closed seat third.
@@ -20469,7 +20469,7 @@ async function section211(): Promise<void> {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-templates-wizard-')));
   try {
     const checkout = path.resolve(HERE, '..', '..');
-    const rule = 'Every request and every answer to another seat is a letter; when that seat is open, ring it once with a message naming the letter. A Codex seat has no inbox, so its letters wait for its Desk.';
+    const rule = 'Every request and every answer to another seat is a letter; when that seat is open, ring it once with a message naming the letter. Ring a Codex seat through Orca. See The doorbell in library-help.';
     // (a) All five purposes, roles and provenance agree with the approved template contract.
     for (const [name, version, role] of [['orchestrator',5,'orchestrator'],['planner',3,'performer'],['builder',2,'performer'],['auditor',3,'performer'],['performer',4,'performer']] as const) {
       const template = loadSeatTemplate(checkout, name);
@@ -22492,7 +22492,7 @@ async function section228(): Promise<void> {
     const checkout = path.resolve(HERE, '..', '..');
     const common = [
       'Every request and every answer to another seat is a letter; when that seat is open, ring it once with a message naming the letter.',
-      'A Codex seat has no inbox, so its letters wait for its Desk.',
+      'Ring a Codex seat through Orca. See The doorbell in library-help.',
       "Read your letters before other work. A letter that carries the reader's go, for work inside this seat's role, is started the turn it is read. Without a go, do what needs no yes from the reader and ask the reader once about the rest, in one question that names the letter; never leave a letter waiting in silence. A go removes the wait, never a gate. Close each letter once you have dealt with it.",
       'Reports, letters and Hubs never carry a secret: name the 1Password item, never its value.',
       'A Library defect goes to the Report Inbox.',
@@ -40244,11 +40244,18 @@ async function section591(): Promise<void> {
     const b=f.start('B'); await f.wait(b,'"held":true');
     const c=f.start('C'); await f.wait(c,'gate queue:');
     const queue = (job: ReturnType<typeof f.start>) => job.out().split(/\r?\n/).filter(line=>line.startsWith('gate queue: ')).map(line=>JSON.parse(line.slice('gate queue: '.length)));
+    // A waiter reprints only after its next pass, and each pass reads the process table (a process reader for every
+    // Node process), so on a loaded machine a pass takes seconds. A fixed 15-second window failed in the release tier,
+    // and both failed with the process reader slowed to 4 seconds a call. Wait for the reprint itself, for up to
+    // slotFixture's default step deadline, as the other steps do (kickoffs/s253 row 2).
+    const reprint = async (job: ReturnType<typeof f.start>, shows: (q: any) => boolean) => {
+      const until = Date.now() + 120_000;
+      while (!queue(job).some(shows) && job.child.exitCode === null && job.child.signalCode === null && Date.now() < until) await sleep(50);
+    };
     const initial=queue(c).at(-1);
     check(initial.position===1&&initial.holders.map((h:{seat:string})=>h.seat).sort().join(',')==='A,B','591: third taker did not see both holders/place');
     const d=f.start('D'); await f.wait(d,'gate queue:');
-    const until=Date.now()+15000;
-    while(!queue(c).some(q=>q.waiters.some((w:{seat:string})=>w.seat==='D'))&&Date.now()<until)await sleep(50);
+    await reprint(c,q=>q.waiters.some((w:{seat:string})=>w.seat==='D'));
     const ordered=queue(d).at(-1);
     check(ordered.position===2&&ordered.waiters.map((w:{seat:string})=>w.seat).join(',')==='C,D','591: queue did not retain arrival order');
     check(queue(c).some(q=>q.waiters.map((w:{seat:string})=>w.seat).join(',')==='C,D'),'591: existing waiter did not reprint a changed queue');
@@ -40257,8 +40264,7 @@ async function section591(): Promise<void> {
     // One-slot ordering need not be FIFO. Let the winner finish, then the other, while B stays held.
     const other=winner===c?d:c;
     const winnerSeat=winner===c?'C':'D';
-    const refreshedUntil=Date.now()+15000;
-    while(!queue(other).some(q=>q.holders.some((h:{seat:string})=>h.seat===winnerSeat)&&!q.holders.some((h:{seat:string})=>h.seat==='A'))&&Date.now()<refreshedUntil)await sleep(50);
+    await reprint(other,q=>q.holders.some((h:{seat:string})=>h.seat===winnerSeat)&&!q.holders.some((h:{seat:string})=>h.seat==='A'));
     check(queue(other).some(q=>q.holders.some((h:{seat:string})=>h.seat===winnerSeat)&&!q.holders.some((h:{seat:string})=>h.seat==='A')),'591: holder change not reprinted while the other waiter stayed blocked');
     await f.finish(winner); await f.wait(other,'"held":true'); await f.finish(other); await f.finish(b);
     check(queue(other).length>1,'591: a holder leaving did not refresh the waiting output');
@@ -40294,6 +40300,46 @@ async function section591(): Promise<void> {
     await unavailable.finish(a);await unavailable.wait(b,'"held":true');await unavailable.finish(b);
   } catch(error) { failures.push(`section 591 unavailable queue stopped early: ${(error as Error).message}`); }
   finally { await unavailable.close(); }
+  // kickoffs/s253 row 1, placed in the section that unit owns: run-parallel's Windows job cleanup accepts a member
+  // that refuses termination with access denied (5) and signals exit within a bounded wait, and still fails one that
+  // keeps running. A fake kernel32 stands in, so this runs on every platform.
+  try {
+    const { drainWindowsJob, openJobMember } = await import('./run-parallel.ts');
+    // Two members. 41 refuses termination with `error` and keeps running until the clock reaches `exit41At` (null:
+    // never); 44 is ended normally and keeps running for `slow44` of its own checks. The clock is fake: it moves 10ms
+    // per check of an ended member, so host load cannot change any outcome; the drain's own deadline is a minute.
+    const drain = async (o: { order?: number[]; exit41At: number | null; slow44?: number; error?: number; limit?: number }) => {
+      const ended: number[] = []; let clock = 0, checks44 = 0;
+      const live = (pid: number) => !ended.includes(pid) || (pid === 41 ? o.exit41At === null || clock < o.exit41At : checks44 <= (o.slow44 ?? 0));
+      const api = {
+        OpenProcess: (_access: number, _inherit: number, pid: number) => pid + 1000, CloseHandle: () => {},
+        GetLastError: () => o.error ?? 5,
+        IsProcessInJob: (_handle: number, _job: number, belongs: Buffer) => { belongs.writeUInt32LE(1); return 1; },
+        TerminateProcess: (handle: number) => { ended.push(handle - 1000); return handle - 1000 === 44 ? 1 : 0; },
+        WaitForSingleObject: (handle: number) => {
+          const pid = handle - 1000;
+          if (ended.includes(pid)) { clock += 10; if (pid === 44) checks44++; }
+          return live(pid) ? 258 : 0;
+        },
+      };
+      let refusal = '';
+      try { await drainWindowsJob({ members: () => (o.order ?? [41, 44]).filter(live), openMember: pid => openJobMember(api, 1, pid, o.limit ?? 2_000, () => clock) }, 60_000); }
+      catch (failure) { refusal = String(failure); }
+      return { refusal, ended, clock };
+    };
+    const exiting = await drain({ exit41At: 30 });
+    equal(exiting.refusal, '', '591 (s253): a denied member that then exited failed the cleanup');
+    equal(exiting.ended.join(','), '41,44', '591 (s253): cleanup did not end every member');
+    const stillRunning = (result: { refusal: string }) => result.refusal.includes('TerminateProcess failed for Windows job member 41: 5') && result.refusal.includes('still running 40ms later');
+    const stuck = await drain({ exit41At: null, limit: 40 });
+    check(stillRunning(stuck), `591 (s253): a denied member still running after the wait did not fail: ${stuck.refusal || 'no error'}`);
+    check(stuck.clock <= 60, `591 (s253): the denied wait was not bounded by its own limit: failed at ${stuck.clock}ms`);
+    // A refused member listed after one still exiting is judged on its own limit, not first checked after it exited.
+    const later = await drain({ order: [44, 41], slow44: 8, exit41At: 50, limit: 40 });
+    check(stillRunning(later), `591 (s253): a later denied member running past its limit passed: ${later.refusal || 'no error'}`);
+    const other = await drain({ exit41At: 30, error: 6 });
+    check(other.refusal.includes('TerminateProcess failed for Windows job member 41: 6'), `591 (s253): an error other than access denied did not fail: ${other.refusal || 'no error'}`);
+  } catch(error) { failures.push(`section 591 job cleanup fixture stopped early: ${(error as Error).message}`); }
 }
 if (selected(591) && prerequisite(591, () => !isCompiled(), 'requires source slot fixtures')) await section591();
 
@@ -50423,7 +50469,7 @@ async function section800(): Promise<void> {
     check(cards.stdout.includes('ring: SendMessage to first-peer'),'800: cards explain SendMessage');
     set({assistant:'codex'});
     const codex = letter(process.pid,'first','Codex recipient');
-    check(String(codex['next']).includes('Codex seats read letters at their next step'),'800: next explains Codex delivery');
+    check(String(codex['next']).includes('The letter waits for the Codex seat. Ring it through Orca. See "The doorbell" in library-help.'),'800: next explains Codex delivery');
     const ring = w.as(process.pid,['ring','--workspace',ws]);
     equal(ring.exit,1,'800: ring remains an unknown verb');
     check(ring.stderr.includes("deskpost has no command 'ring'. It has:"),'800: usual command list stays');

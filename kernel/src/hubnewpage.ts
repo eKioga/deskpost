@@ -29,7 +29,7 @@ import { assertInsideRoot, lexists, renderPageBody } from './pagepath.ts';
 import { strayControlRefusal } from './controlchars.ts';
 import { resolveContentPath } from './contentpath.ts';
 import { programRoot } from './programroot.ts';
-import { kickoffVerdict, parseKickoffNumbering } from './kickoffcheck.ts';
+import { fencedLines, kickoffVerdict, parseKickoffNumbering, primaryTrainId, sectionStarts } from './kickoffcheck.ts';
 import { kickoffNameResolver } from './kickoffnames.ts';
 import { localDate } from './localdate.ts';
 import { noteJournalWrite } from './journal.ts';
@@ -73,6 +73,7 @@ export interface NewPageArguments {
   lockTimeout: number;
   /** The plan id the preflight issued, or none for the rerun form (kickoffs/s98 row K2). */
   planId?: string;
+  preflightReceipt?: string;
   /**
    * The text a `kickoffs/` page is judged by when it is not the content written (kickoffs/s174 standing answer 3): `hub
    * edit` passes the text as given, before its time words are filled, so its preflight and its apply judge the same bytes.
@@ -83,6 +84,82 @@ export interface NewPageArguments {
    * filled, naming an item on the sender's train register, so the placeholder and TRAIN rules are off.
    */
   received?: boolean;
+}
+
+export type KickoffDestination = { kind: 'hub'; hub: string } | { kind: 'send'; library: string; seat: string };
+
+function receiptObject(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function destinationText(value: unknown): string | undefined {
+  const destination = receiptObject(value);
+  if (destination?.kind === 'hub' && typeof destination.hub === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(destination.hub)) {
+    return 'hub ' + destination.hub;
+  }
+  if (destination?.kind === 'send' && typeof destination.library === 'string' && typeof destination.seat === 'string'
+      && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(destination.library)
+      && /^[a-z0-9][a-z0-9-]*$/.test(destination.seat)) {
+    return 'send ' + destination.library + ' ' + destination.seat;
+  }
+  return undefined;
+}
+
+/** Judge the exact page the writer will store or send, using the same page hash as the reader. */
+function preflightReceiptProblem(text: string, bytes: Uint8Array | undefined, destination: KickoffDestination): string | undefined {
+  if (bytes === undefined) {
+    return primaryTrainId(text).startsWith('release-') ? 'A release Kickoff requires --preflight-receipt <file>.' : undefined;
+  }
+  const lines = text.split(/\r?\n/);
+  const train = sectionStarts(text).find(start => start.name === 'TRAIN')?.line ?? -1;
+  const { inside } = fencedLines(text);
+  const stamps = lines.flatMap((line, index) => /^\s*PREFLIGHT:/.test(line) ? [index] : []);
+  const stamp = stamps[0];
+  const badStamp = 'Use exactly one PREFLIGHT: line before TRAIN: with the receipt sha256, base and ordered destinations.';
+  if (stamps.length !== 1 || stamp === undefined || stamp >= train || inside[stamp]) return badStamp;
+  const header = lines.slice(0, train).join('\n');
+  const parsed = /^PREFLIGHT: receipt sha256 ([0-9a-fA-F]{64}), base ([0-9a-fA-F]{40}), destinations (.+)$/.exec(lines[stamp]!);
+  if (!parsed) return badStamp;
+  if (/\{(?:now|today|session|posted)\}/.test(text)) {
+    return 'A Kickoff with a preflight receipt must have fixed bytes. Fill its write-time placeholders before making the receipt.';
+  }
+  if (parsed[1]!.toLowerCase() !== sha256OfBytes(bytes)) return 'The PREFLIGHT: sha256 does not match the preflight receipt file.';
+  let receipt: Record<string, unknown> | undefined;
+  try { receipt = receiptObject(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))); }
+  catch { return 'The preflight receipt must be a UTF-8 JSON object.'; }
+  if (receipt?.schema !== 1) return 'The preflight receipt must have schema 1.';
+
+  const bases = [...header.matchAll(/\bas committed at \x60?([0-9a-f]{40})\x60?(?=[\s;.,)]|$)/gi)];
+  const base = parsed[2]!.toLowerCase();
+  if (bases.length !== 1 || bases[0]![1]!.toLowerCase() !== base || typeof receipt.base !== 'string' || receipt.base.toLowerCase() !== base) {
+    return 'The Kickoff header, PREFLIGHT: line and preflight receipt must have the same base.';
+  }
+  const destinations = Array.isArray(receipt.destinations) ? receipt.destinations.map(destinationText) : [];
+  if (!destinations.length || destinations.includes(undefined) || destinations.join('; ') !== parsed[3]) {
+    return 'The PREFLIGHT: destinations must match the preflight receipt destinations in order.';
+  }
+  if (!destinations.includes(destinationText(destination))) return 'The preflight receipt does not include the actual destination.';
+  for (const category of ['inputs', 'probes'] as const) {
+    const entries = receipt[category];
+    if (!Array.isArray(entries) || !entries.every(entry => receiptObject(entry)?.ok === true)) {
+      return 'Every preflight receipt entry in ' + category + ' must have ok: true.';
+    }
+  }
+  lines.splice(stamp, 1);
+  if (typeof receipt.page_sha256 !== 'string' || receipt.page_sha256.toLowerCase() !== pageComparisonSha256(lines.join('\n'))) {
+    return 'The preflight receipt page_sha256 does not match this Kickoff draft.';
+  }
+  return undefined;
+}
+
+/** Both Kickoff writers read each receipt once and judge those same bytes. */
+export function writerReceiptProblem(text: string, file: string | undefined, workspace: string, destination: KickoffDestination): string | undefined {
+  let bytes: Uint8Array | undefined;
+  if (file !== undefined) {
+    try { bytes = fs.readFileSync(resolveContentPath(workspace, file, '--preflight-receipt')); }
+    catch { return 'Cannot read --preflight-receipt ' + JSON.stringify(file) + ' as a file.'; }
+  }
+  return preflightReceiptProblem(text, bytes, destination);
 }
 
 /**
@@ -216,6 +293,15 @@ export function hubNewPage(options: NewPageArguments, workspace: string): Record
     kickoffWarnings = verdict.warnings;
   }
   const rendered = renderPageBody(raw, options.title);
+  if (/^kickoffs\//.test(page) && !options.received) {
+    if (options.preflightReceipt !== undefined && options.judgedText !== undefined) {
+      refuse('A Kickoff with a preflight receipt must have fixed bytes. Fill its write-time placeholders before making the receipt. Nothing was written.');
+    }
+    const problem = writerReceiptProblem(rendered.body, options.preflightReceipt, workspace, {
+      kind: 'hub', hub: options.slug,
+    });
+    if (problem) refuse(problem + ' Nothing was written.');
+  }
   // THE READER'S HASH (kickoffs/s203 row 1): a CRLF or BOM input's receipt equals the validated reader's sha256.
   const proposedSha = pageComparisonSha256(rendered.body);
 

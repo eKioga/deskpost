@@ -5,6 +5,7 @@
  *   node tools/release-prepare.ts --version <version> --previous <release-folder> --checkout <source>
  *     --commit <reviewed-full-sha> --work <folder> [--library <folder>]
  *     [--dry-run [--built-release <folder> [--build-receipt <file>]]]
+ *     [--phase build-and-prove|finalize [--receipt-sha256 <sha256>]]
  *
  * Before writing it requires the checkout at exactly the reviewed commit with a clean tree (untracked files included),
  * every manifest at the version, and output that overlaps no input. It stages the full public allowlist in a clone of
@@ -18,10 +19,10 @@
  *
  * `--dry-run` clones `<previous>/pub` itself instead of the network, makes no tag or release ref and never prints READY;
  * with `--built-release <folder>` it checks the supplied artifacts and rebuilds the reviewed commit using the saved receipt.
- * Exit 0: READY (or a dry run with every proof passed). Exit 1: refused or not ready, with the reason on stderr.
+ * Exit 0: READY, build-and-prove complete, or dry run complete. Exit 1: refused or not ready, with the reason on stderr.
  */
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -49,8 +50,9 @@ const say = (line: string) => console.log(line);
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
 function git(cwd: string, args: string[], options: { env?: NodeJS.ProcessEnv; input?: string | Buffer } = {}): string {
-  const ran = spawnSync('git', args, {
-    cwd, env: options.env ?? repositoryNeutralEnv(), input: options.input, encoding: 'utf8',
+  // Select the program from the trusted tool directory before Git changes to the requested repository.
+  const ran = spawnSync('git', ['-C', cwd, ...args], {
+    cwd: tools, env: options.env ?? repositoryNeutralEnv(), input: options.input, encoding: 'utf8',
     maxBuffer: 256 * 1024 * 1024, windowsHide: true,
   });
   if (ran.error || ran.status !== 0) {
@@ -67,7 +69,7 @@ function options(args: string[]) {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === '--dry-run') { dryRun = true; continue; }
-    if (!['--version', '--previous', '--checkout', '--commit', '--work', '--built-release', '--build-receipt', '--library'].includes(arg)) refuse('unknown argument at position ' + (i + 1));
+    if (!['--version', '--previous', '--checkout', '--commit', '--work', '--built-release', '--build-receipt', '--library', '--phase', '--receipt-sha256'].includes(arg)) refuse('unknown argument at position ' + (i + 1));
     const value = args[++i];
     if (!value || value.startsWith('--')) refuse(arg + ' needs a value');
     if (values.has(arg)) refuse(arg + ' given twice');
@@ -78,12 +80,20 @@ function options(args: string[]) {
   if (!/^\d+\.\d+\.\d+$/.test(version)) refuse('--version must look like 1.7.3');
   const commit = need('--commit');
   if (!/^[0-9a-f]{40}$/.test(commit)) refuse('--commit must be the reviewed commit as 40 lowercase hex characters');
+  const phase = values.get('--phase');
+  const anchor = values.get('--receipt-sha256');
+  if (phase && phase !== 'build-and-prove' && phase !== 'finalize') refuse('--phase must be build-and-prove or finalize');
+  if (phase && (dryRun || values.has('--built-release') || values.has('--build-receipt'))) {
+    refuse('--phase cannot be used with --dry-run, --built-release or --build-receipt');
+  }
+  if (anchor && (!phase || !/^[0-9a-f]{64}$/.test(anchor))) refuse('--receipt-sha256 needs a phase and 64 lowercase hex characters');
+  if (phase === 'finalize' && !anchor) refuse('finalize requires --receipt-sha256');
   const built = values.get('--built-release');
   if (built && !dryRun) refuse('--built-release is a dry-run input only; a real preparation builds its own release');
   const receipt = values.get('--build-receipt');
   if (receipt && !built) refuse('--build-receipt requires --built-release');
   return {
-    version, commit, dryRun,
+    version, commit, dryRun, phase, anchor,
     previous: path.resolve(need('--previous')), checkout: path.resolve(need('--checkout')),
     work: path.resolve(need('--work')), built: built ? path.resolve(built) : null,
     receipt: receipt ? path.resolve(receipt) : null,
@@ -617,7 +627,7 @@ function runLinuxProofInWsl(sources: Map<string, Buffer>, files: Map<string, Buf
 
 /** Run and judge the two routes before writing either platform's output. */
 export function runBuiltReleaseProof(checkout: string, commit: string, files: Map<string, Buffer>, previousRel: string,
-  work: string, terms: ScanTerms, candidate: string, seams: Seams = {}): Proof {
+  work: string, terms: ScanTerms, candidate: string, seams: Seams = {}, keepPrevious?: (files: Manifest) => void): Proof {
   const proof = (status: Proof['status'], detail: string): Proof => ({ name: 'built-release', status, detail });
   const useWsl = process.platform === 'win32' || !!seams.wslLaunch;
   const missing = (reason: string) => proof('missing', reason + (useWsl ? '; ' + linuxProofRemedy : ''));
@@ -630,15 +640,10 @@ export function runBuiltReleaseProof(checkout: string, commit: string, files: Ma
     });
   } catch { return missing('the reviewed commit has no readable tools/test-built-release.ts or one of its source dependencies'); }
 
-  const previousFiles = new Map<string, Buffer>();
-  try {
-    for (const entry of fs.readdirSync(previousRel, { recursive: true, withFileTypes: true })) {
-      if (entry.isDirectory()) continue;
-      if (!entry.isFile()) return missing('the previous release contains an entry that is not a regular file');
-      const file = path.join(entry.parentPath, entry.name);
-      previousFiles.set(path.relative(previousRel, file).split(path.sep).join('/'), fs.readFileSync(file));
-    }
-  } catch { return missing('the previous release files could not be read'); }
+  let previousFiles: Map<string, Buffer>;
+  try { previousFiles = readFiles(previousRel, true); }
+  catch { return missing('the previous release files could not be read as regular files'); }
+  keepPrevious?.(manifest(previousFiles));
 
   const runner = path.join(freshCopy(work, 'runner-', sources), 'tools/test-built-release.ts');
   const launchNode: NodeLauncher = (args, options) => spawnSync(process.execPath, args, options);
@@ -705,9 +710,18 @@ function receiptProblem(receipt: BuildReceipt | null, commit: string): string | 
   }
 }
 
-function resolveBun(work: string): string | undefined {
+function coversBuildArchives(archives: BuildReceipt['archives'], version: string, files: Map<string, Buffer>): boolean {
+  return Array.isArray(archives) && archives.length === TARGETS.length && TARGETS.every(target => {
+    const name = 'deskpost-' + version + '-' + target + '.zip';
+    const rows = archives.filter(row => row?.archive === name);
+    const bytes = files.get(name);
+    return rows.length === 1 && !!bytes && rows[0]!.sha256 === sha256(bytes);
+  });
+}
+
+function resolveBun(): string | undefined {
   const ran = spawnSync('bun', ['--print', 'process.execPath'],
-    { cwd: work, env: childEnv(), encoding: 'utf8', windowsHide: true });
+    { cwd: tools, env: childEnv(), encoding: 'utf8', windowsHide: true });
   const executable = ran.stdout?.trim();
   if (ran.error || ran.status !== 0 || !executable || !path.isAbsolute(executable)) return;
   try { return fs.realpathSync.native(executable); } catch { return; }
@@ -727,7 +741,7 @@ function buildRelease(source: string, destination: string, work: string, bun: st
 
 function cloneForBuild(repo: string, commit: string, work: string): string {
   const source = path.join(work, 'src');
-  git(work, ['clone', '-q', '--no-hardlinks', '--no-checkout', '-c', 'core.autocrlf=false', repo, source]);
+  git(tools, ['clone', '-q', '--no-hardlinks', '--no-checkout', '-c', 'core.autocrlf=false', repo, source]);
   git(source, ['checkout', '-q', '--detach', commit]);
   return source;
 }
@@ -752,17 +766,12 @@ export function runArchiveIdentityProof(input: ArchiveIdentity, files: Map<strin
   const originalProblem = receiptProblem(original, commit);
   if (originalProblem) return proof('file' in receipt ? 'missing' : 'failed', originalProblem);
   const archives = original.archives;
-  if (!Array.isArray(archives) || archives.length !== TARGETS.length || !TARGETS.every(target => {
-    const name = 'deskpost-' + version + '-' + target + '.zip';
-    const rows = archives.filter(row => row?.archive === name);
-    const bytes = files.get(name);
-    return rows.length === 1 && bytes && rows[0]!.sha256 === sha256(bytes);
-  })) return proof('missing', 'the build receipt does not describe the judged archives');
+  if (!coversBuildArchives(archives, version, files)) return proof('missing', 'the build receipt does not describe the judged archives');
 
   let bun: string;
   if ('file' in receipt) {
     if (original.toolchain.node !== process.version) return proof('missing', 'the current Node version differs from the build receipt');
-    const executable = resolveBun(work);
+    const executable = resolveBun();
     if (!executable) return proof('missing', 'the current Bun executable could not be resolved');
     bun = executable;
     const current = spawnSync(bun, ['--version'], { cwd: work, env: childEnv(), encoding: 'utf8', windowsHide: true });
@@ -814,9 +823,9 @@ export function runArchiveIdentityProof(input: ArchiveIdentity, files: Map<strin
 }
 
 function proofs(checkout: string, commit: string, files: Map<string, Buffer>, previousRel: string,
-  identity: ArchiveIdentity, terms: ScanTerms, seams: Seams): Proof[] {
+  identity: ArchiveIdentity, terms: ScanTerms, seams: Seams, keepPrevious: (files: Manifest) => void): Proof[] {
   return [runArchiveIdentityProof(identity, files, terms, seams.rebuild),
-    runBuiltReleaseProof(checkout, commit, files, previousRel, identity.work, terms, identity.version, seams)];
+    runBuiltReleaseProof(checkout, commit, files, previousRel, identity.work, terms, identity.version, seams, keepPrevious)];
 }
 
 /** The child environment of a release step: no seat, and no installed Deskpost on PATH to answer for the candidate. */
@@ -830,35 +839,60 @@ function childEnv(): NodeJS.ProcessEnv {
 }
 
 /** One Git step's raw output bytes, for objects whose bytes are compared rather than read as text. */
-function gitBytes(cwd: string, args: string[]): Buffer {
-  const ran = spawnSync('git', args, { cwd, env: repositoryNeutralEnv(), maxBuffer: 1 << 30, windowsHide: true });
+function gitBytes(cwd: string, args: string[], env = repositoryNeutralEnv()): Buffer {
+  const ran = spawnSync('git', ['-C', cwd, ...args], { cwd: tools, env, maxBuffer: 1 << 30, windowsHide: true });
   if (ran.error || ran.status !== 0) refuse('git ' + args[0] + ' failed (' + (ran.error ? 'did not start' : 'exit ' + ran.status) + ')');
   return ran.stdout;
 }
 
-/**
- * The public commit read back whole (kickoffs/s230-r3 row 2): its tree, its one parent, its author and committer, and its
- * message bytes must be exactly what was scanned, or it is refused before anything is built from it.
- */
-export function verifyPublicCommit(pub: string, commit: string,
-  want: { tree: string; parent: string; name: string; email: string; message: Buffer }): void {
-  const raw = gitBytes(pub, ['cat-file', 'commit', commit]);
+type Person = { name: string; email: string; date: string };
+
+function publicObject(pub: string, commit: string, env?: NodeJS.ProcessEnv) {
+  const raw = gitBytes(pub, ['cat-file', 'commit', commit], env);
   const split = raw.indexOf('\n\n');
   const headers = (split < 0 ? raw : raw.subarray(0, split)).toString('utf8').split('\n');
-  const field = (key: string) => headers.filter(line => line.startsWith(key + ' ')).map(line => line.slice(key.length + 1));
-  const person = (key: string) => {
-    const found = field(key);
-    const match = /^(.*) <([^<>]*)> \d+ [+-]\d{4}$/.exec(found[0] ?? '');
-    return found.length === 1 && match?.[1] === want.name && match[2] === want.email;
+  const field = (key: string) => {
+    const found = headers.filter(line => line.startsWith(key + ' '));
+    return found.length === 1 ? found[0]!.slice(key.length + 1) : '';
   };
+  const person = (key: string): Person | null => {
+    const match = /^(.*) <([^<>]*)> (\d+ [+-]\d{4})$/.exec(field(key));
+    return match ? { name: match[1]!, email: match[2]!, date: match[3]! } : null;
+  };
+  const id = createHash('sha1').update('commit ' + raw.length + '\0').update(raw).digest('hex');
+  if (id !== commit) refuse('the public commit object does not match its id');
+  return { id, tree: field('tree'), parent: field('parent'), author: person('author'), committer: person('committer'),
+    message: split < 0 ? null : sha256(raw.subarray(split + 2)) };
+}
+
+type PublicCommit = ReturnType<typeof publicObject>;
+
+/** The public commit must carry the reviewed tree, its independently established parent and the scanned note. */
+export function verifyPublicCommit(pub: string, commit: string,
+  want: { tree: string; parent: string; name: string; email: string; message: Buffer }, env?: NodeJS.ProcessEnv): void {
+  comparePublicCommit(publicObject(pub, commit, env), want);
+}
+
+function comparePublicCommit(actual: PublicCommit, want: { tree?: string; parent: string; name: string; email: string; message: Buffer }): void {
+  const person = (who: Person | null) => who?.name === want.name && who.email === want.email;
   const wrong = [
-    field('tree').join(' ') === want.tree ? '' : 'tree',
-    field('parent').join(' ') === want.parent ? '' : 'parent',
-    person('author') ? '' : 'author',
-    person('committer') ? '' : 'committer',
-    split >= 0 && raw.subarray(split + 2).equals(want.message) ? '' : 'message',
+    want.tree === undefined || actual.tree === want.tree ? '' : 'tree',
+    actual.parent === want.parent ? '' : 'parent',
+    person(actual.author) ? '' : 'author',
+    person(actual.committer) ? '' : 'committer',
+    actual.message === sha256(want.message) ? '' : 'message',
   ].filter(Boolean);
   if (wrong.length) refuse('the public commit read back differently from what was scanned: ' + wrong.join(', '));
+}
+
+function checkPublicTree(pub: string, tree: string, entries: ReturnType<typeof publicTreeEntries>, env?: NodeJS.ProcessEnv) {
+  const written = git(pub, ['ls-tree', '-r', '-z', '--full-tree', tree], { env }).split('\0').filter(Boolean).map(record => {
+    const tab = record.indexOf('\t');
+    const [mode, , oid] = record.slice(0, tab).split(' ');
+    return mode + ' ' + oid + '\t' + record.slice(tab + 1);
+  }).sort();
+  const reviewed = entries.map(entry => entry.mode + ' ' + entry.oid + '\t' + entry.path).sort();
+  if (written.join('\0') !== reviewed.join('\0')) refuse('the public tree differs from the reviewed tree');
 }
 
 /**
@@ -867,19 +901,13 @@ export function verifyPublicCommit(pub: string, commit: string,
  * `git commit` would run hooks and message cleanup that could change what was scanned.
  */
 function commitPublic(pub: string, prior: string, note: Buffer, identity: NodeJS.ProcessEnv, name: string, email: string,
-  entries: { path: string; mode: string; oid: string }[]): string {
+  entries: { path: string; mode: string; oid: string }[], scanner: string): string {
   // The written tree must be exactly the reviewed entries (kickoffs/s230-r4 row 2): every path, mode and object id, nothing
   // more, so an index changed after the staged checks never reaches a commit.
   const tree = git(pub, ['write-tree']).trim();
-  const written = git(pub, ['ls-tree', '-r', '-z', '--full-tree', tree]).split('\0').filter(Boolean).map(record => {
-    const tab = record.indexOf('\t');
-    const [mode, , oid] = record.slice(0, tab).split(' ');
-    return mode + ' ' + oid + '\t' + record.slice(tab + 1);
-  }).sort();
-  const reviewed = entries.map(entry => entry.mode + ' ' + entry.oid + '\t' + entry.path).sort();
-  if (written.join('\0') !== reviewed.join('\0')) refuse('the public tree differs from the reviewed tree');
+  checkPublicTree(pub, tree, entries);
   // gitleaks over that staged tree, then the index written again: the same tree id, or it changed during the scan.
-  const leaks = gitleaks(pub);
+  const leaks = gitleaks(pub, scanner);
   if (!leaks.ran || !leaks.clean) refuse('gitleaks over the staged change ' + (leaks.ran ? 'reported a finding' : 'did not run'));
   say('gitleaks (staged): clean');
   if (git(pub, ['write-tree']).trim() !== tree) refuse('the public index changed during its gitleaks scan');
@@ -900,54 +928,57 @@ function commitPublic(pub: string, prior: string, note: Buffer, identity: NodeJS
  */
 export function finalizeRelease(o: { pub: string; rel: string; tag: string; audited: Map<string, string>; publicCommit: string;
   tagNote: Buffer; identity: NodeJS.ProcessEnv; afterTransaction?: (pub: string) => void }): string {
-  const names = [...o.audited.keys()].sort();
-  const present = fs.readdirSync(o.rel).sort();
-  if (present.join('\n') !== names.join('\n')) {
-    refuse('the release folder changed after its audit: ' + names.filter(name => !present.includes(name)).length + ' missing, ' +
-      present.filter(name => !o.audited.has(name)).length + ' added');
-  }
-  const bytes = new Map<string, Buffer>();
-  for (const name of names) {
-    const read = fs.readFileSync(path.join(o.rel, name));
-    if (sha256(read) !== o.audited.get(name)) refuse(name + ' changed after its audit');
-    bytes.set(name, read);
-  }
-  if (git(o.pub, ['rev-parse', 'HEAD']).trim() !== o.publicCommit) refuse('public main is not the public commit that was scanned');
+  const bytes = checkedFiles(o.rel, Object.fromEntries(o.audited), 'the release folder', 'after its audit');
+  const env = hardenedPublicGit(o.pub);
+  checkPublicRefs(o.pub, o.publicCommit, env);
+  return makeReleaseRefs({ ...o, bytes, env });
+}
 
-  // The objects, unnamed: blobs from the audited bytes, the tree, the parentless commit.
-  const lines = names.map(name =>
-    '100644 blob ' + git(o.pub, ['hash-object', '-w', '--no-filters', '--stdin'], { input: bytes.get(name)! }).trim() + '\t' + name);
-  const tree = git(o.pub, ['mktree'], { input: lines.join('\n') + '\n' }).trim();
-  const listed = git(o.pub, ['ls-tree', '-z', '--name-only', tree]).split('\0').filter(Boolean).sort();
+function unclaimedReleaseRefs(pub: string, tag: string, env: NodeJS.ProcessEnv): string[] {
+  const refs = ['refs/tags/' + tag, 'refs/releases/' + tag];
+  const existing = git(pub, ['for-each-ref', '--format=%(refname)', ...refs], { env }).split('\n').filter(Boolean);
+  if (existing.length) refuse(existing.join(' and ') + ' already exist(s); nothing was made');
+  return refs;
+}
+
+function makeReleaseRefs(o: { pub: string; tag: string; bytes: Map<string, Buffer>; publicCommit: string;
+  tagNote: Buffer; identity: NodeJS.ProcessEnv; env: NodeJS.ProcessEnv;
+  beforeTransaction?: (pub: string) => void; afterTransaction?: (pub: string) => void }): string {
+  const { bytes } = o;
+  const names = [...bytes.keys()];
+  const run = (args: string[], input?: string | Buffer) => git(o.pub, args, { env: o.env, input });
+  const raw = (args: string[]) => gitBytes(o.pub, args, o.env);
+  const refNames = unclaimedReleaseRefs(o.pub, o.tag, o.env);
+
+  // Write unnamed objects from the checked buffers.
+  const lines = names.map(name => '100644 blob ' +
+    run(['hash-object', '-w', '--no-filters', '--stdin'], bytes.get(name)!).trim() + '\t' + name);
+  const tree = run(['mktree'], lines.join('\n') + '\n').trim();
+  const listed = run(['ls-tree', '-z', '--name-only', tree]).split('\0').filter(Boolean).sort();
   if (listed.join('\n') !== names.join('\n')) refuse('the release tree does not hold exactly the audited files');
   for (const name of names) {
-    if (sha256(gitBytes(o.pub, ['cat-file', 'blob', tree + ':' + name])) !== o.audited.get(name)) refuse('the release tree holds another ' + name);
+    if (!raw(['cat-file', 'blob', tree + ':' + name]).equals(bytes.get(name)!)) refuse('the release tree holds another ' + name);
   }
-  const releaseCommit = git(o.pub, ['commit-tree', tree, '-m', 'release ' + o.tag], { env: o.identity }).trim();
-  if (git(o.pub, ['rev-list', '--parents', '-n', '1', releaseCommit]).trim() !== releaseCommit) refuse('the release commit has a parent');
+  const identity = { ...o.env, ...Object.fromEntries(Object.entries(o.identity).filter(([key]) => /^GIT_(AUTHOR|COMMITTER)_(NAME|EMAIL|DATE)$/.test(key))) };
+  const releaseCommit = git(o.pub, ['commit-tree', tree, '-m', 'release ' + o.tag], { env: identity }).trim();
+  if (run(['rev-list', '--parents', '-n', '1', releaseCommit]).trim() !== releaseCommit) refuse('the release commit has a parent');
 
-  // The annotated tag object, unnamed, carrying exactly the scanned note.
-  const tagger = git(o.pub, ['var', 'GIT_COMMITTER_IDENT'], { env: o.identity }).trim();
+  const tagger = git(o.pub, ['var', 'GIT_COMMITTER_IDENT'], { env: identity }).trim();
   const header = 'object ' + o.publicCommit + '\ntype commit\ntag ' + o.tag + '\ntagger ' + tagger + '\n\n';
-  const tagObject = git(o.pub, ['mktag'], { input: Buffer.concat([Buffer.from(header), o.tagNote]) }).trim();
-  const madeTag = gitBytes(o.pub, ['cat-file', 'tag', tagObject]);
-  if (!madeTag.equals(Buffer.concat([Buffer.from(header), o.tagNote]))) refuse('the tag object differs from the scanned note');
-  if (git(o.pub, ['rev-parse', tagObject + '^{commit}']).trim() !== o.publicCommit) refuse('the tag object does not name the public commit');
+  const wantedTag = Buffer.concat([Buffer.from(header), o.tagNote]);
+  const tagObject = run(['mktag'], wantedTag).trim();
+  if (!raw(['cat-file', 'tag', tagObject]).equals(wantedTag)) refuse('the tag object differs from the scanned note');
+  if (run(['rev-parse', tagObject + '^{commit}']).trim() !== o.publicCommit) refuse('the tag object does not name the public commit');
 
-  // Every check before the transaction (kickoffs/s230-r3 row 5): neither ref may exist yet.
-  const refNames = ['refs/tags/' + o.tag, 'refs/releases/' + o.tag];
-  const existing = git(o.pub, ['for-each-ref', '--format=%(refname)', ...refNames]).split('\n').filter(Boolean);
-  if (existing.length) refuse(existing.join(' and ') + ' already exist(s); nothing was made');
-
-  // Both refs at once: `create` refuses an existing ref, and the transaction makes all or nothing.
-  git(o.pub, ['update-ref', '--stdin'], {
-    input: 'create ' + refNames[0] + ' ' + tagObject + '\ncreate ' + refNames[1] + ' ' + releaseCommit + '\n',
-  });
+  o.beforeTransaction?.(o.pub);
+  run(['update-ref', '--stdin'], 'option no-deref\nverify refs/heads/main ' + o.publicCommit + '\n' +
+    'option no-deref\ncreate ' + refNames[0] + ' ' + tagObject + '\n' +
+    'option no-deref\ncreate ' + refNames[1] + ' ' + releaseCommit + '\n');
   // After it, a failure is never a plain refusal: both refs now exist, and the line says so and how to remove them.
   let readBack: string;
   try {
     o.afterTransaction?.(o.pub);
-    readBack = git(o.pub, ['for-each-ref', '--format=%(refname) %(objectname)', ...refNames]);
+    readBack = run(['for-each-ref', '--format=%(refname) %(objectname)', ...refNames]);
   } catch { readBack = ''; }
   if (readBack.split('\n').filter(Boolean).sort().join('\n') !==
       [refNames[1] + ' ' + releaseCommit, refNames[0] + ' ' + tagObject].join('\n')) {
@@ -965,6 +996,9 @@ export type Seams = {
   wslLaunch?: Launcher;
   wslDistro?: string;
   rebuild?: Launcher;
+  build?: Launcher;
+  beforeTransaction?: (pub: string) => void;
+  afterTransaction?: (pub: string) => void;
   afterStage?: (pub: string) => void;
   /** After the staged scans, before the public tree is written (kickoffs/s230-r4 row 2). */
   beforeWriteTree?: (pub: string) => void;
@@ -980,7 +1014,239 @@ export type Seams = {
 /** One staged file by its place in the sorted allowlist, never by its path (kickoffs/s230-r3 row 4). */
 const stagedLabel = (files: string[], file: string) => 'staged file ' + (files.indexOf(file) + 1) + ' of ' + files.length;
 
-function prepare(settings: ReturnType<typeof options>, seams: Seams = {}): number {
+type Settings = ReturnType<typeof options>;
+type Manifest = Record<string, string>;
+type Destination = { gitDir: string; checkout: string; previous: string };
+type BuildRecord = { schema: 1; candidate: string; version: string; publicCommit: string; result: BuildReceipt; files: Manifest };
+type ProofReceipt = {
+  schema: 1; version: string; tag: string; candidate: string; destination: Destination; publicCommit: PublicCommit;
+  notes: Manifest; snapshot: Manifest; previousFiles: Manifest; scanInputs: string;
+  proofs: Pick<Proof, 'name' | 'status'>[]; toolchain: BuildReceipt['toolchain'];
+};
+
+const BUILD_RECORD = 'build-record.json';
+const PROOF_RECEIPT = 'proof-receipt.json';
+
+function manifest(files: Map<string, Buffer>): Manifest {
+  return Object.fromEntries([...files].map(([name, bytes]) => [name, sha256(bytes)]));
+}
+
+function readFiles(folder: string, recursive = false): Map<string, Buffer> {
+  const files = new Map<string, Buffer>();
+  for (const entry of fs.readdirSync(folder, { recursive, withFileTypes: true })) {
+    if (recursive && entry.isDirectory()) continue;
+    if (!entry.isFile()) refuse('a release folder contains an entry that is not a regular file');
+    const file = path.join(entry.parentPath, entry.name);
+    files.set(path.relative(folder, file).split(path.sep).join('/'), fs.readFileSync(file));
+  }
+  return files;
+}
+
+function checkedFiles(folder: string, expected: Manifest, label: string, reason: string, recursive = false): Map<string, Buffer> {
+  let files: Map<string, Buffer>;
+  try { files = readFiles(folder, recursive); } catch { return refuse(label + ' could not be read as regular files'); }
+  const names = Object.keys(expected).sort();
+  if (files.size !== names.length || names.some(name => !files.has(name))) refuse(label + ' changed ' + reason + ': file roster differs');
+  for (const name of names) {
+    if (sha256(files.get(name)!) !== expected[name]) refuse((recursive ? label : name) + ' changed ' + reason);
+  }
+  return new Map(names.map(name => [name, files.get(name)!]));
+}
+
+function readNote(work: string, name: string): Buffer {
+  const file = path.join(work, name);
+  if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) refuse('--work has no regular ' + name);
+  return fs.readFileSync(file);
+}
+
+/** Publish a file once, without a window in which a second invocation can replace the anchor. */
+function recordOnce(work: string, name: string, record: BuildRecord | ProofReceipt): string {
+  const bytes = Buffer.from(JSON.stringify(record, null, 2) + '\n');
+  const temporary = path.join(work, '.' + name + '-' + randomUUID());
+  fs.writeFileSync(temporary, bytes, { flag: 'wx' });
+  try { fs.linkSync(temporary, path.join(work, name)); }
+  finally { fs.unlinkSync(temporary); }
+  return sha256(bytes);
+}
+
+function cleanGitEnv(): NodeJS.ProcessEnv {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
+  return { ...env, GIT_NO_REPLACE_OBJECTS: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_COUNT: '3', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: '/dev/null',
+    GIT_CONFIG_KEY_1: 'core.logAllRefUpdates', GIT_CONFIG_VALUE_1: 'false',
+    GIT_CONFIG_KEY_2: 'commit.gpgSign', GIT_CONFIG_VALUE_2: 'false' };
+}
+
+function publicDestination(pub: string): string {
+  const gitDir = path.join(pub, '.git');
+  if (!fs.lstatSync(gitDir, { throwIfNoEntry: false })?.isDirectory() || canonical(gitDir) !== gitDir) {
+    refuse('the public Git directory is missing or redirected');
+  }
+  return gitDir;
+}
+
+function hardenedPublicGit(pub: string): NodeJS.ProcessEnv {
+  const gitDir = publicDestination(pub);
+  // Git 2.39 still reads local config with GIT_CONFIG_GLOBAL and GIT_CONFIG_NOSYSTEM. Only admit ordinary
+  // clone settings and the inert settings overridden below, with include processing off during inspection.
+  for (const name of ['commondir', 'config.worktree', 'objects/info/alternates', 'objects/info/http-alternates', 'info/grafts']) {
+    if (fs.lstatSync(path.join(gitDir, name), { throwIfNoEntry: false })) refuse('the public Git directory has redirected storage or configuration');
+  }
+  for (const name of ['config', 'HEAD', 'packed-refs', 'objects', 'refs', 'refs/heads', 'refs/heads/main', 'refs/tags', 'refs/releases']) {
+    const file = path.join(gitDir, name);
+    if (fs.lstatSync(file, { throwIfNoEntry: false }) && canonical(file) !== file) refuse('the public Git directory has redirected storage');
+  }
+  const config = path.join(gitDir, 'config');
+  if (!fs.lstatSync(config, { throwIfNoEntry: false })?.isFile()) refuse('the public Git directory has no regular config');
+  const env = cleanGitEnv();
+  const settings = git(pub, ['config', '--file', '-', '--no-includes', '--null', '--list'], { env, input: fs.readFileSync(config) });
+  for (const setting of settings.split('\0').filter(Boolean)) {
+    const [key, value] = setting.split('\n', 2);
+    const allowed = (key === 'core.repositoryformatversion' && value === '0') ||
+      (key === 'core.bare' && value === 'false') ||
+      /^(?:core\.(filemode|symlinks|ignorecase|autocrlf|logallrefupdates|hookspath)|remote\.origin\.(url|fetch)|branch\.main\.(remote|merge)|user\.(name|email)|commit\.gpgsign)$/.test(key ?? '');
+    if (!allowed) refuse('the public Git directory has unsupported local configuration');
+  }
+  const rooted = { ...env, GIT_DIR: gitDir };
+  if (canonical(git(pub, ['rev-parse', '--absolute-git-dir'], { env: rooted }).trim()) !== gitDir ||
+      canonical(git(pub, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { env: rooted }).trim()) !== gitDir) {
+    refuse('Git would write to a different public Git directory');
+  }
+  return rooted;
+}
+
+function checkPublicRefs(pub: string, commit: string, env: NodeJS.ProcessEnv): void {
+  const read = (ref: string) => git(pub, ['rev-parse', '--verify', ref], { env }).trim();
+  if (read('refs/heads/main') !== commit) refuse('public main is not the public commit that was scanned');
+  if (read('HEAD') !== commit) refuse('public HEAD is not the public commit that was scanned');
+  if (git(pub, ['for-each-ref', '--format=%(refname)', 'refs/replace/' + commit], { env }).trim()) {
+    refuse('the public commit has a replacement ref');
+  }
+}
+
+function loadScanner() {
+  const command = gitleaksCommand();
+  const scanner = path.isAbsolute(command) ? command : (process.env.PATH ?? '').split(path.delimiter)
+    .filter(folder => path.isAbsolute(folder))
+    .map(folder => path.join(folder, command + (process.platform === 'win32' ? '.exe' : '')))
+    .find(file => fs.statSync(file, { throwIfNoEntry: false })?.isFile());
+  const unavailable = 'gitleaks is not installed or does not answer `gitleaks version`; nothing was scanned';
+  if (!scanner) return refuse(unavailable);
+  const run = spawnSync(scanner, ['version'], { cwd: tools, encoding: 'utf8', windowsHide: true });
+  if (run.error || run.status !== 0) refuse(unavailable);
+  const termRoot = path.join(process.env['USERPROFILE'] || os.homedir(), '.library');
+  const deny = readTerms(path.join(termRoot, 'identity-denylist.txt')), allow = readTerms(path.join(termRoot, 'identity-allowlist.txt'));
+  if (!deny.length) refuse('no identity denylist terms in .library/identity-denylist.txt under the home folder, so the identity scans would pass everything');
+  return { scanner, version: run.stdout.trim(), deny, allow };
+}
+
+function scanFingerprint(scanner: string, version: string, terms: ScanTerms): string {
+  return sha256(Buffer.from(JSON.stringify([terms, canonical(scanner), sha256(fs.readFileSync(scanner)), version])));
+}
+
+function destination(pub: string, checkout: string, previous: string): Destination {
+  const gitDir = publicDestination(pub);
+  if (overlaps(gitDir, checkout) || overlaps(gitDir, previous) ||
+      ['pub', 'rel'].some(name => overlaps(gitDir, canonical(path.join(previous, name))))) {
+    refuse('the public Git directory overlaps the checkout or previous release');
+  }
+  return { gitDir, checkout, previous };
+}
+
+function recordedIdentity(record: PublicCommit): NodeJS.ProcessEnv {
+  const { author, committer } = record;
+  if (!author || !committer) return refuse('the public commit has no complete author and committer');
+  return { GIT_AUTHOR_NAME: author.name, GIT_AUTHOR_EMAIL: author.email, GIT_AUTHOR_DATE: author.date,
+    GIT_COMMITTER_NAME: committer.name, GIT_COMMITTER_EMAIL: committer.email, GIT_COMMITTER_DATE: committer.date };
+}
+
+/** The same verification is used by finalize and by an already-proved preparation. */
+function proved(settings: Settings, work: string, checkout: string, previous: string, anchor: string | undefined, seams: Seams) {
+  if (!anchor) return refuse('the folder already has a proof receipt; supply its external --receipt-sha256');
+  const file = path.join(work, PROOF_RECEIPT);
+  if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) return refuse('the folder has no proof receipt');
+  const bytes = fs.readFileSync(file);
+  if (sha256(bytes) !== anchor) refuse('the proof receipt does not match --receipt-sha256');
+  const receipt = JSON.parse(bytes.toString('utf8')) as ProofReceipt;
+  if (receipt.schema !== 1) refuse('the proof receipt schema is unsupported');
+  if (receipt.candidate !== settings.commit) refuse('--commit differs from the proof receipt');
+  if (receipt.version !== settings.version || receipt.tag !== 'v' + settings.version) refuse('--version differs from the proof receipt');
+  if (git(checkout, ['rev-parse', '--verify', 'HEAD'], { env: cleanGitEnv() }).trim() !== settings.commit) {
+    refuse('the candidate checkout HEAD differs from --commit');
+  }
+  const pub = path.join(work, 'pub');
+  const target = destination(pub, checkout, previous);
+  for (const key of ['gitDir', 'checkout', 'previous'] as const) {
+    if (target[key] !== receipt.destination[key]) refuse('the public Git directory, checkout or previous release differs from the recorded destination');
+  }
+  const env = hardenedPublicGit(pub);
+  const commit = receipt.publicCommit.id;
+  checkPublicRefs(pub, commit, env);
+  unclaimedReleaseRefs(pub, receipt.tag, env);
+  const actual = publicObject(pub, commit, env);
+  for (const key of ['tree', 'parent', 'message', 'author', 'committer'] as const) {
+    if (JSON.stringify(actual[key]) !== JSON.stringify(receipt.publicCommit[key])) refuse('the public commit ' + key + ' differs from the proof receipt');
+  }
+  const notes = new Map(NOTES.map(name => [name, readNote(work, name)]));
+  for (const [name, note] of notes) {
+    if (sha256(note) !== receipt.notes[name]) refuse(name + ' differs from the proof receipt');
+  }
+  const snapshot = checkedFiles(path.join(work, 'snap'), receipt.snapshot, 'the release snapshot', 'since the proofs');
+  checkedFiles(path.join(previous, 'rel'), receipt.previousFiles, 'the previous release', 'since the proofs', true);
+  const { scanner, version, deny, allow } = loadScanner();
+  const values = deploymentValues(settings.library, checkout);
+  if (scanFingerprint(scanner, version, { deny, allow, values }) !== receipt.scanInputs) {
+    refuse('the effective scan inputs changed; run a fresh build-and-prove');
+  }
+  if (settings.phase === 'build-and-prove') {
+    say('already proved: the proof receipt and its inputs match');
+    return 0;
+  }
+  const release = makeReleaseRefs({ pub, tag: receipt.tag, bytes: snapshot, publicCommit: commit, env,
+    tagNote: notes.get('pub-tag.txt')!, identity: recordedIdentity(receipt.publicCommit),
+    beforeTransaction: seams.beforeTransaction, afterTransaction: seams.afterTransaction });
+  say('refs/releases/' + receipt.tag + ' = ' + release + ', ' + snapshot.size + ' audited files; tag ' + receipt.tag + ' carries pub-tag.txt');
+  say('READY: main ' + commit + ', tag ' + receipt.tag + ', refs/releases/' + receipt.tag + '; nothing pushed');
+  return 0;
+}
+
+function reusableBuild(o: { work: string; pub: string; rel: string; previousPub: string; origin: string; commit: string; version: string;
+  entries: ReturnType<typeof publicTreeEntries>; note: Buffer }): { prior: string; record: BuildRecord; bun: string } {
+  try {
+    const env = hardenedPublicGit(o.pub);
+    const remote = git(o.previousPub, ['ls-remote', '--exit-code', '--', o.origin, 'refs/heads/main']).trim();
+    const [prior, remoteRef] = remote.split('\t');
+    if (!prior || !/^[0-9a-f]{40}$/.test(prior) || remoteRef !== 'refs/heads/main') return refuse('the previous public main cannot be established');
+    const publicCommit = git(o.pub, ['rev-parse', '--verify', 'refs/heads/main'], { env }).trim();
+    checkPublicRefs(o.pub, publicCommit, env);
+    const actual = publicObject(o.pub, publicCommit, env);
+    // Check the independently learned parent's object id before using its author as the expected identity.
+    const parent = publicObject(o.pub, prior, env);
+    if (!parent.author) return refuse('the previous public main has no author');
+    checkPublicTree(o.pub, actual.tree, o.entries, env);
+    comparePublicCommit(actual, { parent: prior, name: parent.author.name,
+      email: parent.author.email, message: o.note });
+
+    const file = path.join(o.work, BUILD_RECORD);
+    if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) refuse('the build record is not a regular file');
+    const record = JSON.parse(fs.readFileSync(file, 'utf8')) as BuildRecord;
+    if (record.schema !== 1 || record.candidate !== o.commit || record.version !== o.version || record.publicCommit !== publicCommit ||
+        receiptProblem(record.result, publicCommit) || !Array.isArray(record.result.archives)) refuse('the build record differs from the verified inputs');
+    const files = checkedFiles(o.rel, record.files, 'the built release', 'since the build');
+    if (!coversBuildArchives(record.result.archives, o.version, files)) refuse('the build record does not describe the judged archives');
+    const bun = resolveBun();
+    if (!bun) return refuse('the build record needs a usable Bun executable');
+    const current = spawnSync(bun, ['--version'], { cwd: tools, env: childEnv(), encoding: 'utf8', windowsHide: true });
+    if (record.result.toolchain.node !== process.version || current.status !== 0 || current.stdout.trim() !== record.result.toolchain.bun) {
+      refuse('the build record toolchain differs from the current Node and Bun');
+    }
+    return { prior, record, bun };
+  } catch (error) {
+    return refuse((error instanceof Refusal ? error.message : 'the build record cannot be verified') + '; start a fresh preparation');
+  }
+}
+
+function prepare(settings: Settings, seams: Seams = {}): number {
   const { version, commit, dryRun } = settings;
   const tag = 'v' + version;
   const checkout = canonical(settings.checkout), previous = canonical(settings.previous), work = canonical(settings.work);
@@ -997,23 +1263,23 @@ function prepare(settings: ReturnType<typeof options>, seams: Seams = {}): numbe
   if (!fs.existsSync(path.join(previousPub, '.git'))) refuse('--previous has no public clone at pub');
   if (!fs.existsSync(path.join(previousRel, 'SHA256SUMS'))) refuse('--previous has no rel/SHA256SUMS');
   if (built && !fs.existsSync(path.join(built, 'SHA256SUMS'))) refuse('--built-release has no SHA256SUMS');
-  if (fs.existsSync(work)) {
+  const { phase, anchor } = settings;
+  if (phase === 'finalize' || (!dryRun && fs.lstatSync(path.join(work, PROOF_RECEIPT), { throwIfNoEntry: false }))) {
+    return proved(settings, work, checkout, previous, anchor, seams);
+  }
+  if (anchor) refuse('there is no proof receipt matching --receipt-sha256');
+  const resuming = !dryRun && fs.existsSync(path.join(work, BUILD_RECORD));
+  if (!resuming && fs.existsSync(work)) {
     const extra = fs.readdirSync(work).filter(name => !NOTES.includes(name));
     if (extra.length) refuse('--work already holds ' + extra.length + ' other entr(ies); start from a folder holding only ' + NOTES.join(' and '));
   }
-  const notes = path.join(work, 'pub-commit.txt'), tagNotes = path.join(work, 'pub-tag.txt');
-  if (!fs.existsSync(notes)) refuse('--work has no pub-commit.txt');
-  if (!dryRun && !fs.existsSync(tagNotes)) refuse('--work has no pub-tag.txt');
+  if (!fs.existsSync(path.join(work, NOTES[0]!))) refuse('--work has no pub-commit.txt');
+  if (!dryRun && !fs.existsSync(path.join(work, NOTES[1]!))) refuse('--work has no pub-tag.txt');
   say((dryRun ? 'dry run: ' : '') + 'preparing Deskpost ' + version + ' from --checkout at ' + commit);
 
-  // Gitleaks and the identity denylist first: without either, every scan below would pass everything.
-  const scanner = gitleaksCommand();
-  const leaksVersion = spawnSync(scanner, ['version'], { encoding: 'utf8', windowsHide: true });
-  if (leaksVersion.error || leaksVersion.status !== 0) refuse('gitleaks is not installed or does not answer `gitleaks version`; nothing was scanned');
-  say('gitleaks ' + (/\d+\.\d+\.\d+/.exec(leaksVersion.stdout)?.[0] ?? '(version not shown)'));
-  const termRoot = path.join(process.env['USERPROFILE'] || os.homedir(), '.library');
-  const deny = readTerms(path.join(termRoot, 'identity-denylist.txt')), allow = readTerms(path.join(termRoot, 'identity-allowlist.txt'));
-  if (!deny.length) refuse('no identity denylist terms in .library/identity-denylist.txt under the home folder, so the identity scans would pass everything');
+  // Without the scanner and the identity denylist the scans would pass everything.
+  const { scanner, version: leaksVersion, deny, allow } = loadScanner();
+  say('gitleaks ' + (/\d+\.\d+\.\d+/.exec(leaksVersion)?.[0] ?? '(version not shown)'));
   say('identity denylist: ' + deny.length + ' term(s); allowlist ' + allow.length);
 
   // The reviewed source, before anything is written.
@@ -1028,62 +1294,73 @@ function prepare(settings: ReturnType<typeof options>, seams: Seams = {}): numbe
   say('checkout: HEAD is the reviewed commit; the tree is clean');
   checkManifests(checkout, commit, version);
 
-  // The deployment values this machine's Library configures (s230-r2 row 3): never the disposable clone's own settings.
   const values = deploymentValues(settings.library, checkout);
+  const terms = { deny, allow, values };
+  const fingerprint = dryRun ? '' : scanFingerprint(scanner, leaksVersion, terms);
   say('deployment values: ' + values.length + ' configured value(s) from the Library settings');
-  // Both notes as the exact bytes the commit and the tag will carry, scanned before anything is staged (row 3).
   const noteBytes = new Map<string, Buffer>();
-  for (const [name, file] of [['pub-commit.txt', notes], ['pub-tag.txt', tagNotes]] as const) {
-    if (!fs.existsSync(file)) continue;
-    const bytes = fs.readFileSync(file);
+  for (const name of NOTES) {
+    if (!fs.existsSync(path.join(work, name))) continue;
+    const bytes = readNote(work, name);
     if (identityHitsInBytes(name, bytes, deny, allow)) refuse(name + ': identity terms found; nothing was staged');
     if (deploymentHitsInBytes(name, bytes, values)) refuse(name + ': deployment values or private endpoints found; nothing was staged');
     noteBytes.set(name, bytes);
   }
-  gitleaksFolder(scanner, work, 'the release notes');
+
+  // A resumed clone's refs, config and build record cannot establish the parent.
+  const pub = path.join(work, 'pub');
+  const origin = dryRun ? previousPub : git(previousPub, ['remote', 'get-url', 'origin']).trim();
+  const reviewedEntries = () => {
+    try { return publicTreeEntries(checkout, commit); } catch {
+      return refuse("the reviewed commit's public tree holds a symbolic link, a submodule or an invalid allowlist entry");
+    }
+  };
+  const rel = built ?? path.join(work, 'rel');
+  const existingEntries = resuming ? reviewedEntries() : null;
+  const resumed = existingEntries
+    ? reusableBuild({ work, pub, rel, previousPub, origin, commit, version, entries: existingEntries, note: noteBytes.get('pub-commit.txt')! })
+    : null;
+
+  fs.mkdirSync(work, { recursive: true });
+  // shortcut: reuse the build only. Keep every proof fresh until individually anchored proof reuse has its own charter.
+  const attempt = resumed ? fs.mkdtempSync(path.join(work, 'attempt-')) : work;
+  const noteFolder = resumed ? freshCopy(attempt, 'notes-', noteBytes) : work;
+  gitleaksFolder(scanner, noteFolder, 'the release notes');
   for (const [name, bytes] of noteBytes) {
-    if (!fs.readFileSync(path.join(work, name)).equals(bytes)) refuse(name + ' changed while it was scanned');
+    if (!readNote(noteFolder, name).equals(bytes)) refuse(name + ' changed while it was scanned');
   }
   say('release notes: ' + [...noteBytes.keys()].join(' and ') + ' clean of identity terms, deployment values and gitleaks findings');
 
-  // 1. Public main, in a clone made here.
-  fs.mkdirSync(work, { recursive: true });
-  const pub = path.join(work, 'pub');
-  const origin = dryRun ? previousPub : git(previousPub, ['remote', 'get-url', 'origin']).trim();
-  git(work, ['clone', '-q', '--no-hardlinks', '--branch', 'main', '-c', 'core.autocrlf=false', origin, pub]);
-  if (git(pub, ['tag', '-l', tag]).trim()) refuse('the public repository already has ' + tag);
-  const prior = git(pub, ['rev-parse', 'HEAD']).trim();
-  const [authorName = '', authorEmail = ''] = git(pub, ['log', '-1', '--format=%an%x00%ae', prior]).trim().split('\0');
+  const stagedPub = path.join(attempt, 'pub');
+  git(previousPub, ['clone', '-q', '--no-hardlinks', '--branch', 'main', '-c', 'core.autocrlf=false', origin, stagedPub]);
+  if (git(stagedPub, ['tag', '-l', tag]).trim()) refuse('the public repository already has ' + tag);
+  const prior = git(stagedPub, ['rev-parse', 'HEAD']).trim();
+  if (resumed && prior !== resumed.prior) refuse('the previous public main changed; start a fresh preparation');
+  const [authorName = '', authorEmail = ''] = git(stagedPub, ['log', '-1', '--format=%an%x00%ae', prior]).trim().split('\0');
   const author = authorName + ' <' + authorEmail + '>';
   const identity = { ...repositoryNeutralEnv(), GIT_AUTHOR_NAME: authorName, GIT_AUTHOR_EMAIL: authorEmail,
     GIT_COMMITTER_NAME: authorName, GIT_COMMITTER_EMAIL: authorEmail };
-  // Its short hash only (kickoffs/s230-r3 row 4): the prior subject was never scanned.
   say('public main: ' + prior.slice(0, 12) + (dryRun ? ' (a disposable copy of the previous clone)' : ''));
 
   // 2. The full public allowlist, every staged path and blob equal to the reviewed commit.
-  // The reviewed commit's own tree and its own allowlist: never the working files, which a skip-worktree entry can hide.
-  let entries: ReturnType<typeof publicTreeEntries> = [];
-  // A fixed line (kickoffs/s230-r4 row 4): its errors name the link's or submodule's path, which is input.
-  try { entries = publicTreeEntries(checkout, commit); } catch {
-    refuse("the reviewed commit's public tree holds a symbolic link, a submodule or an invalid allowlist entry");
-  }
+  const entries = existingEntries ?? reviewedEntries();
   const files = entries.map(entry => entry.path).sort();
   const blobs = new Map(entries.map(entry => [entry.path, entry.oid]));
-  git(pub, ['rm', '-rq', '--ignore-unmatch', '.']);
+  git(stagedPub, ['rm', '-rq', '--ignore-unmatch', '.']);
   // The commit's blobs, not the working files: a checkout's attributes can rewrite line endings on the way out.
   const contents = readBlobs(checkout, files.map(file => blobs.get(file)!));
   files.forEach((file, index) => {
-    fs.mkdirSync(path.dirname(path.join(pub, file)), { recursive: true });
-    fs.writeFileSync(path.join(pub, file), contents[index]!);
+    fs.mkdirSync(path.dirname(path.join(stagedPub, file)), { recursive: true });
+    fs.writeFileSync(path.join(stagedPub, file), contents[index]!);
   });
   // What each archive must hold besides its build-written files: the release's narrowing of this public tree.
   const members = releaseFiles(files);
-  git(pub, ['add', '-A']);
+  git(stagedPub, ['add', '-A']);
   // The committed modes, not the clone's (row 7): with core.fileMode off, `add` keeps the prior tree's 100644 for an
   // executable whose bytes did not change. Each entry is set from the reviewed commit, then read back.
-  git(pub, ['update-index', '--index-info'], { input: entries.map(entry => entry.mode + ' ' + entry.oid + '\t' + entry.path).join('\n') + '\n' });
-  seams.afterStage?.(pub);
-  const staged = new Map(git(pub, ['ls-files', '-s', '-z']).split('\0').filter(Boolean)
+  git(stagedPub, ['update-index', '--index-info'], { input: entries.map(entry => entry.mode + ' ' + entry.oid + '\t' + entry.path).join('\n') + '\n' });
+  seams.afterStage?.(stagedPub);
+  const staged = new Map(git(stagedPub, ['ls-files', '-s', '-z']).split('\0').filter(Boolean)
     .map(record => [record.slice(record.indexOf('\t') + 1), record.slice(0, record.indexOf('\t')).split(' ')]));
   if (staged.size !== files.length) refuse('the clone stages ' + staged.size + ' file(s) and the allowlist names ' + files.length);
   const differ = files.filter(file => staged.get(file)?.[1] !== blobs.get(file));
@@ -1091,7 +1368,7 @@ function prepare(settings: ReturnType<typeof options>, seams: Seams = {}): numbe
   const modes = new Map(entries.map(entry => [entry.path, entry.mode]));
   const remoded = files.filter(file => staged.get(file)?.[0] !== modes.get(file));
   if (remoded.length) refuse(remoded.length + ' staged mode(s) differ from ' + commit + ', first: ' + stagedLabel(files, remoded[0]!));
-  const changes = git(pub, ['diff', '--cached', '--name-only', '-z']).split('\0').filter(Boolean).length;
+  const changes = git(stagedPub, ['diff', '--cached', '--name-only', '-z']).split('\0').filter(Boolean).length;
   say('staged ' + files.length + ' public file(s), every blob and mode equal to ' + commit + '; ' + changes + ' change(s) against public main');
 
   // 3. The scans over the exact staged blobs, every one read whole in every decoding (row 3): a term added to the denylist
@@ -1114,40 +1391,49 @@ function prepare(settings: ReturnType<typeof options>, seams: Seams = {}): numbe
     refuse('the public commit identity holds identity terms or deployment values');
   }
   say('commit identity: clean');
-  seams.beforeWriteTree?.(pub);
+  seams.beforeWriteTree?.(stagedPub);
 
   // 4. The public commit (gitleaks over its staged tree first), then the release built from it (or, in a dry run, the
   // supplied one).
-  const publicCommit = commitPublic(pub, prior, noteBytes.get('pub-commit.txt')!, identity, authorName, authorEmail, entries);
+  const stagedCommit = commitPublic(stagedPub, prior, noteBytes.get('pub-commit.txt')!, identity, authorName, authorEmail, entries, scanner);
+  const publicCommit = resumed?.record.publicCommit ?? stagedCommit;
+  if (resumed) fs.rmSync(stagedPub, { recursive: true });
   say('public commit ' + publicCommit + (dryRun ? ' (disposable)' : ''));
-  const terms = { deny, allow, values };
   const expected = built ? commit : publicCommit, gitDir = built ? checkout : pub;
-  const rel = built ?? path.join(work, 'rel');
   let receipt: ArchiveIdentity['receipt'] = { file: settings.receipt };
+  let build: BuildReceipt | undefined;
   if (built) {
     say('built release: checking --built-release against the reviewed commit');
   } else {
-    const bun = resolveBun(work) ?? refuse('the Bun executable could not be resolved');
-    const result = buildRelease(cloneForBuild(pub, publicCommit, work), rel, work, bun, TARGETS, terms);
-    if (!result || !Array.isArray(result.archives)) refuse('the build printed no usable JSON result');
-    say('build: ' + result.byte_audit + '; ' + result.archives.map(row => row.archive + ' smoke ' + row.smoke).join(', '));
-    receipt = { result, bun };
+    const bun = resumed?.bun ?? resolveBun() ?? refuse('the Bun executable could not be resolved');
+    build = resumed?.record.result ?? buildRelease(cloneForBuild(pub, publicCommit, work), rel, work, bun, TARGETS, terms, seams.build);
+    if (!build || !Array.isArray(build.archives)) refuse('the build printed no usable JSON result');
+    if (!dryRun && !resumed) {
+      recordOnce(work, BUILD_RECORD, { schema: 1, candidate: commit, version, publicCommit, result: build, files: manifest(readFiles(rel)) });
+    }
+    if (resumed) say('build reused: verified release files and targets');
+    else say('build: ' + build.byte_audit + '; ' + build.archives.map(row => row.archive + ' smoke ' + row.smoke).join(', '));
+    receipt = { result: build, bun };
   }
   // From here on only the bytes read once from the copy under <work>/snap are checked (s230-r3 row 6, s230-r4 row 3).
-  const snap = path.join(work, 'snap');
+  const snap = path.join(attempt, 'snap');
   const { archives, audited, files: released } = checkRelease(rel, version, expected, gitDir, members, snap, seams);
   seams.afterAudit?.(rel, snap);
 
   // 5. The archives and loose files: the identity terms and the deployment values over every member's name and bytes and
   // every loose file, in every decoding, before extraction; then gitleaks over the extracted members and the loose files.
-  const extracted = scanRelease(released, archives, [...LOOSE, 'SHA256SUMS'], path.join(work, 'x'), terms, scanner);
+  const extraction = path.join(attempt, 'x');
+  const extracted = scanRelease(released, archives, [...LOOSE, 'SHA256SUMS'], extraction, terms, scanner);
+  if (resumed) fs.rmSync(extraction, { recursive: true });
   say('identity and deployment (archives): clean over ' + extracted + ' member(s), their names and ' + (LOOSE.length + 1) +
     ' loose file(s), in every decoding');
   say('gitleaks (archives and loose files): clean');
   seams.afterScans?.(rel, snap);
 
   // 6. The proofs a release needs beyond its bytes. A missing or partial one is never READY.
-  const results = proofs(checkout, commit, released, previousRel, { repo: gitDir, commit: expected, work, version, receipt }, terms, seams);
+  let previousFiles: Manifest = {};
+  const results = proofs(checkout, commit, released, previousRel, { repo: gitDir, commit: expected, work: attempt, version, receipt },
+    terms, seams, files => { previousFiles = files; });
   for (const proof of results) say('proof ' + proof.name + ': ' + proof.status + ' (' + proof.detail + ')');
   const open = results.filter(proof => proof.status !== 'passed');
   if (open.length) {
@@ -1159,11 +1445,25 @@ function prepare(settings: ReturnType<typeof options>, seams: Seams = {}): numbe
     return 0;
   }
 
-  // 7. The tag and the release ref, only now, from the audited files and the scanned tag note.
-  const releaseCommit = finalizeRelease({ pub, rel: snap, tag, audited, publicCommit, tagNote: noteBytes.get('pub-tag.txt')!, identity });
-  say('refs/releases/' + tag + ' = ' + releaseCommit + ', ' + audited.size + ' audited files; tag ' + tag + ' carries pub-tag.txt');
-  say('READY: main ' + publicCommit + ', tag ' + tag + ', refs/releases/' + tag + '; nothing pushed');
-  return 0;
+  const target = destination(pub, checkout, previous);
+  const env = hardenedPublicGit(pub);
+  checkPublicRefs(pub, publicCommit, env);
+  const publicInfo = publicObject(pub, publicCommit, env);
+  if (resumed) {
+    // shortcut: retain the earlier proof evidence on retry. Prune it when repeated attempts need a retention rule.
+    // The receipt always addresses the final <work>/snap.
+    const finalSnap = path.join(work, 'snap');
+    if (fs.existsSync(finalSnap)) fs.renameSync(finalSnap, path.join(attempt, 'prior-snap'));
+    fs.renameSync(snap, finalSnap);
+  }
+  const digest = recordOnce(work, PROOF_RECEIPT, {
+    schema: 1, version, tag, candidate: commit, destination: target, publicCommit: publicInfo,
+    notes: manifest(noteBytes), snapshot: Object.fromEntries(audited), previousFiles, scanInputs: fingerprint,
+    proofs: results.map(({ name, status }) => ({ name, status })), toolchain: build!.toolchain,
+  });
+  say('proof receipt sha256 ' + digest);
+  return phase === 'build-and-prove' ? 0 : proved(settings, work, checkout, previous, digest, seams);
+
 }
 
 /**

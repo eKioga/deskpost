@@ -55,6 +55,22 @@ for a correction as for a new unit, and the builder hands back with the finding.
 
 **Every Kickoff starts from [the one-page template](kickoff-template.md).** Fill the block in a file and run
 `node tools/kickoff-check.mts <file> --train <register file>` before `hub edit --mode new-page --content-path <file>`.
+
+1. A row's `Files:` backticked repository path must match OWNS PATHS. The checker ignores a suffix from the first
+   `#` onward, template placeholders, prose and names without a slash.
+2. Each `INPUT:` line names one artifact path, its platform and `sha256 <64 hex>`. Backtick paths with spaces.
+3. A `TOOLS:` block holds one probe name and plain arguments per line. End it with a blank line. The checker
+   refuses shell syntax. The posting tool's registry decides which probes exist.
+4. A row's `Deletes:` line lists comma-separated backticked old paths covered by OWNS PATHS. For a rename, put
+   the new path in the row's file list. A tracked mention is settled by naming its owned file in a row's file list
+   or by giving a `History:` entry on the deleting row, with one backticked file, a colon and a reason.
+   When the caller supplies no search results, the checker warns that it did not search for mentions.
+5. The posting tool writes the `PREFLIGHT:` line before TRAIN. For a release Kickoff, the Hub writer and
+   `deskpost kickoff send` both require `--preflight-receipt <file>`. They check the receipt file's digest, the
+   fixed page bytes with the receipt line removed, the base, the ordered destinations, the actual destination,
+   and successful inputs and probes. Use the bare Project slug for a Hub destination and the Library identifier
+   and seat name for a send destination.
+
 Run that check in a clean detached checkout at the Kickoff's pinned base: `git worktree add --detach <path> <base-sha>`.
 Then give its `kernel/node_modules` a junction to an existing checkout's dependencies with
 `New-Item -ItemType Junction -Path <path>/kernel/node_modules -Target <existing-checkout>/kernel/node_modules`.
