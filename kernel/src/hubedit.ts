@@ -56,6 +56,30 @@ function refuse(message: string): never {
   throw new HubEditRefusal(message);
 }
 
+const CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
+/**
+ * WHICH INVOCATION WROTE A HUB EDIT JOURNAL (kickoffs/s260, train ledger-journal-terminal-writer-hub). The closeout ledger
+ * settles an interrupted `hub edit` from a completed journal, and until this stamp nothing in the journal told one process's
+ * write from another's: a later write from a plain terminal, by the same seat to the same Hub, looked the same. The stamp is
+ * this process (its id and its start time to the millisecond; an id can be reused, the pair only by a process started in the
+ * same millisecond) and the conversation it ran for, the same `CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID` the ledger
+ * records, each null when unset or not an id the ledger accepts. A plain terminal stamps null conversations, so even a
+ * reused process id cannot make its journal carry an assistant invocation's identity.
+ */
+export function journalInvocation(env: NodeJS.ProcessEnv = process.env): Record<string, PsJsonValue> {
+  const conversation = (name: string): string | null => {
+    const value = env[name];
+    return value && CONVERSATION_ID.test(value) ? value : null;
+  };
+  return {
+    process_id: process.pid,
+    process_started_utc: new Date(performance.timeOrigin).toISOString(),
+    claude_session: conversation('CLAUDE_CODE_SESSION_ID'),
+    codex_thread: conversation('CODEX_THREAD_ID'),
+  };
+}
+
 /**
  * A HUB PAGE'S LIMIT FOLLOWS HOW OFTEN IT IS READ (kickoffs/s125 row 1; ADR-0082). `_project` and `connections` at the
  * Hub root are read on every return to the Hub, by every seat; every other page only when a seat asks for it. The
@@ -1748,6 +1772,7 @@ async function hubEditUnwarned(argv: string[], workspace: string, loadedContent:
       planned_records: notebookSource === null ? [] : [{ path: pagePath, source: notebookSource, sha256: notebookSourceHash }],
       previous_body: currentBody,
       error: errorText,
+      invocation: journalInvocation(),
       ...(state === 'complete' && undoable
         ? {
             undo: undoBlock(workspace, {

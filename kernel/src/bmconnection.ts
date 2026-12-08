@@ -26,7 +26,10 @@ import { parseArguments } from './argv.ts';
 import { argumentTable } from './verbs.ts';
 import { writeAtomicText } from './fsx.ts';
 import { markerPath, readMarker, withMarkerLock } from './workspace.ts';
-import { isLocalBackend, markerConnection, McpSession, mcpTimeoutMs, type BasicMemoryConnection } from './basicmemory.ts';
+import {
+  isLocalBackend, markerConnection, McpSession, mcpTimeoutMs, readProjectToolSurface, sendWrite,
+  type BasicMemoryConnection, type Json, type ProjectToolSurface,
+} from './basicmemory.ts';
 import { isSharedCollectionRoot } from './ownership.ts';
 
 export class ConnectionRefusal extends Error {}
@@ -49,31 +52,53 @@ export interface ServerProject {
   path: string;
 }
 
-/**
- * The server's projects, as `list_memory_projects` names them: name, UUID (`external_id`), path. On Basic Memory 1.0 the
- * same list is `bm_project` with `command: "list"`, in the same shape (kickoffs/s175 row 1(c)).
- */
+function refuseProjectTools(surface: Extract<ProjectToolSurface, { version: 'unknown' }>): never {
+  refuse('The Basic Memory server needs bm_project (1.0) or both bm_project_list and bm_project_create (1.1). ' +
+    `It lacks ${surface.missing.join(', ')}.`);
+}
+
+/** The server's projects, with the same name, UUID and path on all supported surfaces. */
 export async function listServerProjects(session: McpSession): Promise<ServerProject[]> {
-  const response = session.surface === 'bm'
-    ? await session.callTool('bm_project', { command: 'list', output_format: 'json' })
-    : await session.callTool('list_memory_projects', { output_format: 'json' });
+  const surface = readProjectToolSurface(session.tools);
+  let tool: string;
+  const args: Record<string, Json> = { output_format: 'json' };
+  if (surface.version === '1.1') tool = 'bm_project_list';
+  else if (surface.version === '1.0') {
+    tool = 'bm_project';
+    args['command'] = 'list';
+  } else if (session.tools === null || session.tools.includes('list_memory_projects')) {
+    // Older servers could answer the legacy list even when their MCP tool list was unavailable.
+    tool = 'list_memory_projects';
+  } else refuseProjectTools(surface);
+  const response = await session.callTool(tool, args);
   const result = field(response, 'result');
   if (field(response, 'error') !== undefined && field(response, 'error') !== null) refuse('The Basic Memory server refused to list its projects.');
   if (field(result, 'isError') === true) refuse('The Basic Memory server refused to list its projects.');
   let listed: unknown = field(field(result, 'structuredContent'), 'result');
   if (field(listed, 'projects') === undefined) {
-    const block = (field(result, 'content') as unknown[] | undefined)?.find((item) => field(item, 'type') === 'text');
+    const blocks = field(result, 'content');
+    const block = Array.isArray(blocks) ? blocks.find((item) => field(item, 'type') === 'text') : undefined;
     try {
       listed = JSON.parse(String(field(block, 'text') ?? ''));
     } catch {
-      refuse('The Basic Memory server answered list_memory_projects with nothing this program can read.');
+      refuse(`The Basic Memory server answered ${tool} with nothing this program can read.`);
     }
   }
   const projects = field(listed, 'projects');
-  if (!Array.isArray(projects)) refuse('The Basic Memory server answered list_memory_projects with no project list.');
+  if (!Array.isArray(projects)) refuse(`The Basic Memory server answered ${tool} with no project list.`);
   return projects
     .map((project) => ({ name: String(field(project, 'name') ?? ''), id: String(field(project, 'external_id') ?? ''), path: String(field(project, 'path') ?? '') }))
     .filter((project) => project.name.trim());
+}
+
+/** Send the create once. After a dropped session the caller can confirm it with listServerProjects. */
+export async function createServerProject(session: McpSession, name: string, path: string): Promise<{ dropped: boolean; response: unknown }> {
+  const surface = readProjectToolSurface(session.tools);
+  const args = { name, path, output_format: 'json' };
+  const label = `Creating the project '${name}'`;
+  if (surface.version === '1.0') return sendWrite(session, 'bm_project', { ...args, command: 'create' }, label);
+  if (surface.version === '1.1') return sendWrite(session, 'bm_project_create', args, label);
+  refuseProjectTools(surface);
 }
 
 /** Open a session, bounded by the MCP timeout, or the reason it could not be opened. */

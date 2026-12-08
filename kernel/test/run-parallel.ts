@@ -505,11 +505,23 @@ export function verdict(section: number | 'whole', status: number | null, output
 function decodedCommand(command: string): string {
   return command.replace(/(-InputJsonBase64\s+)["']?([A-Za-z0-9+/=]+)["']?/gi, (_m, prefix: string, data: string) => `${prefix}${Buffer.from(data, 'base64').toString('utf8')}`);
 }
+/**
+ * THE COVERAGE REQUEST (PLAN-selected-checks.md U0 and U4a; kickoffs/s259 row 1). `DESKPOST_RECORD_COVERAGE=1` in the
+ * runner's environment gives each numbered section `NODE_V8_COVERAGE` in its own folder, so Node writes the coverage
+ * of the section's process and of every Node process it starts that keeps the environment (`tools/coverage-map.mts`
+ * reads it). The request itself never reaches a section, so a runner a section starts records nothing of its own;
+ * without the request a section's environment is what it was before.
+ */
+export const COVERAGE_REQUEST = 'DESKPOST_RECORD_COVERAGE';
+export const COVERAGE_FOLDER = 'coverage';
 export function sectionEnvironment(section: number | 'whole', folder: string): NodeJS.ProcessEnv {
   const env = childEnv();
+  const coverage = env[COVERAGE_REQUEST] === '1';
+  delete env[COVERAGE_REQUEST];
   delete env['CLAUDE_CODE_SESSION_ID'];
   delete env['CODEX_THREAD_ID'];
   if (section !== 'whole') {
+    if (coverage) env['NODE_V8_COVERAGE'] = path.join(folder, COVERAGE_FOLDER);
     for (const key of ['TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA']) {
       const value = path.join(folder, key.toLowerCase()); fs.mkdirSync(value); env[key] = value;
     }

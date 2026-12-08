@@ -423,10 +423,40 @@ export const SENSITIVE_PATHS: readonly RegExp[] = [
   /(?<![\w./-])(?:tools\/owns\.mts|(?:kernel\/src\/)?kickoffcheck\.ts)\b/g, // ownership
 ];
 
-export function secondReadProblems(text: string): string[] {
-  const owns = (sectionText(text, 'OWNS') + '\n' + sectionText(text, 'OWNS PATHS')).replace(/\\/g, '/')
+/** The additional second-reader floor. These patterns require the repository-relative spelling. */
+export const ADDITIONAL_SENSITIVE_PATHS: readonly RegExp[] = [
+  /(?<![\w./-])tools\/(?:release-prepare|build-release|test-built-release|release-readme-check|release-tag-check)\.ts(?![\w./*-])/g,
+  /(?<![\w./-])tools\/(?:lander|land|push-guard|staged-secrets)\.mts(?![\w./*-])/g,
+  /(?<![\w./-])(?:tools\/(?:mirror-fixture|lander)|\.forgejo\/workflows|\.claude\/skills\/library-help|templates\/seats)\/[^\s`'",;)]+/g,
+  /(?<![\w./-])(?:AGENTS\.md|CLAUDE\.md|templates\/workspace-instructions\.md)(?![\w./*-])/g,
+  /(?<![\w./-])docs\/(?:dev-loop-orchestrator|dev-session-loop|kickoff-template|releasing)\.md(?![\w./*-])/g,
+  /(?<![\w./-])kernel\/src\/seattemplates\.ts(?![\w./*-])/g,
+  /(?<![\w./-])\.codex\/[\w.-]+\.template\.[\w.-]+(?![\w./*-])/g,
+];
+
+function normalizeOwnsPathText(text: string): string {
+  return text.replace(/\\/g, '/')
     .replace(/(?<![\w./-])(?:[A-Za-z]:\/[^\s`'",;)]*?\/(?:app|codex-dev)\/|\.\/|app\/)/g, '');
-  const first = SENSITIVE_PATHS.flatMap(pattern => [...owns.matchAll(pattern)]).sort((a, b) => a.index! - b.index!)[0]?.[0];
+}
+
+/** Find the first sensitive spelling in a path or an OWNS section. */
+function firstSensitivePath(text: string): string | undefined {
+  const normalized = normalizeOwnsPathText(text);
+  let first: RegExpExecArray | null = null;
+  for (const pattern of [...SENSITIVE_PATHS, ...ADDITIONAL_SENSITIVE_PATHS]) {
+    const match = new RegExp(pattern).exec(normalized);
+    if (match && (!first || match.index < first.index)) first = match;
+  }
+  return first?.[0];
+}
+
+/** Whether a Git path or its OWNS spelling requires a second read. */
+export function needsSecondRead(path: string): boolean {
+  return firstSensitivePath(path) !== undefined;
+}
+
+export function secondReadProblems(text: string): string[] {
+  const first = firstSensitivePath(sectionText(text, 'OWNS') + '\n' + sectionText(text, 'OWNS PATHS'));
   if (!first) return [];
   const second = sectionText(text, 'WHY NOW').split(/\r?\n/).some(line => line.startsWith('- **Second read:**') && /\blibrary-auditor\b/.test(line));
   const file = first.includes('/') || !first.endsWith('.ts') ? first : `kernel/src/${first}`;

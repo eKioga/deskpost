@@ -45,7 +45,8 @@
  *
  * BASIC MEMORY 1.0 (kickoffs/s175 row 3; the NAS moved to 1.0.0 unannounced on 2026-10-30, and every Postbox failed with
  * `Unknown tool: 'list_directory'`). 1.0 removed the tools above with no aliases. The Postbox now speaks 1.0 only, and
- * every session first checks the server offers `bm_list`, `bm_read`, `bm_write`, `bm_move` and `bm_project` (`needTools`):
+ * every session first checks the server offers `bm_list`, `bm_read`, `bm_write`, `bm_move` and `bm_project` (`needTools`;
+ * on Basic Memory 1.1, `bm_project_list` and `bm_project_create` in place of `bm_project`, kickoffs/s258 row 1):
  * a server that does not is refused in one line naming what it offers and lacks, never recorded as unreachable, and
  * `check` keeps what it offered in the cache (`server_tools`, `server_tools_missing`, `server_tools_utc`, and the tool
  * list's `server_tools_fingerprint`, kickoffs/s178-r2 row 6). Doctor reports the missing tools. What changed, call by call: `list_directory` is `bm_list`, paged 100 at a time until `has_more` is false (a
@@ -54,7 +55,7 @@
  * project's NAME (1.0 does not strip the project's name from a `deskpost/...` permalink when `project` is a UUID), still
  * trusted only when its own `permalink:` line is the node's, and a not-found read of a file just listed is a refusal,
  * never "gone"; `write_note` is `bm_write` with `project` and `overwrite` passed every time; `create_memory_project` is
- * `bm_project` with `command: "create"`; a refusal is a typed code, judged as basicmemory.ts says. UNMEASURED ON 1.0
+ * `bm_project` with `command: "create"` (1.1: `bm_project_create`, through bmconnection.ts's `createServerProject`); a refusal is a typed code, judged as basicmemory.ts says. UNMEASURED ON 1.0
  * (kickoffs/s175 STANDING ANSWER 8): a moved note's old path, a permalink followed first, and how `metadata` values are
  * quoted are defended against as on v0.23.2, until a live check shows otherwise.
  */
@@ -71,12 +72,12 @@ import { writeAtomicText } from './fsx.ts';
 import { sha256OfText } from './sha.ts';
 import { strayControlRefusal } from './controlchars.ts';
 import { markerField, markerPath, readMarker, withMarkerLock } from './workspace.ts';
-import { BasicMemoryRefusal, isLocalBackend, listFolderNodes, markerConnection, McpSession, moveNoteTo, needTools, noteBody, readExactOrNull, readListedContent, sendWrite } from './basicmemory.ts';
+import { BasicMemoryRefusal, isLocalBackend, listFolderNodes, markerConnection, McpSession, moveNoteTo, needTools, noteBody, readExactOrNull, readListedContent, readProjectToolSurface, sendWrite } from './basicmemory.ts';
 import { recover, readRecords, completeStage, removeCompleted, ControlMovePending, controlTransportUnreachable, recordPendingControlMove } from './intent.ts';
 import { reportStageRunner, receiveReportOutcome, receiveReportControl } from './reportsend.ts';
 import { captureVerb, renderCapturedPage, linkConflictCopy } from './capture.ts';
 import { noteFrontmatter } from './shelfnote.ts';
-import { listServerProjects } from './bmconnection.ts';
+import { createServerProject, listServerProjects } from './bmconnection.ts';
 import { getShelfBook } from './shelfbook.ts';
 import { readSeatIdentityView } from './seatincarnation.ts';
 import { enterPostboxStateLock, exitBookLock } from './locks.ts';
@@ -276,8 +277,21 @@ function sameSeats(left: unknown, right: unknown): boolean {
 
 // --- the server -----------------------------------------------------------------------------------------------------
 
-/** The tools every Postbox session needs from the server (kickoffs/s175 row 3(c)). */
-const POSTBOX_TOOLS = ['bm_list', 'bm_read', 'bm_write', 'bm_move', 'bm_project'];
+/** The note tools every Postbox session needs from the server (kickoffs/s175 row 3(c)). */
+const POSTBOX_NOTE_TOOLS = ['bm_list', 'bm_read', 'bm_write', 'bm_move'];
+
+/**
+ * THE TOOLS THE POSTBOX NEEDS FROM THIS SERVER (kickoffs/s258 row 1): the note tools and one project form, read through
+ * `readProjectToolSurface` (bm-1-1-surface). A 1.1 server, or one offering either of 1.1's split project tools, needs
+ * `bm_project_list` and `bm_project_create`; any other server needs 1.0's `bm_project`, as before. So the tools a refusal
+ * and the cache's `server_tools_missing` name are the ones missing for the surface the server offers.
+ */
+function postboxTools(offered: readonly string[] | null): string[] {
+  const split = ['bm_project_list', 'bm_project_create'];
+  const surface = readProjectToolSurface(offered);
+  const splitOffered = surface.version === '1.1' || (surface.version === 'unknown' && split.some((name) => offered?.includes(name)));
+  return [...POSTBOX_NOTE_TOOLS, ...(splitOffered ? split : ['bm_project'])];
+}
 
 /**
  * THE PROJECT'S NAME, BY ITS UUID (kickoffs/s175 row 1(c)): a listed file is read and moved with `project` the name, which
@@ -391,7 +405,7 @@ async function planSetup(parsed: ReturnType<typeof parseArguments>, workspace: s
   } catch (error) {
     refuse(`Nothing was written. The Postbox server ${url} did not answer: ${(error as Error).message}`);
   }
-  needTools(session, POSTBOX_TOOLS, 'deskpost postbox setup');
+  needTools(session, postboxTools(session.tools), 'deskpost postbox setup');
   // THE PROJECT FROM THE SERVER'S OWN LIST, BY NAME, KEPT BY UUID (ADR-0050). No other project is read.
   const projects = await listServerProjects(session);
   const chosen = projects.find((project) => project.name === projectName) ?? null;
@@ -471,7 +485,8 @@ async function setup(argv: string[], workspace: string): Promise<Record<string, 
   // 1. The project, created only on this yes.
   let projectId = plan.projectId;
   if (projectId === null) {
-    const sent = await sendWrite(session, 'bm_project', { command: 'create', name: projectName, path: projectName, output_format: 'json' }, `Creating the project '${projectName}'`);
+    // By the bare name, on the surface the server offers: 1.0's `bm_project` create or 1.1's `bm_project_create` (kickoffs/s258 row 1).
+    const sent = await createServerProject(session, projectName, projectName);
     const record = field(field(field(sent.response, 'result'), 'structuredContent'), 'result');
     let said = String(field(record, 'external_id') ?? '');
     // A dropped session or an answer without the id: the server's own list is the readback.
@@ -922,9 +937,9 @@ async function openPostbox(workspace: string, state: { url: string }, recordTool
   }
   if (recordTools) {
     const offered = session.tools ?? [];
-    updateState(workspace, { server_tools: offered, server_tools_missing: POSTBOX_TOOLS.filter((name) => !offered.includes(name)), server_tools_utc: utcSeconds(), server_tools_fingerprint: session.toolsFingerprint });
+    updateState(workspace, { server_tools: offered, server_tools_missing: postboxTools(session.tools).filter((name) => !offered.includes(name)), server_tools_utc: utcSeconds(), server_tools_fingerprint: session.toolsFingerprint });
   }
-  needTools(session, POSTBOX_TOOLS, 'The Postbox');
+  needTools(session, postboxTools(session.tools), 'The Postbox');
   return session;
 }
 
@@ -1897,7 +1912,7 @@ async function resolve(argv: string[], workspace: string): Promise<Record<string
   if (state === null || !UUID.test(String(state['project_id'] ?? ''))) refuse('This Library has no Postbox yet, so no address can be resolved: deskpost postbox setup --url <mcp-url> --preflight.');
   const session = new McpSession(String(state['url']), 'deskpost-postbox');
   await session.initialize();
-  needTools(session, POSTBOX_TOOLS, 'deskpost postbox resolve');
+  needTools(session, postboxTools(session.tools), 'deskpost postbox resolve');
   const { entries } = await readEntries(session, String(state['project_id']));
   const entry = resolveAddress(entries, address);
   return {

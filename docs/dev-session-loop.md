@@ -457,16 +457,10 @@ It never charters a publish push to the public repository (`Kioga/deskpost`), ta
 migrate, reset, retire, uninstall, discards, force-push or history rewrite. Release and cut units use
 [Releasing Deskpost](releasing.md) and their own named scope.
 
-**Release-preparation Kickoff, in either harness.** (Eric, 2026-10-12) It separately names preparation through READY,
-including its local tags and release refs; it never authorizes publishing. First make and gate the
-version-bump and release-notes candidate on the release's `int/<kickoff>` branch. Record the second
-reader's review of that exact SHA before touching any credential. Then check routes: `git ls-remote`
-to `Kioga/deskpost` and reading the mirror workflow prove connectivity and read access only.
-Read push authorization from Forgejo's repository API `permissions.push` where available; record
-push or dispatch authorization without a non-mutating source as unverified until publish. Resolve
-the secret only through `deskpost_secrets.py`'s service-account route, never bare `op` or printed values.
-Follow `docs/releasing.md` through READY (scans, archive audits, previous-release tests, tags and
-exact refs) from that candidate alone. A candidate change voids review and starts the order again.
+**Release-preparation Kickoff, in either harness.** (Eric, 2026-10-12) It names preparation through READY,
+including its local tags and release refs. Use [the applicable release sequence](releasing.md#the-path) to choose and
+clear the candidate, post the release Kickoff, and prepare through READY. Use its checks for release
+routes, credentials and proofs, and follow its instructions for any change to the candidate.
 
 Publishing needs Eric's separate named `publish X`, bound to the reviewed candidate SHA and the
 READY refs (Eric, 2026-10-12); refuse if either moved. The mirror recipe is in `docs/releasing.md`. A failed review

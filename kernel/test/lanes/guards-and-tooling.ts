@@ -89,6 +89,7 @@ if (selected(1873) && prerequisite(1873, () => !isCompiled(), 'requires source t
 if (selected(1874) && prerequisite(1874, () => !isCompiled(), 'requires source landing tool')) await section1874();
 if (selected(1875) && prerequisite(1875, () => process.platform !== 'win32' && !isCompiled(), 'requires a POSIX shell and source tools')) await section1875();
 if (selected(1876) && prerequisite(1876, () => !isCompiled(), 'requires source tools')) await section1876();
+if (selected(1883)) await section1883();
 if (selected(1884) && prerequisite(1884, () => !isCompiled(), 'requires source tools')) await section1884();
 if (selected(1885) && prerequisite(1885, () => !isCompiled(), 'requires source tools')) await section1885();
 if (selected(1886) && prerequisite(1886, () => !isCompiled(), 'requires source tools')) await section1886();
@@ -100,6 +101,12 @@ if (selected(1896) && prerequisite(1896, () => process.platform === 'linux' && !
 if (selected(1898) && prerequisite(1898, () => !isCompiled(), 'requires the source section selector')) await section1898();
 if (selected(1899) && prerequisite(1899, () => !isCompiled(), 'requires the source section selector')) await section1899();
 if (selected(1900) && prerequisite(1900, () => !isCompiled(), 'requires source tools')) await section1900();
+if (selected(1901) && prerequisite(1901, () => !isCompiled(), 'requires source release tools and real Git')) await section1979(1901);
+if (selected(1902) && prerequisite(1902, () => !isCompiled(), 'requires source release tools and real Git')) await section1979(1902);
+if (selected(1903) && prerequisite(1903, () => !isCompiled(), 'requires the source runner')) await section1903();
+if (selected(1904) && prerequisite(1904, () => !isCompiled(), 'requires the source runner and coverage map tool')) await section1904();
+if (selected(1905) && prerequisite(1905, () => !isCompiled(), 'requires the source workflow and runner')) await section1905();
+if (selected(1906) && prerequisite(1906, () => !isCompiled(), 'requires the source selection replay and real Git')) await section1906();
 if (selected(1950)) await section1950();
 if (selected(1951)) await section1951();
 if (selected(1952) && prerequisite(1952, () => !isCompiled(), 'requires source inventory checker and real Git')) await section1952();
@@ -130,6 +137,9 @@ if (selected(1973) && prerequisite(1973, () => !isCompiled(), 'requires the sour
 if (selected(1974) && prerequisite(1974, () => !isCompiled(), 'requires the source release ZIP comparator')) await section1974();
 if (selected(1975) && prerequisite(1975, () => !isCompiled(), 'requires the source Linux release proof runner')) await section1975();
 if (selected(1992)) await section1992();
+if (selected(1993) && prerequisite(1993, () => !isCompiled(), 'requires the source Kickoff checker and real Git')) await section1993();
+if (selected(1994) && prerequisite(1994, () => !isCompiled(), 'requires the source Kickoff checker and real Git')) await section1994();
+if (selected(1995) && prerequisite(1995, () => !isCompiled(), 'requires the source Kickoff checker and real Git')) await section1995();
 if (selected(1977) && prerequisite(1977, () => !isCompiled(), 'requires the source release preparation and Git')) await section1977();
 if (selected(1978) && prerequisite(1978, () => !isCompiled(), 'requires the source release proof runners')) await section1978();
 if (selected(1979) && prerequisite(1979, () => !isCompiled(), 'requires source release tools and real Git')) await section1979();
@@ -2924,6 +2934,64 @@ async function section1876(): Promise<void> {
   check(fs.existsSync(path.join(PROGRAM_ROOT, 'install.ps1')), '1876: the optional Windows bootstrap stays');
   same(fs.readdirSync(path.join(PROGRAM_ROOT, 'tools')).filter(file => /\.ps1$/i.test(file)), [], '1876: no retired scripts in tools');
   same(settingsChecksForPaths(['install.ps1']), [], '1876: the remaining bootstrap does not select a PowerShell check');
+}
+
+// --- 1883. The direct-call guard denies Basic Memory 1.1's split tools by name (kickoffs/s257 row 1, bm-1-1-guard). Through
+// the real hook entry (`hook basic-memory-read`), with a fixture seat and pin, each of bm_project_list, bm_project_create,
+// bm_project_delete, bm_schema_validate, bm_schema_infer, bm_schema_diff and bm_recent, under both harness prefixes, is
+// denied with exactly the text a 1.0 name (bm_read) gets; a name that only begins with one of them gets the general
+// denial, by its own text, under both prefixes.
+async function section1883(): Promise<void> {
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lane-1883-')));
+  try {
+    const pin = '00000000-0000-0000-0000-000000000000';
+    const workspace = path.join(root, 'ws');
+    const desk = path.join(workspace, '.claude', 'seats', 'alpha');
+    fs.mkdirSync(desk, { recursive: true });
+    fs.writeFileSync(path.join(workspace, '.claude', '.library-project'), pin + '\n');
+    fs.writeFileSync(path.join(desk, '.open-books'), 'books/demo\n');
+    const hook = (tool: string, input: unknown) => {
+      const result = runCli(['hook', 'basic-memory-read', '--workspace', workspace, '--seat', 'alpha'], {
+        env: { LIBRARY_SEAT: '', LIBRARY_SEAT_CLAIM: '', LIBRARY_WORKSPACES: path.join(root, 'registry') },
+        input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input }),
+      });
+      const stdout = result.stdout.trim();
+      let reason = '';
+      try {
+        reason = stdout ? String((JSON.parse(stdout) as { hookSpecificOutput: { permissionDecisionReason: string } }).hookSpecificOutput.permissionDecisionReason) : '';
+      } catch {
+        reason = `unparsed: ${stdout.slice(0, 200)}`;
+      }
+      return { allowed: stdout === '', reason, exit: result.exit, stderr: result.stderr };
+    };
+    const SENTENCE = "Seats do not call Basic Memory directly on 1.0: read open Books through the validated reader (read_open_book_page), and shared writes go through deskpost's own commands.";
+    const prefixes = ['mcp__basic-memory__', 'mcp__basic_memory__'];
+    const inputs: Record<string, unknown>[] = [{}, { project_id: pin }, { project_id: pin, project: 'deskpost' }, { project: 'deskpost', note_type: 'note' }];
+    const names = ['bm_project_list', 'bm_project_create', 'bm_project_delete', 'bm_schema_validate', 'bm_schema_infer', 'bm_schema_diff', 'bm_recent'];
+    for (const prefix of prefixes) {
+      for (const input of inputs) {
+        // The 1.0 name's denial through the same hook, with the same input: the text every split name must equal.
+        const old = hook(prefix + 'bm_read', input);
+        check(!old.allowed && old.reason === SENTENCE, `1883: ${prefix}bm_read ${JSON.stringify(input)} lost the named denial: ${old.allowed ? 'allowed' : old.reason} ${old.stderr}`);
+        for (const name of names) {
+          const judged = hook(prefix + name, input);
+          check(!judged.allowed, `1883: ${prefix}${name} ${JSON.stringify(input)} was allowed`);
+          equal(judged.reason, old.reason, `1883: ${prefix}${name} ${JSON.stringify(input)} is not denied with bm_read's text`);
+        }
+      }
+      // Exact names only: a name that only begins with a listed one falls through to the general denial, which quotes it.
+      for (const lookalike of ['bm_project_list_extra', 'bm_recentx', 'bm_schema_diffs']) {
+        const judged = hook(prefix + lookalike, { project_id: pin });
+        check(!judged.allowed, `1883: ${prefix}${lookalike} was allowed`);
+        equal(judged.reason, `Virtual Desk blocks Basic Memory tool '${prefix}${lookalike}'.`, `1883: ${prefix}${lookalike} did not get the general denial`);
+      }
+    }
+  } catch (error) {
+    failures.push(`section 1883 stopped early: ${(error as Error).message}`);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 }
 
 // --- 1884. The source checker and ownership command agree on the title's unit.
@@ -6606,6 +6674,7 @@ async function section1979(phaseCase?: number): Promise<void> {
       "    return spawnSync(process.execPath, argv, options);",
       "  },",
       "  beforeTransaction: pub => {",
+      "    if (mode === 'interrupt-before-ref') process.exit(42);",
       "    if (mode === 'move-main') {",
       "      const changed = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', 'update-ref', 'refs/heads/main', 'HEAD^'], { cwd: pub });",
       "      if (changed.status !== 0) throw Error('fixture could not move main');",
@@ -6630,6 +6699,21 @@ async function section1979(phaseCase?: number): Promise<void> {
       "    argv[6]?.endsWith('/tools/test-built-release.ts') ? (mode.startsWith('phase-') && console.log('fixture Linux proof'), " +
         JSON.stringify(formatProofReceipt('Linux', '9.9.8', version)) + ") : ''),",
       "};",
+      "if (mode === 'record-rename-fails') {",
+      "  const rename = fs.renameSync;",
+      "  fs.renameSync = (from, to) => {",
+      "    if (path.basename(to) === 'ready-record.json') throw Error('fixture READY rename');",
+      "    return rename(from, to);",
+      "  };",
+      "}",
+      "if (mode === 'phase-observe-ready') {",
+      "  const log = console.log;",
+      "  console.log = (...messages) => {",
+      "    if (String(messages[0]).startsWith('READY:'))",
+      "      log('fixture record before READY ' + JSON.stringify(JSON.parse(fs.readFileSync(path.join(arg('--work'), 'ready-record.json'), 'utf8'))));",
+      "    log(...messages);",
+      "  };",
+      "}",
       "if (mode === 'missing-judged' || mode === 'missing-rebuilt') {",
       "  const release = arg('--built-release'), receiptFile = arg('--build-receipt');",
       "  const files = new Map(fs.readdirSync(release).map(name => [name, fs.readFileSync(path.join(release, name))]));",
@@ -6702,6 +6786,92 @@ async function section1979(phaseCase?: number): Promise<void> {
           const file = path.join(entry.parentPath, entry.name);
           return [path.relative(work, file), hash(fs.readFileSync(file))];
         }).sort();
+
+      if (phaseCase === 1901 || phaseCase === 1902) {
+        const work = workFolder(), pub = pubOf(work), readyFile = path.join(work, 'ready-record.json');
+        const prepared = run(work, keep);
+        check(prepared.status === 0 && !prepared.stdout.includes('READY:') && !fs.existsSync(readyFile),
+          'build-and-prove alone leaves no READY record: ' + prepared.stderr);
+        check(['first build', 'rebuild', 'Windows proof', 'Linux proof'].every(step => prepared.stdout.includes('fixture ' + step)),
+          'the fixture observes the build, rebuild and both proofs before exercising finalize');
+        const anchor = digest(work), flags = finalize(anchor);
+        const requireReady = (got: ReturnType<typeof run>) => {
+          check(got.status === 0 && got.stdout.includes('READY:'), 'finalize reaches READY: ' + got.stderr);
+          check(!/fixture (first build|rebuild|Windows proof|Linux proof)/.test(got.stdout),
+            'finalize reuses the proofs without rebuilding or proving again');
+          equal(digest(work), anchor, 'the original proof receipt remains anchored');
+          const expected = { version, candidate: commit, public_commit: git(pub, 'rev-parse', tag + '^{commit}'),
+            release_ref_commit: git(pub, 'rev-parse', releaseRef) };
+          same(JSON.parse(fs.readFileSync(readyFile, 'utf8')), expected, 'READY records exactly the verified values');
+          return expected;
+        };
+        const removeRefs = () => {
+          git(pub, 'update-ref', '-d', 'refs/tags/' + tag);
+          git(pub, 'update-ref', '-d', releaseRef);
+        };
+
+        if (phaseCase === 1901) {
+          const wrongAnchor = (anchor.startsWith('0') ? '1' : '0') + anchor.slice(1);
+          noRef(work, run(work, finalize(wrongAnchor)), /proof receipt.*sha256/i);
+          check(!fs.existsSync(readyFile), 'a fresh refusal leaves no READY record');
+          const refusedRecovery = run(work, flags);
+          requireReady(refusedRecovery);
+          fs.unlinkSync(readyFile);
+          removeRefs();
+
+          const interrupted = run(work, flags, 'interrupt-before-ref');
+          equal(interrupted.status, 42, 'the process stops before the ref transaction');
+          equal(refs(work), '', 'the interruption creates neither ref');
+          check(!fs.existsSync(readyFile), 'the interruption leaves no READY record');
+          requireReady(run(work, flags));
+          fs.unlinkSync(readyFile);
+          removeRefs();
+
+          for (const [mode, diagnostic] of [['readback-fails', 'read-back failed'], ['record-rename-fails', 'READY record write failed']]) {
+            const got = run(work, flags, mode);
+            check(got.status === 1 && got.stderr.includes('refs made, ' + diagnostic) && !got.stdout.includes('READY:'),
+              mode + ' reports failure after refs were made: ' + got.stderr);
+            same(refs(work).split('\n').sort(), [releaseRef, 'refs/tags/' + tag], mode + ' leaves both refs');
+            check(!fs.existsSync(readyFile) && !fs.readdirSync(work).some(name => name.startsWith('.ready-record.json-')),
+              mode + ' leaves neither a READY record nor a temporary record');
+            const commands = 'git update-ref -d refs/tags/' + tag + ' && git update-ref -d ' + releaseRef;
+            check(got.stderr.includes(commands), mode + ' prints the two ref-removal commands');
+            removeRefs();
+            requireReady(run(work, flags));
+            fs.unlinkSync(readyFile);
+            removeRefs();
+          }
+        } else {
+          const completed = run(work, flags, 'phase-observe-ready');
+          const expected = requireReady(completed);
+          const observation = 'fixture record before READY ' + JSON.stringify(expected);
+          const seen = completed.stdout.indexOf(observation);
+          check(seen >= 0 && seen < completed.stdout.indexOf('READY:'), 'the complete record is visible before the READY line');
+          const original = fs.readFileSync(readyFile), finalizedRefs = refs(work);
+          const refused = run(work, flags);
+          check(refused.status === 1 && /already exist/.test(refused.stderr), 'a completed preparation refuses a retry');
+          check(fs.readFileSync(readyFile).equals(original), 'the refused retry preserves the record byte for byte');
+          equal(refs(work), finalizedRefs, 'the refused retry preserves the release refs');
+
+          fs.unlinkSync(readyFile);
+          removeRefs();
+          const note = path.join(work, 'pub-tag.txt'), originalNote = fs.readFileSync(note);
+          fs.appendFileSync(note, 'changed');
+          noRef(work, run(work, flags), /pub-tag\.txt differs/);
+          check(!fs.existsSync(readyFile), 'a refused replacement leaves no READY record');
+          fs.writeFileSync(note, originalNote);
+          same(requireReady(run(work, flags)), expected, 'a successful replacement records the same verified values');
+          for (const ref of [tag, releaseRef]) {
+            check(!git(pub, 'ls-tree', '-r', '--name-only', ref).split('\n').some(name => path.basename(name) === 'ready-record.json'),
+              'READY is absent from the tree at ' + ref);
+          }
+          check(!fs.readdirSync(pub, { recursive: true, encoding: 'utf8' }).some(name => path.basename(name) === 'ready-record.json'),
+            'READY is absent from the public clone');
+          for (const folder of ['rel', 'snap']) {
+            check(!fs.readdirSync(path.join(work, folder)).includes('ready-record.json'), 'READY is absent from ' + folder);
+          }
+        }
+      }
 
       if (phaseCase === 1981) {
         const traced = workFolder(), scanRun = run(traced, keep, 'phase-path-scanner');
@@ -7013,4 +7183,646 @@ async function section1984(): Promise<void> {
 // --- 1985. The receipt binds the previous proof bytes, and finalization has a distinct read-back outcome. ---
 async function section1985(): Promise<void> {
   await section1979(1985);
+}
+
+async function withKickoffSearchFixture(test: (fixture: {
+  put(file: string, content: string | Buffer): void;
+  git(...args: string[]): string;
+  run(text: string, u2Tip?: string, useRepoEnv?: boolean, subfolder?: string): { status: number | null; stdout: string; stderr: string };
+}) => void): Promise<void> {
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const { repositoryNeutralEnv } = await import('../../src/gitenv.ts');
+  const { childEnv } = await import('../gate-env.ts');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'c226-kickoff-'));
+  try {
+    const repo = path.join(root, 'repo');
+    const page = path.join(root, 'fixture.md');
+    const gate = path.join(root, 'gate');
+    fs.mkdirSync(repo);
+    fs.mkdirSync(gate);
+    const env = repositoryNeutralEnv({ ...childEnv(), DESKPOST_GATE_DIR: gate, GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: path.join(root, 'no-global-config') });
+    const git = (...args: string[]) => {
+      const result = spawnSync('git', ['-C', repo, ...args], { env, encoding: 'utf8', timeout: 30_000 });
+      if (result.status !== 0) throw Error('git ' + args.join(' ') + ': ' + (result.error?.message || result.stderr));
+      return result.stdout.trim();
+    };
+    git('init', '-q');
+    git('config', 'user.name', 'Fixture');
+    git('config', 'user.email', 'fixture@example.invalid');
+    git('config', 'core.autocrlf', 'false');
+    const put = (file: string, content: string | Buffer) => {
+      const target = path.join(repo, file);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, content);
+    };
+    const run = (text: string, u2Tip?: string, useRepoEnv = false, subfolder = '') => {
+      const gateDir = u2Tip ? gate : path.join(root, 'slots-off');
+      const selectedRepo = path.join(repo, subfolder);
+      if (u2Tip) fs.writeFileSync(path.join(gate, 'slots'), JSON.stringify({ slots: 1, u2Tip }));
+      fs.writeFileSync(page, text);
+      const result = spawnSync(process.execPath, [path.join(PROGRAM_ROOT, 'tools/kickoff-check.mts'), page,
+        ...(useRepoEnv ? [] : ['--repo', selectedRepo])], {
+        env: { ...env, DESKPOST_GATE_DIR: gateDir, DESKPOST_KICKOFF_TEST_REPOSITORY: useRepoEnv ? selectedRepo : undefined },
+        encoding: 'utf8', timeout: 30_000,
+      });
+      if (result.error) throw result.error;
+      return result;
+    };
+    test({ put, git, run });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function kickoffSearchPage(base: string, owns: string[], fields: string): string {
+  return '# c226 kickoff: fixture\n' +
+    'Base as committed at \x60' + base + '\x60. Branch \x60int/c226\x60.\n' +
+    'TRAIN: fixture\nWHY NOW: fixture\nOWNS PATHS:\n' + owns.map(file => '- \x60' + file + '\x60').join('\n') +
+    '\nSTAY OUT OF: none\nROWS:\n1. Retire a file.\n' + fields +
+    '   Done when: settled.\nCHARTER: fixture\nCLOSE: finish.\n**Stop.**\n';
+}
+
+// --- 1993. Tracked mentions at the base require Files or a History reason. ---
+async function section1993(): Promise<void> {
+  await withKickoffSearchFixture(({ put, git, run }) => {
+    const old = 'tools/section-times.mts';
+    const adr = 'docs/adr/0092-bounded-commit-hooks-share-three-gate-slots.md';
+    const archive = 'docs/past use.md';
+    const live = 'docs/work/live.md';
+    put(old, '// command: ' + old + '\n');
+    put(adr, '\n'.repeat(25) + 'node ' + old + ' write result.json\n');
+    put(archive, 'Previous release ran ' + old + '\n');
+    put(live, ('Run ' + old + '\n').repeat(1_000));
+    git('add', '.');
+    git('commit', '-qm', 'Fixture base');
+    const base = git('rev-parse', 'HEAD');
+    const deleted = '   Deletes: \x60' + old + '\x60\n';
+    const history = '   History: \x60' + archive + '\x60: Records a previous release.\n';
+    const owns = [old, 'docs/work/**'];
+    const draft = (owned: string[], files: string[], extra = '') => kickoffSearchPage(base, owned,
+      deleted + '   Files: ' + files.map(file => '\x60' + file + '\x60').join(', ') + '\n' + extra);
+    const unsettledAdr = run(draft(owns, [old, live], history));
+    equal(unsettledAdr.status, 1, '1993: a live ADR reference refuses the deletion');
+    check(unsettledAdr.stdout.includes('still appears at ' + adr + ':26'), '1993: prints the ADR and line 26: ' + unsettledAdr.stdout);
+    const ownAdr = [...owns, adr];
+    const settled = run(draft(ownAdr, [old, adr, live], history));
+    equal(settled.status, 0, '1993: an owned ADR in Files and an archive with a History reason pass: ' + settled.stdout + settled.stderr);
+    const noHistory = run(draft(ownAdr, [old, adr, live]));
+    equal(noHistory.status, 1, '1993: the historical reference refuses without a History reason');
+    check(noHistory.stdout.includes('still appears at ' + archive + ':1'), '1993: prints the historical file with a space and its line');
+    const broadOwns = run(draft(ownAdr, [old, adr], history));
+    equal(broadOwns.status, 1, '1993: broad OWNS alone cannot settle a tracked mention');
+    check(broadOwns.stdout.includes('still appears at ' + live + ':1'), '1993: names the owned file omitted from Files');
+    check(broadOwns.stdout.includes('still appears at ' + live + ':1000;'), '1993: prints the reference at the end of a long piped verdict');
+    const self = run(draft(ownAdr, [adr, live], history));
+    equal(self.status, 1, '1993: the retiring file has no automatic exemption');
+    check(self.stdout.includes('still appears at ' + old + ':1'), '1993: the retiring file must also be settled');
+    git('config', 'color.grep', 'always');
+    const subfolder = run(draft(owns, [old, live], history), undefined, false, 'tools');
+    equal(subfolder.status, 1, '1993: a nested repo argument still checks the entire checkout');
+    check(subfolder.stdout.includes('still appears at ' + adr + ':26') && !subfolder.stdout.includes('\x1b'),
+      '1993: names the reference outside the selected directory without configured Git colors');
+  });
+}
+
+// --- 1994. Search uses the pinned tree, skips binary blobs, and refuses Git failures. ---
+async function section1994(): Promise<void> {
+  await withKickoffSearchFixture(({ put, git, run }) => {
+    const old = 'tools/section-times.mts';
+    const empty = 'tools/superseded.mts';
+    put(old, '// ' + old + '\n');
+    put(empty, 'export {};\n');
+    put('attachment.bin', Buffer.from('\0' + old + '\n'));
+    git('add', '.');
+    git('commit', '-qm', 'Fixture base');
+    const base = git('rev-parse', 'HEAD');
+    put('after-base.md', old + '\n');
+    git('add', '.');
+    git('commit', '-qm', 'Later commit');
+    put('worktree-only.md', old + '\n');
+    const owns = [old, empty];
+    const files = '   Files: \x60' + old + '\x60, \x60' + empty + '\x60\n';
+    const deletes = '   Deletes: \x60' + old + '\x60, \x60' + empty + '\x60\n';
+    const page = kickoffSearchPage(base, owns, files + deletes);
+    const result = run(page, undefined, true);
+    equal(result.status, 0, '1994: slots off still searches the base, skips binary, later commit and worktree-only mentions: ' + result.stdout + result.stderr);
+    check(!result.stdout.includes('tracked mentions were not searched'), '1994: Git exit 1 for the second file means a completed search');
+    const later = run(page.replace(base, git('rev-parse', 'HEAD')));
+    equal(later.status, 1, '1994: the later commit refuses if it is the page base');
+    check(later.stdout.includes('still appears at after-base.md:1'), '1994: reports the later reference only at that base');
+    const noDeletes = run(kickoffSearchPage('0'.repeat(40), owns, files));
+    equal(noDeletes.status, 0, '1994: pages without Deletes still pass without Git base validation when slots are off');
+    check(noDeletes.stdout.endsWith('is complete (7 sections, TRAIN, WHY NOW, OWNS PATHS, STAY OUT OF, ROWS, CHARTER, CLOSE; every row has "Done when:").\n'),
+      '1994: the existing no-deletion verdict is preserved: ' + noDeletes.stdout + noDeletes.stderr);
+    const badBase = run(page.replace(base, '0'.repeat(40)));
+    equal(badBase.status, 1, '1994: a missing base refuses');
+    check(badBase.stderr.includes('git -C ') && badBase.stderr.includes('cat-file -e ' + '0'.repeat(40) + ':' + old),
+      '1994: identifies the failing Git command: ' + badBase.stderr);
+    const missing = 'tools/missing.mts';
+    const missingFile = run(kickoffSearchPage(base, [missing], '   Deletes: \x60' + missing + '\x60\n'));
+    equal(missingFile.status, 1, '1994: a path missing at the base refuses');
+    check(missingFile.stderr.includes('cannot verify ' + missing + ' at base ' + base) &&
+      missingFile.stderr.includes('cat-file -e ' + base + ':' + missing), '1994: prints the missing path, base and Git command');
+    const invalid = run(kickoffSearchPage(base, owns,
+      files + deletes.replace('\x60tools/superseded.mts', '\x60tools/superseded\0.mts')));
+    equal(invalid.status, 1, '1994: a NUL in one of several paths refuses the page');
+    check(invalid.stderr.includes('invalid Git path') && invalid.stderr.includes('superseded\\u0000.mts'),
+      '1994: reports the invalid character without writing a NUL to the terminal');
+  });
+}
+
+// --- 1995. The source checker uses the first real TRAIN heading to delimit the header. ---
+async function section1995(): Promise<void> {
+  await withKickoffSearchFixture(({ put, git, run }) => {
+    const old = 'tools/section-times.mts';
+    put(old, 'export {};\n');
+    git('add', '.');
+    git('commit', '-qm', 'Fixture base');
+    const base = git('rev-parse', 'HEAD');
+    const page = kickoffSearchPage(base, [old], '   Deletes: \x60' + old + '\x60\n');
+    const fence = '\x60\x60\x60text\nTRAIN: quoted example\n\x60\x60\x60\n';
+    const withExample = (text: string) => text.replace('Base as committed at ', fence + 'Base as committed at ');
+    for (const u2Tip of [undefined, base]) {
+      const label = u2Tip ? 'slots on' : 'slots off';
+      const plain = run(page, u2Tip);
+      const quoted = run(withExample(page), u2Tip);
+      equal(plain.status, 0, '1995: plain header passes with ' + label);
+      same([quoted.status, quoted.stdout, quoted.stderr], [plain.status, plain.stdout, plain.stderr],
+        '1995: fenced TRAIN example preserves the base and branch verdict with ' + label);
+      const wrongBranch = page.replace('int/c226', 'int/c225');
+      const wrongPlain = run(wrongBranch, u2Tip);
+      const wrongQuoted = run(withExample(wrongBranch), u2Tip);
+      check(wrongPlain.status === 1 && wrongPlain.stdout.includes('BRANCH: header names int/c225'),
+        '1995: plain header reports a branch owned by a different Kickoff with ' + label);
+      same([wrongQuoted.status, wrongQuoted.stdout, wrongQuoted.stderr], [wrongPlain.status, wrongPlain.stdout, wrongPlain.stderr],
+        '1995: fenced TRAIN example preserves the wrong-branch refusal with ' + label);
+      const onlyQuoted = run(withExample(page).replace('TRAIN: fixture\n', '').replace(/^   Deletes:.*\n/m, ''), u2Tip);
+      check(onlyQuoted.status === 1 && onlyQuoted.stdout.includes('missing sections: TRAIN'),
+        '1995: TRAIN in a fence alone is still refused with ' + label + ': ' + onlyQuoted.stdout + onlyQuoted.stderr);
+    }
+    put('after-base.md', old + '\n');
+    git('add', '.');
+    git('commit', '-qm', 'Later commit');
+    const later = git('rev-parse', 'HEAD');
+    const oldBase = run(withExample(page), later);
+    check(oldBase.status === 1 && oldBase.stdout.includes('is before recorded U2'),
+      '1995: the on fixture enforces slot ancestry in a page with the fenced example');
+    const withQuotedBase = (realBase: string, quotedBase: string) =>
+      withExample(page.replace(base, realBase)).replace('TRAIN: quoted example\n',
+        'TRAIN: quoted example\nBase as committed at \x60' + quotedBase + '\x60.\n');
+    const laterReal = run(withQuotedBase(later, base));
+    equal(laterReal.status, 1, '1995: an older quoted base cannot hide a live reference at the real base');
+    check(laterReal.stdout.includes('still appears at after-base.md:1'),
+      '1995: reports the file and line at the real base: ' + laterReal.stdout + laterReal.stderr);
+    const olderReal = run(withQuotedBase(base, later));
+    equal(olderReal.status, 0, '1995: a newer quoted base cannot add a reference at the older real base: ' +
+      olderReal.stdout + olderReal.stderr);
+    const laterWithSlots = run(withQuotedBase(later, base), later);
+    check(laterWithSlots.status === 1 && laterWithSlots.stdout.includes('still appears at after-base.md:1') &&
+      !laterWithSlots.stdout.includes('is before recorded U2'),
+      '1995: the real newer base also passes the slot ancestry check');
+    const branchInFence = run(withExample(page).replace('TRAIN: quoted example\n', 'TRAIN: quoted example\nint/c225\n'));
+    equal(branchInFence.status, 0, '1995: a branch inside the fence is ignored: ' + branchInFence.stdout);
+    const branchOnMarker = run(withExample(page).replace('\x60\x60\x60\nBase', '\x60\x60\x60 int/c225\nBase'));
+    equal(branchOnMarker.status, 0, '1995: a branch on the closing fence line is ignored: ' + branchOnMarker.stdout);
+  });
+}
+
+// --- 1903. The runner records each section's V8 coverage only when asked (kickoffs/s259 row 1). ---
+async function section1903(): Promise<void> {
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const runner = await import('../run-parallel.ts');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lane-1903-'));
+  const request = runner.COVERAGE_REQUEST;
+  const saved = process.env[request];
+  try {
+    equal(request, 'DESKPOST_RECORD_COVERAGE', '1903: the request is DESKPOST_RECORD_COVERAGE');
+    // In process: the request adds NODE_V8_COVERAGE in the section's own folder and nothing else.
+    const folder = (name: string) => { const made = path.join(root, name); fs.mkdirSync(made); return made; };
+    const environments: Record<string, NodeJS.ProcessEnv> = {};
+    const folders: Record<string, string> = {};
+    for (const [name, value, section] of [['absent', undefined, 7], ['empty', '', 7], ['asked', '1', 7], ['whole', '1', 'whole']] as const) {
+      if (value === undefined) delete process.env[request]; else process.env[request] = value;
+      folders[name] = folder(name);
+      environments[name] = runner.sectionEnvironment(section, folders[name]!);
+    }
+    if (saved === undefined) delete process.env[request]; else process.env[request] = saved;
+    const inherited = process.env['NODE_V8_COVERAGE'];
+    const plain = (name: string) => {
+      const env = { ...environments[name] };
+      delete env['NODE_V8_COVERAGE'];
+      return JSON.stringify(Object.entries(env).sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => [key, String(value).split(folders[name]!).join('<folder>')]));
+    };
+    check(Object.values(environments).every(env => !(request in env)), '1903: the request never reaches a section');
+    equal(environments['absent']!['NODE_V8_COVERAGE'], inherited, '1903: without the request NODE_V8_COVERAGE is what the runner inherited');
+    equal(environments['empty']!['NODE_V8_COVERAGE'], inherited, '1903: an empty request is no request');
+    equal(environments['asked']!['NODE_V8_COVERAGE'], path.join(folders['asked']!, runner.COVERAGE_FOLDER), '1903: the request points NODE_V8_COVERAGE into the section folder');
+    equal(environments['whole']!['NODE_V8_COVERAGE'], inherited, '1903: a whole run records nothing of its own');
+    equal(plain('empty'), plain('absent'), '1903: an empty request leaves the section environment as it was');
+    equal(plain('asked'), plain('absent'), '1903: the request changes nothing but NODE_V8_COVERAGE');
+
+    // A two-section run: with the request each section folder holds coverage for the section and its child; without, none.
+    const suite = path.join(root, 'suite.mjs');
+    fs.writeFileSync(suite, [
+      "import fs from 'node:fs'; import { spawnSync } from 'node:child_process';",
+      'const selected = n => Number(process.env.LIBRARY_SELFTEST_SECTIONS) === n;',
+      'const run = n => {',
+      `  fs.writeFileSync(${JSON.stringify(root)} + '/env-' + process.env.RUN_NAME + '-' + n + '.json', JSON.stringify({ coverage: process.env.NODE_V8_COVERAGE ?? null, request: process.env.${request} ?? null }));`,
+      "  const child = spawnSync(process.execPath, ['-e', '1'], { stdio: 'ignore' });",
+      "  console.log(child.status === 0 ? 'kernel self-test passed (1 checks).' : 'kernel self-test FAILED (1 of 1): child');",
+      '};',
+      'if (selected(1)) run(1);',
+      'if (selected(2)) run(2);',
+      '',
+    ].join('\n'));
+    for (const asked of [true, false]) {
+      const name = asked ? 'on' : 'off';
+      const env: NodeJS.ProcessEnv = { ...process.env, LIBRARY_SELFTEST_SECTIONS: '1,2', RUN_NAME: name };
+      if (asked) env[request] = '1'; else delete env[request];
+      const ran = spawnSync(process.execPath, [path.join(HERE, 'run-parallel.ts'), '--suite', suite, '--workers', '2', '--keep-logs'], { env, encoding: 'utf8', timeout: 120_000, windowsHide: true });
+      equal(ran.status, 0, `1903: the ${name} run passes: ${ran.stdout}${ran.stderr}`);
+      const runFolder = /^runner log: (.+)$/m.exec(ran.stdout)?.[1]?.trim() ?? '';
+      for (const section of [1, 2]) {
+        const coverage = path.join(runFolder, String(section), runner.COVERAGE_FOLDER);
+        const seen = JSON.parse(fs.readFileSync(path.join(root, `env-${name}-${section}.json`), 'utf8')) as { coverage: string | null; request: string | null };
+        equal(seen.request, null, `1903: the ${name} run's section ${section} does not see the request`);
+        if (asked) {
+          equal(seen.coverage, coverage, `1903: section ${section} writes coverage into its own folder`);
+          const reports = fs.existsSync(coverage) ? fs.readdirSync(coverage).filter(file => /^coverage-.*\.json$/.test(file)) : [];
+          check(reports.length >= 2, `1903: section ${section}'s folder holds coverage for the section and its child: ${reports.join(', ')}`);
+        } else {
+          equal(seen.coverage, inherited ?? null, `1903: without the request section ${section} gets no coverage folder of its own`);
+          check(!fs.existsSync(coverage), `1903: without the request section ${section}'s folder holds no coverage`);
+        }
+      }
+      if (runFolder) fs.rmSync(runFolder, { recursive: true, force: true });
+    }
+  } catch (error) { failures.push(`section 1903 stopped early: ${(error as Error).message}`); }
+  finally {
+    if (saved === undefined) delete process.env[request]; else process.env[request] = saved;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// --- 1904. The coverage map from a kept run folder, its unrecorded sections, and the log block (kickoffs/s259 row 1). ---
+async function section1904(): Promise<void> {
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const { pathToFileURL } = await import('node:url');
+  const { repositoryNeutralEnv } = await import('../../src/gitenv.ts');
+  const tool = path.join(PROGRAM_ROOT, 'tools', 'coverage-map.mts');
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lane-1904-')));
+  const repo = path.join(root, 'repo');
+  try {
+    const put = (file: string, text: string) => { fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true }); fs.writeFileSync(path.join(repo, file), text); };
+    const git = (...args: string[]) => {
+      const ran = spawnSync('git', args, { cwd: repo, env: repositoryNeutralEnv(), encoding: 'utf8', windowsHide: true, timeout: 60_000 });
+      if (ran.status !== 0) throw Error(`git ${args.join(' ')}: ${ran.stderr}`);
+      return ran.stdout.trim();
+    };
+    const map = (args: string[]) => spawnSync(process.execPath, [tool, ...args], { env: repositoryNeutralEnv(), encoding: 'utf8', windowsHide: true, timeout: 120_000 });
+    put('src/a.mjs', "import { b } from './b.mjs';\nexport function a() { return b() + 1; }\n");
+    put('src/b.mjs', 'export function b() { return 1; }\n');
+    put('src/child.mjs', "import './untracked.mjs';\nprocess.stdout.write('child ran');\n");
+    // The negative control: a launch with a timeout and a kill in a function that never runs, in a file that does.
+    put('src/risky.mjs', "import { spawn } from 'node:child_process';\nexport function safe() { return 2; }\n"
+      + "export function never() {\n  const child = spawn(process.execPath, ['-e', '1'], { timeout: 5 });\n  child.kill('SIGKILL');\n}\n");
+    put('kernel/test/section-covers.json', JSON.stringify({ schema: 1, about: 'fixture', sections: { 2: ['kernel/src/child.ts'] }, wholeTreeSections: [5] }));
+    put('suite.mjs', [
+      "import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath, pathToFileURL } from 'node:url'; import { spawn, spawnSync } from 'node:child_process';",
+      "import { a } from './src/a.mjs'; import { safe, never } from './src/risky.mjs'; import './src/untracked.mjs';",
+      'const selected = n => Number(process.env.LIBRARY_SELFTEST_SECTIONS) === n;',
+      "const pass = () => console.log('kernel self-test passed (1 checks).');",
+      "const child = path.join(path.dirname(fileURLToPath(import.meta.url)), 'src', 'child.mjs');",
+      'if (selected(1)) { if (a() === 2 && safe() === 2) pass(); }',
+      "if (selected(2)) { if (spawnSync(process.execPath, [child], { stdio: 'ignore' }).status === 0) pass(); }",
+      "if (selected(3)) { if (spawnSync(process.execPath, [child], { stdio: 'ignore', env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot } }).status === 0) pass(); }",
+      "if (selected(4)) { const c = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' }); c.on('exit', () => pass()); c.kill('SIGKILL'); }",
+      // Section 1016's shape: a child keeping the environment reports a fault, and is then killed with SIGKILL under a passing parent.
+      "if (selected(5)) { const c = spawn(process.execPath, ['-e', \"process.stdout.write('fault'); setTimeout(() => {}, 60000)\"], { stdio: ['ignore', 'pipe', 'ignore'] }); c.on('exit', () => pass()); c.stdout.once('data', () => process.kill(c.pid, 'SIGKILL')); }",
+      'if (selected(6)) pass();',
+      'if (selected(7)) { never(); pass(); }',
+      // A differing copy of a tracked file run from outside the checkout (beside it, in the fixture's own folder).
+      "if (selected(8)) { const copy = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'outside', 'src', 'b.mjs'); fs.mkdirSync(path.dirname(copy), { recursive: true });"
+        + " fs.writeFileSync(copy, 'export function b() { return 1 + 0; }\\n'); const m = await import(pathToFileURL(copy).href); if (m.b() === 1) pass(); }",
+      '',
+    ].join('\n'));
+    git('init', '-q');
+    git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid'); git('config', 'core.hooksPath', 'absent-hooks');
+    git('config', 'core.autocrlf', 'false');
+    git('add', '.'); git('commit', '-qm', 'fixture');
+    const sha = git('rev-parse', 'HEAD');
+    // A script every section loads that the SHA does not track: kept out of the map, counted once per section.
+    put('src/untracked.mjs', 'export const untracked = 1;\n');
+    const env = { ...process.env, LIBRARY_SELFTEST_SECTIONS: '1,2,3,4,5,6,7,8', DESKPOST_RECORD_COVERAGE: '1' };
+    const ran = spawnSync(process.execPath, [path.join(HERE, 'run-parallel.ts'), '--suite', path.join(repo, 'suite.mjs'), '--workers', '3', '--keep-logs'], { env, encoding: 'utf8', timeout: 180_000, windowsHide: true });
+    equal(ran.status, 0, `1904: the fixture run passes: ${ran.stdout}${ran.stderr}`);
+    const run = /^runner log: (.+)$/m.exec(ran.stdout)?.[1]?.trim() ?? '';
+    // A section whose process wrote no coverage.
+    fs.rmSync(path.join(run, '6', 'coverage'), { recursive: true, force: true });
+    // Section 8's folder also holds a report that is not JSON (its parser message quotes it) and one that is not V8's shape.
+    const unreadable = 'SECRET1904 is not a coverage report';
+    let parserMessage = '';
+    try { JSON.parse(unreadable); } catch (error) { parserMessage = (error as Error).message; }
+    check(parserMessage.includes('SECRET1904'), '1904: the fixture\'s parser message quotes its input: ' + parserMessage);
+    fs.writeFileSync(path.join(run, '8', 'coverage', 'coverage-unreadable.json'), unreadable);
+    fs.writeFileSync(path.join(run, '8', 'coverage', 'coverage-shape.json'), JSON.stringify({ result: 5 }));
+    fs.writeFileSync(path.join(run, '8', 'coverage', 'coverage-functions.json'), JSON.stringify({ result: [{ scriptId: '1', url: pathToFileURL(path.join(repo, 'src', 'a.mjs')).href, functions: [{}] }] }));
+    const out = path.join(root, 'map.json');
+    const made = map(['--run', run, '--source', repo, '--sha', sha, '--run-id', '77', '--out', out]);
+    equal(made.status, 0, `1904: the generator writes the map: ${made.stdout}${made.stderr}`);
+    const result = JSON.parse(fs.readFileSync(out, 'utf8')) as { schema: number; sha: string; runId: string; sections: number[]; files: Record<string, { called: number[]; loaded: number[] }>;
+      unrecorded: Record<string, string>; unattributed: Record<string, number>; claims: Record<string, string[]>; wholeTreeSections: number[] };
+    const ranBy = (file: string) => [...(result.files[file]?.called ?? []), ...(result.files[file]?.loaded ?? [])].sort((x, y) => x - y);
+    same([result.schema, result.sha, result.runId, result.sections], [1, sha, '77', [1, 2, 3, 4, 5, 6, 7, 8]], '1904: the map names its candidate, run and sections');
+    check(result.files['src/b.mjs']?.called.includes(1) === true, '1904: a module imported through another module is mapped to its section: ' + JSON.stringify(result.files['src/b.mjs']));
+    check(result.files['src/a.mjs']?.called.includes(1) === true, '1904: the importing module is mapped too');
+    check(ranBy('src/child.mjs').includes(2), '1904: a module reached only through a launched child that keeps the environment is mapped: ' + JSON.stringify(result.files['src/child.mjs']));
+    check(ranBy('src/child.mjs').includes(3), '1904: Node keeps NODE_V8_COVERAGE for a child whose env leaves it out, so section 3 still recorded it (the env rule is kept from the plan)');
+    check(!('1' in result.unrecorded), '1904: an unexecuted risky function in an executed file does not mark its section: ' + result.unrecorded['1']);
+    check(!('2' in result.unrecorded), '1904: a child that keeps the environment leaves its section recorded: ' + result.unrecorded['2']);
+    check(/suite\.mjs:8 launches spawnSync with an env not built from the inherited environment/.test(result.unrecorded['3'] ?? ''), '1904: a child launched with an env that drops NODE_V8_COVERAGE is unrecorded: ' + result.unrecorded['3']);
+    check(/suite\.mjs:9 sends a signal/.test(result.unrecorded['4'] ?? ''), '1904: a child killed with SIGKILL under a passing parent is unrecorded: ' + result.unrecorded['4']);
+    check(/suite\.mjs:10 sends a signal/.test(result.unrecorded['5'] ?? ''), "1904: section 1016's shape is unrecorded: " + result.unrecorded['5']);
+    equal(result.unrecorded['6'], 'its folder holds no coverage', '1904: a section with no coverage is unrecorded');
+    check(/src\/risky\.mjs:4 launches spawn with the timeout option/.test(result.unrecorded['7'] ?? '') && /src\/risky\.mjs:5 sends a signal/.test(result.unrecorded['7'] ?? ''),
+      '1904: the same risky function, run, marks its section (the negative control\'s pair): ' + result.unrecorded['7']);
+    equal(result.unrecorded['8'], "a coverage report cannot be read; ran a copy of src/b.mjs that differs from the repository's",
+      '1904: an unreadable report and a differing copy outside the checkout are fixed reasons naming only the tracked path');
+    same(result.claims, { 2: ['kernel/src/child.ts'] }, '1904: the map holds the claim snapshot at the SHA');
+    same(result.wholeTreeSections, [5], '1904: the map holds the whole-source-tree readers at the SHA');
+    // Section 2's process and its child both run the untracked script: counted once, so sections 1 and 2 count alike
+    // (on Windows the runner's own job host adds the same scripts from outside the fixture to every section).
+    check((result.unattributed['1'] ?? 0) >= 1 && result.unattributed['2'] === result.unattributed['1'] && !('src/untracked.mjs' in result.files),
+      '1904: an executed untracked script is counted once per section and kept out of the map: ' + JSON.stringify(result.unattributed));
+    check(/2 recorded sections also ran scripts the map cannot attribute/.test(made.stdout),
+      '1904: the summary counts only recorded sections with unattributed scripts (1 and 2): ' + made.stdout);
+
+    // Refusals: a run that did not pass, a tree that is not the SHA, a SHA that is not checked out.
+    const failed = path.join(root, 'failed'); fs.mkdirSync(failed);
+    fs.writeFileSync(path.join(failed, 'result.json'), JSON.stringify({ cancelled: false, results: [{ section: 1, verdict: 'PASS' }, { section: 2, verdict: 'FAIL' }] }));
+    const refused = map(['--run', failed, '--source', repo, '--sha', sha, '--out', path.join(root, 'x.json')]);
+    check(refused.status === 1 && refused.stderr.includes('did not pass'), '1904: a run that did not pass is refused: ' + refused.stderr);
+    const other = map(['--run', run, '--source', repo, '--sha', 'f'.repeat(40), '--out', path.join(root, 'x.json')]);
+    check(other.status === 1 && other.stderr.includes('checked out'), '1904: a SHA that is not checked out is refused: ' + other.stderr);
+    put('src/b.mjs', 'export function b() { return 2; }\n');
+    const dirty = map(['--run', run, '--source', repo, '--sha', sha, '--out', path.join(root, 'x.json')]);
+    check(dirty.status === 1 && dirty.stderr.includes('tracked changes'), '1904: a checkout with tracked changes is refused: ' + dirty.stderr);
+    check(!fs.existsSync(path.join(root, 'x.json')), '1904: no refused run writes a map');
+
+    // The log block: printed, recovered from a job log whose lines carry time stamps, its hash checked.
+    const block = map(['--encode', out]);
+    equal(block.status, 0, '1904: --encode prints the block');
+    const lines = block.stdout.trimEnd().split('\n');
+    check(/^BEGIN coverage-map sha256=[0-9a-f]{64}$/.test(lines[0]!) && lines.at(-1) === 'END coverage-map', '1904: the block is framed by its BEGIN and END lines');
+    const stamp = (text: string) => text.split('\n').map(line => '2026-12-07T23:00:00.0000000Z ' + line).join('\n');
+    const log = path.join(root, 'job.log');
+    fs.writeFileSync(log, stamp(`kernel self-test passed (6 checks).\n${lines.join('\n')}\nafter the block`));
+    const back = path.join(root, 'back.json');
+    const decoded = map(['--decode', log, '--out', back]);
+    equal(decoded.status, 0, `1904: --decode recovers the map: ${decoded.stdout}${decoded.stderr}`);
+    check(fs.readFileSync(back).equals(fs.readFileSync(out)), '1904: the recovered map is byte for byte the generated one');
+    // The whole decoded map, every key and value, holds no path outside the checkout and no parser text (s259-r2).
+    const decodedText = fs.readFileSync(back, 'utf8');
+    const strings: string[] = [decodedText];
+    const walk = (value: unknown): void => {
+      if (typeof value === 'string') strings.push(value);
+      else if (value && typeof value === 'object') for (const [key, inner] of Object.entries(value)) { strings.push(key); walk(inner); }
+    };
+    walk(JSON.parse(decodedText));
+    const holds = (needle: string) => strings.some(text => text.toLowerCase().includes(needle.toLowerCase()));
+    const forms = (folder: string) => [folder, folder.replace(/\\/g, '/'), JSON.stringify(folder).slice(1, -1), path.basename(folder)];
+    const leaks = [...forms(root), ...forms(run)].filter(holds).map(form => `the fixture folder (${form})`);
+    if (holds(parserMessage)) leaks.push('the parser message');
+    if (holds('SECRET1904')) leaks.push('the unreadable report\'s text');
+    if (holds('coverage-unreadable') || holds('coverage-shape') || holds('coverage-functions')) leaks.push('a report\'s name');
+    same(leaks, [], '1904: the decoded map holds no absolute fixture path, no parser message and no report text');
+    const middle = Math.floor(lines.length / 2);
+    const tampered = [...lines]; tampered[middle] = tampered[middle]!.replace(/^(.)/, character => character === 'A' ? 'B' : 'A');
+    fs.writeFileSync(log, stamp(tampered.join('\n')));
+    const bad = map(['--decode', log, '--out', path.join(root, 'bad.json')]);
+    check(bad.status === 1 && !fs.existsSync(path.join(root, 'bad.json')), '1904: a block that does not match its hash is refused: ' + bad.stderr);
+    fs.writeFileSync(log, stamp(lines.join('\n') + '\n' + lines.join('\n')));
+    const twice = map(['--decode', log, '--out', path.join(root, 'bad.json')]);
+    check(twice.status === 1 && twice.stderr.includes('2 coverage-map blocks'), '1904: a log with two blocks is refused: ' + twice.stderr);
+    if (run) fs.rmSync(run, { recursive: true, force: true });
+  } catch (error) { failures.push(`section 1904 stopped early: ${(error as Error).message}`); }
+  finally { fs.rmSync(root, { recursive: true, force: true }); }
+}
+
+// --- 1905. The workflow records coverage only on a hand dispatch with record_coverage (kickoffs/s259 row 1). ---
+async function section1905(): Promise<void> {
+  const fs = await import('node:fs'), path = await import('node:path');
+  const { COVERAGE_REQUEST } = await import('../run-parallel.ts');
+  const file = path.join(PROGRAM_ROOT, '.forgejo/workflows/ci.yml');
+  if (!fs.existsSync(file)) { check(true, '1905: no workflow in this export'); return; }
+  const text = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+  const problems = (workflow: string): string[] => {
+    const found: string[] = [];
+    const on = workflow.slice(workflow.indexOf('\non:\n'), workflow.indexOf('\nenv:\n'));
+    const dispatch = on.slice(on.indexOf('  workflow_dispatch:\n'));
+    const pull = on.slice(on.indexOf('  pull_request:\n'), on.indexOf('  workflow_dispatch:\n'));
+    if (!/\n      record_coverage:\n(?:        .*\n)*        type: boolean\n/.test(dispatch + '\n') || !/default: false/.test(dispatch)) found.push('record_coverage is not a dispatch input defaulting to false');
+    const uses = workflow.split('\n').filter(line => line.includes('record_coverage') && !/^\s*#/.test(line) && !/^\s*- name:/.test(line));
+    if (pull.includes('record_coverage') || uses.length !== 3) found.push('record_coverage appears outside the dispatch input and its two conditions');
+    const asked = "github.event_name == 'workflow_dispatch' && format('{0}', github.event.inputs.record_coverage) == 'true'";
+    if (!workflow.includes(`${COVERAGE_REQUEST}: \${{ ${asked} && '1' || '' }}`)) found.push(`the self-test step does not ask for coverage through ${COVERAGE_REQUEST} on a dispatch only`);
+    const steps = workflow.split('\n      - name: ').slice(1).map(step => ({ name: step.slice(0, step.indexOf('\n')), body: step }));
+    const conditional = steps.filter(step => /\n        if: /.test(step.body));
+    if (conditional.length !== 1 || !conditional[0]!.name.startsWith('Coverage map') || !conditional[0]!.body.includes(`        if: "success() && ${asked}"\n`)) found.push('the coverage step is not the one conditional step, run only after a passing dispatch with record_coverage');
+    const always = steps.filter(step => !/\n        if: /.test(step.body)).map(step => step.name);
+    if (JSON.stringify(always) !== JSON.stringify(['Install what the stand-in image lacks (until deskpost-ci exists)', 'Fetch the head under test', 'npm ci (kernel)',
+      'Areas file matches the tree', 'Tools inventory matches the tree', 'Reaper and its worker count', "Self-test, the Linux runner's sections"])) found.push(`a label run's steps changed: ${always.join(' | ')}`);
+    const coverage = conditional[0]?.body ?? '';
+    for (const needle of ['set -euo pipefail', 'RUN_NUMBER: ${{ github.run_number }}', 'sha=$(runuser -u node -- git -C .. rev-parse HEAD)',
+      'runuser -u node -- node ../tools/coverage-map.mts --run "$folder" --source .. --sha "$sha" --run-id "$RUN_NUMBER" --out "$folder/coverage-map.json"',
+      'runuser -u node -- node ../tools/coverage-map.mts --encode "$folder/coverage-map.json"']) if (!coverage.includes(needle)) found.push(`the coverage step lacks ${needle}`);
+    // The checkout is the ordinary user's after the test run, so the whole step is exactly this text (no other env entry,
+    // shell or key, no other command): only the run folder's name is read as the step's own user, and every command
+    // touching the checkout runs as node (s259-r2).
+    const expected = ['Coverage map (a dispatch with record_coverage)', `        if: "success() && ${asked}"`, '        working-directory: src/kernel', '        env:',
+      '          RUN_NUMBER: ${{ github.run_number }}', '        run: |', '          set -euo pipefail', "          folder=$(sed -n 's/^runner log: //p' ../../run.log | head -1)",
+      '          sha=$(runuser -u node -- git -C .. rev-parse HEAD)',
+      '          runuser -u node -- node ../tools/coverage-map.mts --run "$folder" --source .. --sha "$sha" --run-id "$RUN_NUMBER" --out "$folder/coverage-map.json"',
+      '          runuser -u node -- node ../tools/coverage-map.mts --encode "$folder/coverage-map.json"'].join('\n');
+    if (coverage.trimEnd() !== expected) found.push(`the coverage step is not exactly its pinned text: ${JSON.stringify(coverage.trimEnd())}`);
+    if (/uses:/.test(coverage)) found.push('the coverage step uses an action');
+    return found;
+  };
+  same(problems(text), [], '1905: the workflow records coverage only on a hand dispatch with record_coverage, after a passing run');
+  // Negative controls: each of these breaks one rule, and the same reading refuses it.
+  const variants: [string, string][] = [
+    ['an input on pull_request', text.replace('    types: [labeled]\n', '    types: [labeled]\n    record_coverage: true\n')],
+    ['the step run on every event', text.replace(`        if: "success() && github.event_name == 'workflow_dispatch' && `, '        if: "success() && ')],
+    ['the request asked on a label run', text.replace(`${COVERAGE_REQUEST}: \${{ github.event_name == 'workflow_dispatch' && `, `${COVERAGE_REQUEST}: \${{ `)],
+    ['a dropped run number', text.replace(' --run-id "$RUN_NUMBER"', '')],
+    // The base's encoder line (5b8d70fe): the step's own user ran the checkout's TypeScript.
+    ['the encoder run as the step\'s own user', text.replace('          runuser -u node -- node ../tools/coverage-map.mts --encode', '          node ../tools/coverage-map.mts --encode')],
+    ['the generator run as the step\'s own user', text.replace('          runuser -u node -- node ../tools/coverage-map.mts --run', '          node ../tools/coverage-map.mts --run')],
+    ['an extra command after the encoder', text.replace('--encode "$folder/coverage-map.json"\n', '--encode "$folder/coverage-map.json"\n          npm run cover\n')],
+    ['a command hidden behind runuser', text.replace('          runuser -u node -- node ../tools/coverage-map.mts --encode', '          runuser -u node -- true; node ../tools/coverage-map.mts --encode')],
+    ['a script the step\'s shell sources first', text.replace('          RUN_NUMBER: ${{ github.run_number }}\n', '          RUN_NUMBER: ${{ github.run_number }}\n          BASH_ENV: ../tools/x.sh\n')],
+    ['a shell of its own', text.replace('        working-directory: src/kernel\n        env:\n          RUN_NUMBER', '        working-directory: src/kernel\n        shell: bash ../tools/x.sh {0}\n        env:\n          RUN_NUMBER')],
+    ['a label run with a new step', text.replace('      - name: Areas file matches the tree\n', '      - name: Extra\n        run: true\n\n      - name: Areas file matches the tree\n')],
+  ];
+  for (const [name, variant] of variants) check(variant !== text && problems(variant).length > 0, `1905: negative control refused: ${name}`);
+}
+
+// --- 1906. The selection replay's rules, in order, on fixture merges (kickoffs/s259 row 2). ---
+async function section1906(): Promise<void> {
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const { repositoryNeutralEnv } = await import('../../src/gitenv.ts');
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lane-1906-')));
+  const repo = path.join(root, 'repo');
+  try {
+    const put = (file: string, text: string) => { fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true }); fs.writeFileSync(path.join(repo, file), text); };
+    const read = (file: string) => fs.readFileSync(path.join(repo, file), 'utf8');
+    const git = (...args: string[]) => {
+      const ran = spawnSync('git', args, { cwd: repo, env: repositoryNeutralEnv(), encoding: 'utf8', windowsHide: true, timeout: 60_000 });
+      if (ran.status !== 0) throw Error(`git ${args.join(' ')}: ${ran.stderr}`);
+      return ran.stdout.trim();
+    };
+    const covers = (sections: Record<string, string[]>, wholeTreeSections?: number[]) => JSON.stringify({ schema: 1, about: 'fixture', sections, ...(wholeTreeSections ? { wholeTreeSections } : {}) }, null, 2) + '\n';
+    // The bump files, in the shape of the real 1.7.6 bump (3a4fcaba^1..3a4fcaba): both lockfile root fields, two marketplace lines.
+    const versioned = (version: string, released: string[]) => {
+      put('kernel/package.json', `{\n  "name": "fixture",\n  "version": "${version}",\n  "type": "module"\n}\n`);
+      put('kernel/package-lock.json', `{\n  "name": "fixture",\n  "version": "${version}",\n  "lockfileVersion": 3,\n  "packages": {\n    "": {\n      "name": "fixture",\n      "version": "${version}"\n    },\n    "node_modules/dependency": {\n      "version": "1.7.5"\n    }\n  }\n}\n`);
+      put('.claude-plugin/plugin.json', `{\n    "name":  "fixture",\n    "version":  "${version}"\n}\n`);
+      put('.claude-plugin/marketplace.json', `{\n    "metadata":  {\n                     "version":  "${version}"\n                 },\n    "plugins":  [\n                    {\n                        "name":  "fixture",\n                        "version":  "${version}"\n                    }\n                ]\n}\n`);
+      put('.codex-plugin/plugin.json', `{\n  "name": "fixture",\n  "version": "${version}"\n}\n`);
+      put('llms-install.md', `**Fixture ${version}.** This page belongs to the release at\n\`https://example.invalid/releases/download/v${version}\`.\n`);
+      put('.claude/skills/library-help/SKILL.md', `Rules are in [Seats](https://example.invalid/blob/v${version}/docs/seats.md).\n`);
+      // The release text changes with its title, as the real bump's does (the README release-text rule, not a substitution).
+      const title = ({ '1.7.5': 'Fixture keeps notes', '1.7.6': 'Fixture checks rows', '1.7.7': 'Fixture names gaps' } as Record<string, string>)[version];
+      put('README.md', `# Fixture\n\nThe current release is **${version}**, "${title}". Its text.\n`);
+      put('docs/roadmap.md', `# Roadmap\n\n**${version} is released.** Release ${version}.\n\n## Released\n\n${released.map(entry => `### ${entry}: Release ${entry} (released 2026-12-06)\n\n- Release ${entry}.\n\n`).join('')}`);
+    };
+    const selftest = [
+      'async function section1(): Promise<void> {', "  const one = 'kernel/src/one.ts';", '}', '',
+      'async function section2(): Promise<void> {', "  const name = 'llms-install.md';", '}', '',
+      'function sharedHelper(): number {', '  return 1;', '}', '',
+      ...[1, 2, 3, 4, 9, 155, 1847].map(n => n <= 2 ? `if (selected(${n})) await section${n}();` : `if (selected(${n})) checks += 1;`), '',
+    ].join('\n');
+    put('kernel/test/selftest.ts', selftest);
+    put('kernel/test/helper.ts', 'export const helper = 1;\n');
+    put('kernel/test/section-covers.json', covers({ 1: ['kernel/src/one.ts'] }));
+    put('kernel/test/smoke-sections.json', JSON.stringify({ schema: 1, sections: { 4: 'smoke' } }) + '\n');
+    put('kernel/test/linux-skip.json', JSON.stringify({ 9: 'judges a Windows path' }) + '\n');
+    put('kernel/src/one.ts', 'export const one = 1;\n');
+    put('kernel/src/two.ts', 'export const two = 2;\n');
+    put('kernel/src/cli.ts', 'export const cli = 1;\n');
+    put('kernel/src/loaded.ts', 'export const loaded = 1;\n');
+    put('docs/notes.md', 'Notes.\n');
+    put('tools/check-map.json', JSON.stringify({ schema: 1, wholeSuite: {}, paths: [{ pattern: '^kernel/src/two\\.ts$', sections: [3], checks: [] }] }) + '\n');
+    versioned('1.7.5', ['1.7.5']);
+    git('init', '-q', '-b', 'master');
+    git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid'); git('config', 'core.hooksPath', 'absent-hooks');
+    git('config', 'core.autocrlf', 'false');
+    git('add', '.'); git('commit', '-qm', 'base');
+    const merge = (name: string, change: () => void) => {
+      git('checkout', '-q', '-b', `case-${name}`);
+      change();
+      git('add', '-A'); git('commit', '-qm', `change ${name}`);
+      git('checkout', '-q', 'master');
+      git('merge', '-q', '--no-ff', '-m', `case ${name}`, `case-${name}`);
+    };
+    const edit = (file: string, from: string, to: string) => { const text = read(file); if (!text.includes(from)) throw Error(`${file} lacks ${from}`); put(file, text.replace(from, to)); };
+    merge('helper', () => put('kernel/test/helper.ts', 'export const helper = 2;\n'));
+    merge('claim-add', () => put('kernel/test/section-covers.json', covers({ 1: ['kernel/src/one.ts'], 2: ['kernel/src/one.ts'] })));
+    merge('one', () => put('kernel/src/one.ts', 'export const one = 11;\n'));
+    merge('two-row', () => put('kernel/src/two.ts', 'export const two = 22;\n'));
+    merge('cli', () => put('kernel/src/cli.ts', 'export const cli = 2;\n'));
+    merge('docs', () => put('docs/notes.md', 'More notes.\n'));
+    merge('hunk-inside', () => edit('kernel/test/selftest.ts', "  const one = 'kernel/src/one.ts';", "  const one = 'kernel/src/one.ts'; // edited"));
+    merge('hunk-outside', () => edit('kernel/test/selftest.ts', '  return 1;', '  return 2;'));
+    merge('bump', () => versioned('1.7.6', ['1.7.6', '1.7.5']));
+    merge('bump-plus', () => { versioned('1.7.7', ['1.7.7', '1.7.6', '1.7.5']); put('README.md', read('README.md') + 'An unrelated line.\n'); });
+    merge('dropped', () => put('kernel/test/section-covers.json', covers({ 1: ['kernel/src/one.ts', 'kernel/src/two.ts'], 2: ['kernel/src/one.ts'], 9: ['kernel/src/one.ts'] })));
+    merge('claim-remove', () => put('kernel/test/section-covers.json', covers({ 1: ['kernel/src/one.ts'], 2: ['kernel/src/one.ts'], 9: ['kernel/src/one.ts'] })));
+    merge('history', () => put('kernel/src/two.ts', 'export const two = 222;\n'));
+    const claimsNow = { 1: ['kernel/src/one.ts'], 2: ['kernel/src/one.ts'], 9: ['kernel/src/one.ts'] };
+    merge('whole-add', () => put('kernel/test/section-covers.json', covers(claimsNow, [1])));
+    merge('loaded', () => put('kernel/src/loaded.ts', 'export const loaded = 2;\n'));
+    merge('whole-remove', () => put('kernel/test/section-covers.json', covers(claimsNow)));
+    const cases = 16;
+    const mapFile = path.join(root, 'map.json');
+    fs.writeFileSync(mapFile, JSON.stringify({ schema: 1, sha: 'a'.repeat(40), runId: 'fixture', sections: [1, 2, 3, 4, 155, 1847],
+      files: { 'kernel/src/one.ts': { called: [1], loaded: [2] }, 'kernel/src/two.ts': { called: [2], loaded: [] }, 'kernel/test/helper.ts': { called: [1, 2], loaded: [] }, 'kernel/src/cli.ts': { called: [1], loaded: [] }, 'kernel/src/loaded.ts': { called: [], loaded: [2] } },
+      unrecorded: { 3: 'fixture' }, claims: { 1: ['kernel/src/one.ts'] }, wholeTreeSections: [9] }));
+    const replay = (...args: string[]) => spawnSync(process.execPath, [path.join(PROGRAM_ROOT, 'tools', 'selection-replay.mts'), '--map', mapFile, '--repo', repo, '--tip', 'master', ...args],
+      { env: repositoryNeutralEnv(), encoding: 'utf8', windowsHide: true, timeout: 180_000 });
+    const ran = replay('--merges', String(cases), '--json');
+    equal(ran.status, 0, `1906: the replay runs: ${ran.stderr}`);
+    type Decision = { narrowed: boolean; rule: string; file: string; selected: number[]; dropped: number[] };
+    const data = JSON.parse(ran.stdout) as { merges: { subject: string; A: Decision; B: Decision; commandTablesAlone: { A: boolean } }[] };
+    equal(data.merges.length, cases, '1906: every fixture merge is replayed');
+    const of = (name: string) => data.merges.find(entry => entry.subject === `case ${name}`)!;
+    const fullBy = (name: string, rule: RegExp, file: string) => {
+      const entry = of(name);
+      check(!entry.A.narrowed && !entry.B.narrowed && rule.test(entry.A.rule) && entry.A.file === file, `1906: ${name} forces full by rule ${rule} and ${file}: ${JSON.stringify(entry.A)}`);
+    };
+    const narrowed = (name: string, reading: 'A' | 'B', sections: number[]) => {
+      const entry = of(name)[reading];
+      check(entry.narrowed && JSON.stringify(entry.selected) === JSON.stringify(sections), `1906: ${name} narrows to ${sections.join(',')} under reading ${reading}: ${JSON.stringify(entry)}`);
+    };
+    fullBy('helper', /^1 \(shared test helper\)$/, 'kernel/test/helper.ts');
+    narrowed('claim-add', 'A', [2, 3, 4, 155, 1847]);
+    narrowed('one', 'A', [1, 2, 3, 4, 155, 1847]);
+    narrowed('one', 'B', [1, 2, 3, 4, 155, 1847]);
+    narrowed('two-row', 'B', [2, 3, 4, 155, 1847]);
+    same(of('two-row').B.dropped, [9], '1906: the map\'s whole-source-tree reader (9, not in the claim history yet) is selected for a kernel/src change');
+    fullBy('cli', /^1 \(policy path\)$/, 'kernel/src/cli.ts');
+    check(of('cli').commandTablesAlone.A, '1906: a merge forced full by kernel/src/cli.ts alone is counted');
+    fullBy('docs', /^5 \(not in the map\)$/, 'docs/notes.md');
+    narrowed('hunk-inside', 'A', [1, 3, 4, 155, 1847]);
+    fullBy('hunk-outside', /^4 \(line 10 is outside every section\)$/, 'kernel/test/selftest.ts');
+    narrowed('bump', 'A', [2, 3, 4, 155, 1847]);
+    check(of('bump').A.rule === '2 (version-only bump)', '1906: the 1.7.6 bump narrows by rule 2: ' + of('bump').A.rule);
+    fullBy('bump-plus', /^5 \(not in the map\)$/, 'README.md');
+    narrowed('dropped', 'A', [1, 3, 4, 155, 1847]);
+    same(of('dropped').A.dropped, [9], '1906: a selected section outside the Linux inventory is listed as dropped');
+    fullBy('claim-remove', /^1 \(claim removed\)$/, '1 claims kernel/src/two.ts');
+    narrowed('history', 'B', [1, 2, 3, 4, 155, 1847]);
+    check(of('history').B.selected.includes(1), '1906: a claim added and removed before the base still selects its section from the claim history');
+    narrowed('whole-add', 'A', [1, 3, 4, 155, 1847]);
+    narrowed('loaded', 'A', [1, 2, 3, 4, 155, 1847]);
+    check(!of('loaded').B.narrowed && of('loaded').B.rule === '5 (not in the map)' && of('loaded').B.file === 'kernel/src/loaded.ts',
+      '1906: under reading B a file only loaded is not in the map: ' + JSON.stringify(of('loaded').B));
+    check(!of('whole-remove').A.narrowed && of('whole-remove').A.rule === '1 (claim removed)' && of('whole-remove').A.file === '1 claims kernel/src/*',
+      '1906: removing a whole-source-tree reader forces full: ' + JSON.stringify(of('whole-remove').A));
+    const text = replay('--merges', String(cases));
+    equal(text.status, 0, '1906: the table prints');
+    for (const needle of ['reading A: ', 'reading B: ', 'merges narrowed', 'median selected', 'forced full by kernel/src/cli.ts or kernel/src/verbs.ts alone',
+      'candidate ' + 'a'.repeat(40) + ', run fixture', 'merges, oldest first: ', 'Rollout held constant', 'Claim history (replay only)', 'narrowing estimate']) check(text.stdout.includes(needle), `1906: the table states ${needle}`);
+    same((JSON.parse(ran.stdout) as { claimHistory: unknown }).claimHistory, { complete: true, unreadable: [] }, '1906: every claim map read, so the history is complete');
+    check(text.stdout.includes('- Claim history complete:') && !text.stdout.includes('INCOMPLETE'), '1906: the table says the claim history is complete');
+    // A claim map that does not read (s259-r2): the history is marked incomplete and names the commit, in the data and the table.
+    git('checkout', '-q', '-b', 'broken-history');
+    const mergeOnto = (name: string, change: () => void) => {
+      git('checkout', '-q', '-b', `case-${name}`);
+      change();
+      git('add', '-A'); git('commit', '-qm', `change ${name}`);
+      git('checkout', '-q', 'broken-history');
+      git('merge', '-q', '--no-ff', '-m', `case ${name}`, `case-${name}`);
+    };
+    mergeOnto('covers-broken', () => put('kernel/test/section-covers.json', '{ not json\n'));
+    const broken = git('rev-parse', 'HEAD');
+    mergeOnto('covers-mended', () => put('kernel/test/section-covers.json', covers(claimsNow)));
+    git('checkout', '-q', 'master');
+    const gap = spawnSync(process.execPath, [path.join(PROGRAM_ROOT, 'tools', 'selection-replay.mts'), '--map', mapFile, '--repo', repo, '--tip', 'broken-history', '--merges', '2', '--json'],
+      { env: repositoryNeutralEnv(), encoding: 'utf8', windowsHide: true, timeout: 180_000 });
+    equal(gap.status, 0, `1906: the replay runs over an unreadable claim map: ${gap.stderr}`);
+    same((JSON.parse(gap.stdout) as { claimHistory: unknown }).claimHistory, { complete: false, unreadable: [broken] }, '1906: the history is incomplete and names the commit whose claim map did not read');
+    const gapText = spawnSync(process.execPath, [path.join(PROGRAM_ROOT, 'tools', 'selection-replay.mts'), '--map', mapFile, '--repo', repo, '--tip', 'broken-history', '--merges', '2'],
+      { env: repositoryNeutralEnv(), encoding: 'utf8', windowsHide: true, timeout: 180_000 });
+    check(gapText.status === 0 && gapText.stdout.includes('claim history INCOMPLETE: the claim maps at 1 first-parent commit did not read')
+      && gapText.stdout.includes(`- Claim history INCOMPLETE: `) && gapText.stdout.includes(broken) && !gapText.stdout.includes('- Claim history complete:'),
+      '1906: the table says the claim history is incomplete and names the commit: ' + gapText.stdout);
+    check(git('status', '--porcelain') === '' && git('rev-parse', '--abbrev-ref', 'HEAD') === 'master', '1906: the replay checked nothing out and changed nothing');
+  } catch (error) { failures.push(`section 1906 stopped early: ${(error as Error).message}`); }
+  finally { fs.rmSync(root, { recursive: true, force: true }); }
 }

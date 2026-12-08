@@ -1094,6 +1094,16 @@ const BASIC_MEMORY_WRITERS = ['mcp__basic-memory__write_note', 'mcp__basic-memor
 /** Basic Memory 1.0's twelve tools (kickoffs/s178-r2 row 8): never called directly by a seat, whatever its arguments. */
 const BASIC_MEMORY_1_0_TOOLS = ['bm_read', 'bm_write', 'bm_edit', 'bm_move', 'bm_delete', 'bm_list', 'bm_find', 'bm_search', 'bm_context', 'bm_project', 'bm_schema', 'bm_man']
   .map((name) => BASIC_MEMORY_PREFIX + name);
+/**
+ * Basic Memory 1.1's tools beyond 1.0's names (kickoffs/s257): `bm_project` split into `bm_project_list` and
+ * `bm_project_create`, `bm_schema` into the three `bm_schema_*` tools, and `bm_recent` is new in 1.1; the optional
+ * `bm_project_delete` (registered since 1.0) is named too. Denied with 1.0's sentence; the 1.0 names stay, since an
+ * office may still run 1.0.
+ */
+const BASIC_MEMORY_1_1_TOOLS = ['bm_project_list', 'bm_project_create', 'bm_project_delete', 'bm_schema_validate', 'bm_schema_infer', 'bm_schema_diff', 'bm_recent']
+  .map((name) => BASIC_MEMORY_PREFIX + name);
+/** Every Basic Memory tool a seat never calls directly, compared by exact name (no prefix matching). */
+const BASIC_MEMORY_DIRECT_TOOLS = [...BASIC_MEMORY_1_0_TOOLS, ...BASIC_MEMORY_1_1_TOOLS];
 const BASIC_MEMORY_1_0_DENIAL =
   "Seats do not call Basic Memory directly on 1.0: read open Books through the validated reader (read_open_book_page), and shared writes go through deskpost's own commands.";
 const IDEMPOTENT_EDIT_OPERATIONS = ['replace_section', 'find_replace'];
@@ -1224,8 +1234,9 @@ function basicMemoryReadGuard(options: GuardOptions, stdinText: string, deny: (r
   const judgedName = toolName.startsWith(CODEX_BASIC_MEMORY_PREFIX)
     ? BASIC_MEMORY_PREFIX + toolName.substring(CODEX_BASIC_MEMORY_PREFIX.length)
     : toolName;
-  // 1.0'S TOOLS ARE DENIED BY NAME, before the pin and routing checks, so the sentence says why (kickoffs/s178-r2 row 8).
-  if (BASIC_MEMORY_1_0_TOOLS.includes(judgedName)) deny(BASIC_MEMORY_1_0_DENIAL);
+  // 1.0'S AND 1.1'S TOOLS ARE DENIED BY NAME, before the pin and routing checks, so the sentence says why
+  // (kickoffs/s178-r2 row 8, kickoffs/s257).
+  if (BASIC_MEMORY_DIRECT_TOOLS.includes(judgedName)) deny(BASIC_MEMORY_1_0_DENIAL);
   const toolInput = strictProperty(call, 'tool_input');
   if (asText(strictProperty(toolInput, 'project_id')) !== state.pin) deny('Virtual Desk requires the pinned project_id.');
   if (hasProperty(toolInput, 'project')) {

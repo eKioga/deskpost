@@ -142,7 +142,7 @@ Pull requests go through a queued lander with a Linux check, and self-test secti
 
 ## Basic Memory 1.0 and checked Kickoffs
 
-The Postbox now needs Basic Memory 1.0; see [Basic Memory](basic-memory.md) for the server change.
+The Postbox now needs Basic Memory 1.0 or, from 1.7.7, 1.1; see [Basic Memory](basic-memory.md) for the server change.
 For builders, `deskpost kickoff check` checks a Kickoff file, and each new Kickoff page is checked as it is written.
 
 ## Computer use off by default, and tighter guards

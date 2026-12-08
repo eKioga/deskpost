@@ -47,11 +47,18 @@ folder) and puts what it found in the dry-run line.
 The orchestrator revises only a Kickoff no builder has started: first it reads the builder's Hub for an attempt page
 naming that Kickoff (Eric, 2026-10-29). Once an attempt exists, keep the approved page as it is. In c13 on
 2026-10-13, r2 replaced the pointer one minute after the builder's yes for r1. For a Must found after handback
-while the pull request is open, post a correction on the existing branch from the exact candidate tip. Its builder
-runs the same `node tools/land.mts --open int/<unit>`, which pushes that branch and updates the open pull request
-instead of opening another. Its self-review reads the whole unit diff, the correction's range first. Each confirmed
-Must is fixed inside the charter with its proofs rerun; a Must that needs work outside the charter stops the opener,
+while the pull request is open, post a correction on the existing branch from the exact candidate tip. For a builder
+in this office, confirm the finding's exact paths and proof independently of the letter. Use the Kickoff skill's
+`scripts/correction.py` to render and check the draft with `correction.py --finding <confirmed finding.json> --out <draft.md>`.
+If the finding adds a path, run the printed `--read` command and require a Codex “no Must” verdict naming both
+the draft's and the finding's SHA-256 digests before posting. Use the printed `--post` command to post the correction.
+See [step 2 of the Deskpost Kickoff skill][correction-step] for the script and its checks. The builder runs the same
+`node tools/land.mts --open int/<unit>`, which pushes that branch and updates the open pull request instead of opening
+another. Its self-review reads the whole unit diff, the correction's range first. Each confirmed Must is fixed inside
+the charter with its proofs rerun; a Must that needs work outside the charter stops the opener,
 for a correction as for a new unit, and the builder hands back with the finding.
+
+[correction-step]: /Kioga/deskpost-skills/src/commit/943e9c39fef2c1293e7907cfb19e1fec630f6a95/skills/deskpost-kickoff/SKILL.md#steps
 
 **Every Kickoff starts from [the one-page template](kickoff-template.md).** Fill the block in a file and run
 `node tools/kickoff-check.mts <file> --train <register file>` before `hub edit --mode new-page --content-path <file>`.
@@ -153,8 +160,10 @@ parked the first code-audit request by the letters rule, 2026-10-21).
 The template is the reference, not the most recent real Kickoff: a change to what every Kickoff carries is a change
 to docs/kickoff-template.md and its check, landed through a pull request like any other unit (Eric, 2026-11-28).
 
-**A pre-run answers only a question no row answers.** For a hand-written Kickoff, give the draft a cold read
-before posting. Run a pre-post premise proof only to settle
+**A pre-run answers only a question no row answers.** A scripted correction within the original Kickoff's OWNS
+PATHS can post without a draft cold read. If it adds a path, use `correction.py --read` as described in
+[The Kickoff](#the-kickoff). Give every other hand-written Kickoff a draft cold read before posting.
+Run a pre-post premise proof only to settle
 a fact the Kickoff depends on and no row answers (Decision, 2026-11-03, `PLAN-checks-earn-their-wait.md` U7).
 That could be a section already red at the base or a count a row must pin. The full source matrix at c105's base
 repeated its row 4 proof on the candidate. For a drafted manifest, premise checks belong to the builder's rows.
@@ -325,8 +334,9 @@ through a letter; it does not read your Hub. A builder in any office follows the
    Arrange the second read where required and keep sensitive work held as [the second reader](#the-second-reader)
    says: until the read covers the current head and its required findings are resolved or Eric has accepted them
    in writing. Send a Must found after handback while the pull request is open back as a
-   correction on that branch from its exact candidate tip. Its self-review follows [The Kickoff](#the-kickoff): it
-   reads the whole unit diff, the correction's range first; each confirmed Must is fixed inside the charter with its
+   hand-written correction on that branch from its exact candidate tip. Send it with `deskpost kickoff send`.
+   Its self-review follows [The Kickoff](#the-kickoff): it reads the whole unit diff, the correction's range first;
+   each confirmed Must is fixed inside the charter with its
    proofs rerun; a Must that needs work outside the charter stops the opener, for a correction as for a new unit, and
    the builder hands back with the finding.
 

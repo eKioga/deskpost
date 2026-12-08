@@ -16,7 +16,8 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { McpSession } from '../../src/basicmemory.ts';
+import { McpSession, readProjectToolSurface, SessionDropped, structuredRecord } from '../../src/basicmemory.ts';
+import { createServerProject, listServerProjects } from '../../src/bmconnection.ts';
 import { createHash } from 'node:crypto';
 import { createNote } from '../../src/bmwrite.ts';
 
@@ -2049,6 +2050,100 @@ async function section1398(): Promise<void> {
   } finally { await f.dispose(); }
 }
 
+async function section1254(): Promise<void> {
+  const cases = [
+    { label: '1.0', flag: 'bm', split: false, deleteTool: false, toolCount: 12 },
+    { label: '1.1', flag: '1.1', split: true, deleteTool: false, toolCount: 16 },
+    { label: '1.1 with delete', flag: '1.1', split: true, deleteTool: true, toolCount: 17 },
+  ];
+  const expected = [
+    { name: 'stand-in-collection', id: 'aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa', path: '/stand-in-collection' },
+    { name: 'main', id: 'bbbbbbbb-2222-4bbb-8bbb-bbbbbbbbbbbb', path: '/main' },
+  ];
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-c230-'));
+  const servers: Array<{ stop(): void }> = [];
+  const start = async (folder: string, args: string[]) => {
+    const storage = path.join(root, folder);
+    fs.mkdirSync(storage);
+    const server = await startFakeBasicMemory(storage, ['--call-log', ...args]);
+    servers.push(server);
+    const session = new McpSession(server.url, 'selftest-1254');
+    await session.initialize();
+    const calls = () => fs.readFileSync(path.join(storage, '.calls.log'), 'utf8').trim().split('\n')
+      .map((line) => JSON.parse(line) as { method: string; tool?: string; args?: string[] });
+    return { session, calls };
+  };
+  const refusal = async (run: () => Promise<unknown>): Promise<unknown> => {
+    try { await run(); return null; } catch (error) { return error; }
+  };
+  try {
+    for (const fixture of cases) {
+      const list = fixture.split ? 'bm_project_list' : 'bm_project';
+      const create = fixture.split ? 'bm_project_create' : 'bm_project';
+      const remove = fixture.split ? 'bm_project_delete' : 'bm_project';
+      // On 1.0 all tool calls share one counter. The first list is resent, then create, list, create, list, delete.
+      const args = [
+        '--surface', fixture.flag, '--drop-session-after', `${list}:1`,
+        '--drop-session-after', `${create}:${fixture.split ? 2 : 5}`,
+        ...(!fixture.split || fixture.deleteTool ? ['--drop-session-after', `${remove}:${fixture.split ? 1 : 7}`] : []),
+        ...(fixture.deleteTool ? ['--offer-project-delete'] : []),
+      ];
+      const { session, calls } = await start(`surface-${fixture.toolCount}`, args);
+      const label = `1254: ${fixture.label}`;
+      equal(session.surface, 'bm', `${label} keeps the note tool surface`);
+      equal(session.tools?.length, fixture.toolCount, `${label} advertises the expected tool count`);
+      equal(session.tools?.includes('bm_project_delete'), fixture.deleteTool, `${label} advertises optional delete only when enabled`);
+      equal(readProjectToolSurface(session.tools).version, fixture.split ? '1.1' : '1.0', `${label} identifies the project tools`);
+      same(await listServerProjects(session), expected, `${label} reads the same project list after a session drop`);
+      equal(calls().filter((call) => call.tool === list).length, 2, `${label} resends the dropped read once`);
+
+      const sent = await createServerProject(session, 'added', '/new-project');
+      equal(sent.dropped, false, `${label} receives the create receipt`);
+      const receipt = structuredRecord(sent.response) as { external_id?: string; created?: boolean };
+      check(receipt?.created === true && !!receipt.external_id, `${label} receives the new project identifier`);
+      same((await listServerProjects(session)).at(-1), { name: 'added', id: receipt?.external_id, path: '/new-project' }, `${label} lists the project created through the helper`);
+      same(calls().filter((call) => call.tool === create && call.args?.includes('name'))[0]?.args?.sort(),
+        fixture.split ? ['name', 'output_format', 'path'] : ['command', 'name', 'output_format', 'path'],
+        `${label} sends the correct create arguments`);
+
+      // Exercise callTool, whose retry depends on the tool classification, independently of the send-once helper.
+      const nameAndPath = { name: 'dropped', path: '/dropped', output_format: 'json' };
+      const createBefore = calls().filter((call) => call.tool === create).length;
+      const createError = await refusal(() => session.callTool(create, fixture.split ? nameAndPath : { ...nameAndPath, command: 'create' }));
+      check(createError instanceof SessionDropped, `${label} recognizes create as a write on session drop`);
+      equal(calls().filter((call) => call.tool === create).length - createBefore, 1, `${label} sends the dropped create once`);
+      check((await listServerProjects(session)).some((project) => project.name === 'dropped' && project.path === '/dropped'),
+        `${label} reads back the landed create after the drop`);
+
+      if (!fixture.split || fixture.deleteTool) {
+        const deleteBefore = calls().filter((call) => call.tool === remove).length;
+        const deleteError = await refusal(() => session.callTool(remove, fixture.split ? { name: 'added' } : { command: 'delete', name: 'added' }));
+        check(deleteError instanceof SessionDropped, `${label} recognizes delete as a write on session drop`);
+        equal(calls().filter((call) => call.tool === remove).length - deleteBefore, 1, `${label} sends the dropped delete once`);
+        if (fixture.split) check(!(await listServerProjects(session)).some((project) => project.name === 'added'), `${label} reads back the landed delete`);
+      }
+    }
+    const missing = await start('incomplete', ['--surface', '1.1', '--drop-tool', 'bm_project_create', '--offer-project-delete']);
+    same(readProjectToolSurface(missing.session.tools), { version: 'unknown', missing: ['bm_project', 'bm_project_create'] },
+      '1254: an incomplete tool list names exactly the missing alternatives');
+    for (const run of [() => listServerProjects(missing.session), () => createServerProject(missing.session, 'blocked', '/blocked')]) {
+      const error = await refusal(run);
+      check(error instanceof Error && error.message.includes('It lacks bm_project, bm_project_create.'),
+        '1254: the caller refuses with the missing project tools');
+    }
+    check(missing.calls().every((call) => call.method !== 'tools/call'), '1254: the incomplete surface sends no project call');
+
+    for (const mode of ['error', 'empty']) {
+      const legacy = await start(`legacy-${mode}`, ['--surface', 'legacy', '--tools-list', mode]);
+      equal(legacy.session.tools, null, `1254: legacy tools/list ${mode} leaves the tool list unavailable`);
+      same(await listServerProjects(legacy.session), expected, `1254: legacy project listing still works after tools/list ${mode}`);
+    }
+  } finally {
+    for (const server of servers) server.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 export async function runLane(h: Harness): Promise<void> {
   ({ selected, prerequisite, check, equal, same, failures, runCli, runCliAsync, HERE, PROGRAM_ROOT, KERNEL_COMMAND, isCompiled } = h);
 
@@ -2135,6 +2230,7 @@ if (selected(1250) && prerequisite(1250, () => !isCompiled(), 'requires source s
 if (selected(1251) && prerequisite(1251, () => !isCompiled(), 'requires source stand-in')) await section1251();
 if (selected(1252) && prerequisite(1252, () => !isCompiled(), 'requires source stand-in')) await section1252();
 if (selected(1253)) await section1253();
+if (selected(1254) && prerequisite(1254, () => !isCompiled(), 'requires source stand-in')) await section1254();
 if (selected(1397) && prerequisite(1397, () => !isCompiled(), 'requires source stand-in')) await section1397();
 if (selected(1398) && prerequisite(1398, () => !isCompiled(), 'requires source stand-in')) await section1398();
 

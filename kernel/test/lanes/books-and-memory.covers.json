@@ -180,6 +180,10 @@
     "1253": [
       "kernel/src/mcpserve.ts"
     ],
+    "1254": [
+      "kernel/src/basicmemory.ts",
+      "kernel/src/bmconnection.ts"
+    ],
     "1397": [
       "kernel/src/basicmemory.ts",
       "kernel/src/bmconnection.ts",

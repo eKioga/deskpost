@@ -29,7 +29,7 @@ The next milestones are listed below.
 
 ## Next
 
-**1.7.6 is released.** `deskpost kickoff check` refuses a Kickoff row whose `Files:` line names, in backticks, a path with a folder in it that no OWNS PATHS entry matches, and `deskpost checkpoint check closeout` no longer names a gap for the writes it recognizes as refused before anything was written. Next are seats working from Webtop and the remaining work for builders sharing the gate.
+**1.7.7 is released.** The Postbox, `deskpost basic-memory setup` and `deskpost doctor` accept Basic Memory 1.1's split project tools (`bm_project_list` and `bm_project_create`) as well as 1.0's `bm_project`, and the Desk pane shows a seat's own Desk, adding a short summary of builders and the train only for an orchestrator. Next are seats working from Webtop and the remaining work for builders sharing the gate.
 
 ### Libraries on more than one computer (plan signed off 2026-10-08)
 
@@ -132,6 +132,14 @@ Set aside on purpose, not planned, until real use calls for them again:
   may see your material.
 
 ## Released
+
+### 1.7.7: Deskpost works with Basic Memory 1.1 and keeps the Desk pane to its seat (released 2026-12-07)
+
+- Deskpost reads which project tools a Basic Memory server offers and uses 1.0's `bm_project` or 1.1's `bm_project_list` and `bm_project_create`. The Postbox's check, setup and address resolution accept either; a server offering neither is refused in one line naming what it lacks, and nothing is written. `deskpost basic-memory setup` lists a 1.1 server's projects.
+- `deskpost doctor`'s Postbox server tools line judges either project surface, from the tool list the last `deskpost postbox check` recorded. When a tool is missing it names what the server offered and what it lacks, and adds `Deskpost needs bm_project or both bm_project_list and bm_project_create.` when neither project form is there.
+- The guard that stops a seat calling Basic Memory directly also denies 1.1's new tool names (`bm_project_list`, `bm_project_create`, `bm_project_delete`, `bm_schema_validate`, `bm_schema_infer`, `bm_schema_diff` and `bm_recent`), with the same sentence as 1.0's.
+- `deskpost kickoff check`, and the check a new Kickoff page gets as it is written, ask for a WHY NOW `Second read:` line naming library-auditor for more paths named in OWNS or OWNS PATHS: the release, landing and push tools, the CI workflows, library-help, the seat templates, `AGENTS.md` and `CLAUDE.md`, the workspace instructions template, the development loop and release documents, and Codex template files. The refusal's wording is unchanged.
+- The Desk pane (`deskpost dashboard`, one-shot or `--watch`) shows the seat's own Desk: the seat, its letters, Reports and Holding, its Books and Hubs, and save and closeout when a checkpoint is available. An orchestrator's pane adds one line for what needs you, one per builder and one for the front car. A newer release and an over-full Notebook are named only when they need attention.
 
 ### 1.7.6: Deskpost checks Kickoff rows and names fewer false closeout gaps (released 2026-12-06)
 

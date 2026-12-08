@@ -1937,34 +1937,77 @@ async function section1033(): Promise<void> {
 }
 
 async function section1034(): Promise<void> {
-  const { dashboardReport, dashboardText, watchDashboard } = await import('../../src/dashboard.ts');
+  const { dashboardCells, dashboardReport, dashboardText, NOTEBOOK_LIMITS } = await import('../../src/dashboard.ts');
   const { deskOverview } = await import('../../src/desk.ts');
-  const f = reportFixture('s220-1034-');
-  const write = process.stdout.write;
+  const f = reportFixture('c234-1034-');
   try {
     const now = Date.parse('2026-11-19T18:00:00Z');
+    const registry = join(f.workspace, '.claude/seats/_registry.json');
+    const entries = JSON.parse(fs.readFileSync(registry, 'utf8'));
+    for (const entry of entries.seats) {
+      if (entry.seat === 'viewer') Object.assign(entry, { department: 'deskpost', role: 'orchestrator' });
+      if (entry.seat === 'b-one') Object.assign(entry, { department: 'deskpost', role: 'performer' });
+    }
+    fs.writeFileSync(registry, JSON.stringify(entries));
     f.section('one', 'Next', '- [ ] Run k1: [[projects/one/kickoffs/k1]]');
-    const overview = deskOverview({ workspace: f.workspace, seat: 'viewer' });
-    const report = dashboardReport(f.workspace, { seat: 'viewer', now, installRoot: null, overview });
-    const before = dashboardText(overview, { width: 80, now });
-    const oneShot = dashboardText(overview, { width: 80, now, report });
-    check(oneShot.startsWith(before + '\n'), '1034: every line the frame drew stays, word for word and in order, before the new lines');
-    const added = oneShot.slice(before.length + 1).split('\n');
-    equal(added[0], 'Needs you:', '1034: the needs-you group comes first: ' + added.join(' | '));
-    check(added.includes('  b-one: k1, waiting for you to start the seat and say yes.'), '1034: the posted Kickoff needs you: ' + added.join(' | '));
-    check(added.includes('Builder b-one: posted k1') && added.includes('Builder b-shut: closed on this Desk'), '1034: the builders: ' + added.join(' | '));
-    check(added.includes('Front car: none open') && added.includes('Update: not checked, this program is not an installed copy') && added.includes('Notebook: 0 of 25 notes, 0 of 6 topics'), '1034: train, update and Notebook: ' + added.join(' | '));
-    check(!added.some(line => /^(Books|Hubs|Other seats|Letters|Reports):/.test(line)), '1034: the frame does not repeat what it already draws');
-    // The watch draws the same lines from its own read.
-    let printed = '';
-    process.stdout.write = ((chunk: string | Uint8Array) => { printed += String(chunk); return true; }) as typeof process.stdout.write;
-    try { await watchDashboard({ workspace: f.workspace, seat: 'viewer', width: 80, intervalSeconds: 2, iterations: 1, now: () => now }); }
-    finally { process.stdout.write = write; }
-    const watched = printed.replace(/^---\n/, '').replace(/\n$/, '');
-    const watchedAdded = watched.split('\n').slice(before.split('\n').length);
-    equal(JSON.stringify(watchedAdded.filter(line => !line.startsWith('Update:'))), JSON.stringify(added.filter(line => !line.startsWith('Update:'))), '1034: --watch prints the same pane lines as the one-shot frame');
-    check(watched.startsWith(before + '\n'), '1034: --watch keeps every earlier line first: ' + watched.slice(0, 200));
-  } finally { process.stdout.write = write; f.dispose(); }
+    const train = join(f.workspace, 'internal/train/register.json');
+    fs.mkdirSync(join(train, '..'), { recursive: true });
+    fs.writeFileSync(train, JSON.stringify({
+      schema: 1, changed_at: '2026-11-19T00:00:00Z', changed_by: 'viewer',
+      items: [{ id: 'next-item', title: 'Make the Desk pane show the seat it belongs to without adding office-wide detail',
+        place: 'car:fewer-hands', first_asked: '2026-11-19', source: 'fixture', status: 'open', note: '' }],
+      cars: [{ place: 'car:fewer-hands', opened: '2026-11-19', arrived: null }],
+    }));
+    const watch = (seat: string) => {
+      const result = f.run(['dashboard', '--watch', '--seat', seat, '--width', '80', '--iterations', '1']);
+      equal(result.exit, 0, '1034: watch for ' + seat + ': ' + result.stderr);
+      const lines = result.stdout.trimEnd().split(/\r?\n/);
+      equal(lines.shift(), '---', '1034: watch printed one frame');
+      return lines;
+    };
+    for (const seat of ['b-one', 'other']) {
+      const lines = watch(seat);
+      equal(lines.length, 3, '1034: healthy seat without a checkpoint has three lines: ' + lines.join(' | '));
+      const [summary = '', books = '', hubs = ''] = lines;
+      check(summary.includes(seat) && ['Letters', 'Reports', 'Holding'].every(word => summary.includes(word)), '1034: own seat and counts');
+      check(books.startsWith('Books') && hubs.startsWith('Hubs'), '1034: own Books and Hubs');
+      const oneShot = f.run(['dashboard', '--seat', seat, '--width', '80']);
+      equal(oneShot.exit, 0, '1034: one-shot dashboard for ' + seat + ': ' + oneShot.stderr);
+      check(!/^(?:Needs you|Builder |Train |Front car)/m.test(oneShot.stdout), '1034: one-shot dashboard has no train or department lines');
+    }
+
+    const lead = watch('viewer');
+    const matching = (prefix: string) => lead.filter(line => line.startsWith(prefix));
+    equal(matching('Needs you:').length, 1, '1034: one Needs you line');
+    same(matching('Builder '), ['Builder b-one: posted k1', 'Builder b-shut: closed on this Desk'], '1034: one line per builder');
+    const front = matching('Front car:');
+    equal(front.length, 1, '1034: one front car line');
+    const [goal = ''] = front;
+    check(goal.startsWith('Front car: fewer-hands. Next: Make the Desk pane') && goal.endsWith('...')
+      && dashboardCells(goal) <= 80, '1034: the goal and its long next item fit one line: ' + goal);
+    equal(lead.length, 7, '1034: report groups add only four lines: ' + lead.join(' | '));
+
+    const install = join(f.root, 'install');
+    fs.mkdirSync(install);
+    const record = (latest: string | null, error?: string) => fs.writeFileSync(join(install, 'update-check.json'),
+      JSON.stringify({ installed: '1.7.0', latest, checked_utc: '2026-11-19T17:00:00Z', error }));
+    const overview = deskOverview({ workspace: f.workspace, seat: 'b-one' });
+    const checkpoint = { conversation: 'proof', record_at: new Date(now).toISOString(), save: 'saved', closeout: 'done' };
+    const frame = (over = false) => {
+      const facts = over ? { ...overview, notebook: { article_count: NOTEBOOK_LIMITS.notes + 1, topic_count: 0 } } : overview;
+      const report = dashboardReport(f.workspace, { seat: 'b-one', now, installRoot: install, overview: facts });
+      return dashboardText(facts, { width: 80, now, report, checkpoint });
+    };
+    record('1.7.0');
+    const healthy = frame();
+    equal(healthy.split('\n').length, 4, '1034: healthy installed seat with a checkpoint has four lines: ' + healthy);
+    check(healthy.includes('Save   saved') && healthy.includes('Closeout  done'), '1034: displays own checkpoint');
+    record('1.8.0');
+    check(frame(true).includes('Update: Deskpost 1.8.0 is out') && frame(true).includes('over its limit'), '1034: a newer release and over-limit Notebook appear');
+    record(null, 'The release could not be reached');
+    check(frame().includes('the last check failed') && !frame().includes('Notebook:'), '1034: failed update is visible while healthy Notebook is quiet');
+    check(frame(true).split('\n').every(line => dashboardCells(line) <= 80), '1034: attention lines fit');
+  } finally { f.dispose(); }
 }
 
 /** The text of one report line, its segments joined. */
@@ -2060,7 +2103,7 @@ async function section1037(): Promise<void> {
     check(paneOf(r).some(line => line.startsWith('Letters waiting:')), '1037: the letters group still lists it');
     const overview = deskOverview({ workspace: f.workspace, seat: 'viewer' });
     const text = dashboardText(overview, { now, report: dashboardReport(f.workspace, { seat: 'viewer', now, installRoot: null, overview }) });
-    check(text.includes('Needs you: letters waiting, listed below') && !text.includes('Needs you: nothing'), '1037: the frame says what waits, never nothing: ' + text);
+    check(!text.includes('Needs you:') && /Letters 1\b(?! \()/.test(text), '1037: the free seat sees its count without letter age or office-wide status: ' + text);
     // Both.
     note('reports', '2026-11-20-a-defect', 'why: defect\n');
     r = report();
@@ -2139,12 +2182,10 @@ async function section1038(): Promise<void> {
         same(object, { status: 'refused', refusal: json.stderr.trimEnd(), verb: 'dashboard', action: null }, '1038: ' + extra.join(' ') + ' --json gives the refusal object');
       }
     }
-    // The one-shot text holds the report's pane lines, as --watch draws them.
+    // The one-shot text has the same scope as the watch pane, while JSON still carries the report.
     const text = f.run(['dashboard', '--seat', 'viewer', '--width', '80']);
     equal(text.exit, 0, '1038: the one-shot text: ' + text.stderr);
-    for (const line of ['Builder b-one: posted k1', 'Builder b-shut: closed on this Desk', 'Front car: none open', 'Notebook: 0 of 25 notes, 0 of 6 topics']) {
-      check(text.stdout.split(/\r?\n/).includes(line), '1038: the one-shot text holds the pane line "' + line + '": ' + text.stdout);
-    }
+    check(!/^(?:Needs you:|Builder |Front car:|Notebook:)/m.test(text.stdout), '1038: the seat has only its own Desk text: ' + text.stdout);
   } finally { f.dispose(); }
 }
 

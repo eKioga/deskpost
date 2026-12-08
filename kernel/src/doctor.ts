@@ -21,6 +21,7 @@
  */
 
 import { postboxCache } from './postbox.ts';
+import { readProjectToolSurface } from './basicmemory.ts';
 import { codexHookHash } from './codexhooktrust.ts';
 import { spawnSync } from 'node:child_process'; import { CODEX_HOOK_HASH_CHECKED, parseCodexVersion, compareVersions, codexSandboxSettings } from './codexversion.ts';
 import * as fs from 'node:fs';
@@ -1725,12 +1726,14 @@ function postboxServerTools(workspace: string): string {
   if (state === null) return 'SKIP: this Library has no Postbox';
   const when = String(state['server_tools_utc'] ?? '');
   if (!when) return "SKIP: not yet read: no postbox check has recorded what the Postbox server offers";
-  const names = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : []);
-  const missing = names(state['server_tools_missing']);
+  const offered = Array.isArray(state['server_tools']) ? state['server_tools'].map(String) : [];
+  const project = readProjectToolSurface(offered);
+  const missing = ['bm_list', 'bm_read', 'bm_write', 'bm_move'].filter(tool => !offered.includes(tool));
+  if (project.version === 'unknown') missing.push(...project.missing);
   if (!missing.length) return `the Postbox server offered every tool Deskpost needs at its last check, ${when}`;
-  const offered = names(state['server_tools']);
-  return `WARN: at its last check, ${when}, the Postbox server offered ${offered.length ? offered.join(', ') : 'no tool list Deskpost could read'}; ` +
-    `Deskpost needs bm_list, bm_read, bm_write, bm_move and bm_project, and it lacks ${missing.join(', ')}`;
+  const projectRequirement = project.version === 'unknown' ? ' Deskpost needs bm_project or both bm_project_list and bm_project_create.' : '';
+  return `WARN: at its last check, ${when}, the Postbox server offered ${offered.length ? offered.join(', ') : 'no tool list Deskpost could read'}, ` +
+    `and it lacks ${missing.join(', ')}.${projectRequirement}`;
 }
 
 /** Report warnings are local facts; doctor never contacts the Postbox server. */

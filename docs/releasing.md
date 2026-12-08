@@ -5,6 +5,111 @@ How a reviewed release candidate goes to the public download, and the exact comm
 
 ## The path
 
+Use the [existing release sequence](#existing-release-sequence) until deskpost-lead has recorded both
+Eric's dated read of the [F7 mapping table](#f7-mapping-table) and the matching update to
+`deskpost-release` in `deskpost-skills`. Deskpost-lead records both after c229 lands and before the
+next release starts or any check is omitted. Once both are recorded, use the single release Kickoff
+sequence below.
+
+### Single release Kickoff sequence
+
+1. Put the version bump on the car's last pull request or land a bump-only pull request through the
+   ordinary route. Take the tested head from the lander's `lander: merged <head>; run <n>` comment and
+   the merge commit from the same pull request's Forgejo `merge_commit_sha`. Record both full commit
+   identifiers, the credited run and the output of `git rev-parse <sha>^{tree}` for each. Use the merge
+   commit as the candidate when the trees match.
+   If `master` moved between the credited check and the merge and the trees differ, refuse that
+   candidate. On any tree mismatch, land a candidate-record pull request through the ordinary route.
+   Its single commit appends the version, intended source commit and date under Released in
+   `docs/roadmap.md`, even when every version field is already set. Repeat the comparison with that
+   pull request's own lander comment and `merge_commit_sha`. Use its merge only when the trees match.
+   Record whether either fallback case was encountered and the result.
+2. Obtain library-auditor's candidate-clearance letter naming the candidate merge and citing the tested
+   head, before posting and before any release credential step. Post one release Kickoff through the
+   posting preflight, keep its destination receipt and name that letter on the Kickoff's `Audit:` line.
+   Check read connectivity, push authorization where available, and credential handling as in the
+   existing sequence. If the candidate changes, start again at candidate selection and clear its exact
+   commit before posting or accessing release credentials. The private source tag names the
+   candidate merge and cites the tested head in its annotation. At the approved publish step, use
+   `git -C <app> tag -a v<version> -m "Deskpost <version>; tested head <tested-head>" <candidate-sha>`.
+3. Start library-auditor's full release-range audit at posting, alongside the build and proofs. Apply
+   the scope and exceptions in [The second reader](dev-loop-orchestrator.md#the-second-reader).
+   Prepare the two note files as described under **The publish folder** below. Use the same version,
+   previous release folder, reviewed checkout, candidate, work folder and Library in both phases.
+
+   ```text
+   node tools/release-prepare.ts --phase build-and-prove --version <version> --previous <previous-release-folder> --checkout <source-checkout> --commit <candidate-sha> --work <work-folder> --library <library-folder>
+   ```
+
+   Build and judge once for all three targets from the pinned public commit. Rebuild once to compare
+   the three executables byte for byte. Run one fixture pass per platform against the judged archives.
+   Record the printed proof-receipt digest on the attempt page outside the work folder. The build and
+   proofs may finish while the range audit is pending. Run the retained checks in the mapping table
+   using the judged archives and their extracted binaries.
+4. Record library-auditor's range-clearance letter on the attempt page before finalize. This is the
+   release seat's check (F7 departure 4). Supply the saved proof-receipt digest to finalize.
+
+   ```text
+   node tools/release-prepare.ts --phase finalize --receipt-sha256 <digest> --version <version> --previous <previous-release-folder> --checkout <source-checkout> --commit <candidate-sha> --work <work-folder> --library <library-folder>
+   ```
+
+   Finalize checks the anchored receipt and its inputs, including the tag-note bytes and artifact
+   digests. Carry proofs only while all their inputs match. After the ref transaction and read-back,
+   the rename to the private `<work>/ready-record.json` commits READY, which the printed READY line
+   then reports. If finalize reports that it made refs but stopped before READY, remove both local
+   refs in the public clone under `--work` using the two commands it prints. After an interruption
+   with both refs present and the READY record absent, remove `refs/tags/v<version>` and
+   `refs/releases/v<version>` in that clone with `git update-ref -d`. Rerun finalize with the same
+   recorded digest and proofs. To deliberately replace a completed preparation, first delete the old
+   READY record, then remove both local refs and rerun finalize with the recorded digest if the proof
+   inputs still match. A refusal with both completed refs in place preserves the existing record.
+5. After READY, record library-auditor's range clearance again on the attempt page before publish.
+   Compare the requested version and reviewed source candidate to `version` and `candidate` in
+   `ready-record.json`. Compare both public `main` and the peeled tag commit to `public_commit`,
+   and `refs/releases/v<version>` to `release_ref_commit`. Require every value to match. Record the
+   four values beside the anchored archive digests. Publish only on Eric's separate instruction
+   naming the version. Follow [the push checklist](#the-push-the-only-step-that-publishes), the
+   source-tag check and the mirror steps below.
+
+The release record holds the tested head, candidate and tree comparison, the one posting receipt,
+the candidate-clearance letter, when the range audit started and cleared, and the attempt-page
+clearance entries before finalize and publish. Include the anchored receipt digest, the finalize
+verdict, phase start and end times, the actual judged build and executable-identity rebuild counts,
+and the proof-pass count for each platform. Include the version, candidate, public commit and release
+ref commit beside the anchored archive digests. Record any moved-`master` refusal or all-version-fields-set
+candidate-record fallback with the observed outcome and the accepted pull request's tree comparison.
+
+### F7 mapping table
+
+Use the replacement or retained check in each row once the single Kickoff sequence applies. If an
+input in a row changes, rerun its check and record the new evidence.
+
+| Current check | Replacement or retained check | Inputs that invalidate its evidence |
+| --- | --- | --- |
+| Separate three-target build and judge | Build-and-prove judges the pinned public commit, verifies archived paths and bytes against its blobs, and checks archive provenance, checksums and twins. Section 1977 exercises the archive byte audit. Section 1979 checks the build receipt's source commit and three targets. | Public commit and allowlist, shipped bytes, build and audit code, Node, Bun, Git, effective scan rules and scanner. |
+| Standalone Windows and Linux built-release proofs and the repeated preparation passes | Build-and-prove requires one complete five-case receipt per platform from the judged archives. Section 1981 checks that both proofs ran and the receipt contains both verdicts. Section 1985 checks that the receipt binds the previous-release bytes supplied to the runners. | Candidate and previous release bytes, runner sources and dependencies, Windows and Linux toolchains and environment, and the deskpost-clean distribution. |
+| Dry run and its rebuilds | READY is local. One identity rebuild checks all three executables (section 1979). Finalize rechecks the anchored artifacts and scanned notes (section 1982), verifies both refs and records READY (sections 1901 and 1902). | Build receipt, pinned public commit, toolchain, executables and archive digests, external proof-receipt digest, note bytes, scan inputs and Git destination or refs. |
+| Launch values | Retain the candidate's launch-value comparison against the installed Claude Code and Codex commands. Fixture launchers do not establish the installed commands' accepted values. | `kernel/src/menuaccess.ts`, installed Claude Code and Codex versions and their command help. |
+| Compiled self-test | Retain Build and judge step 3 against the extracted judged binary. Component fixtures do not run the complete compiled section list. | Judged binary, selected test and runner sources, runtime, child PATH and environment, previous installer and fixture inputs. |
+| Windows source release gate and its preflights | Retain the release gate and the process-reader, Python and shell preflights. They judge the source tree and its process wiring. | Candidate tree, gate and runner code, judged executable, child PATH and working folder, Node, Bun, Git, gitleaks, Python and Git's shell. |
+| Fenced Windows install lines | Retain each install line's dry run and native run under **Every install line's run is fenced**. Confirm the fixture root before the real run. These checks exercise the published entry points. | Candidate release files and install lines, Windows shell and version, fixture registry and paths, child PATH and environment. |
+| Fenced Windows upgrade, Command Prompt bootstrap, direct hook replay and rollback | Retain the rehearsals in **The upgrade from `<prev>`** for the installer entry points, same-version behavior, existing Library and registry, captured events, and the older program's rollback behavior. The five-case receipt is narrower. | Both releases, installer text and binaries, rehearsal and fixture files, registry and Library layout, captured payloads, Command Prompt and child environment. |
+| Manual Linux fresh login and upgrade | Retain both **Manual Linux installer checks** for the shell entry point, output order, native login PATH, and non-default install discovery. | Both releases, installer bytes, distro and shell, fixture home and prior root, PATH and runner. |
+| READY inspection | Compare the four READY record values to the requested release and refs at publish. Retain the public README and roadmap checks and the release-tree file and twin checks. | Requested version and candidate, READY record, public refs and tree, proof receipt and archive digests, README and roadmap. |
+| 1. Launcher | Retain the signed-in seat launch to inspect the actual seat and Library. | Judged binary, launcher, harness and sign-in state, seat and Library fixture, working directory. |
+| 2. Claude Code closed Book | Retain the real request and successful control to observe Claude Code's hook refusal. | Judged binary, Claude Code and trust settings, hook and matcher, fixture Book and requests. |
+| 3. Codex closed Book | Retain the denial and control in trusted Codex to establish the hook ran. | Judged binary, Codex, trust and hook permissions, hook and matcher, fixture Book and requests. |
+| 4. Codex startup and resume | Retain the context check on both real SessionStart events. | Judged binary, Codex and hook registration, seat fixture, startup and resume state. |
+| 5. Codex compaction | Retain PostCompact and the next prompt to observe context being served again. | Judged binary, Codex, compaction hook, session ledger and Desk fixture. |
+| 6. Codex search through the reader | Retain the real search and next context to see the reminder and the hit opened. | Judged binary, Codex, reader and hooks, Book fixture, search and follow-up. |
+| 7. Codex search through the shell | Retain the shell search and next context to see the PostToolUse reminder reach the model. | Judged binary, Codex, shell route and hook, fixture search and follow-up. |
+| 8. Codex skill discovery | Retain discovery in a newly initialized Codex session to observe the harness's skill list. | Judged binary, Codex, initialization output, skill package, settings and disposable Library. |
+| 9. Claude Code skill discovery | Retain the Skill-only session to observe Claude Code's skill list. | Judged binary, Claude Code, initialization output, skill package, settings and disposable Library. |
+| 10. Location after compaction | Retain the real compact and location question to check all three identities in served context. | Judged binary, harness, compaction and context hooks, session state, Library, seat and Desk. |
+| 11. Codex with daemon running | Retain the live seat launch to verify concurrent claim and harness version. | Judged binary, Codex and sign-in state, daemon and launcher, seat and Library fixture. |
+
+## Existing release sequence
+
 1. **Bump the version** on the release's `int/<kickoff>` branch in its own gated commit: `kernel/package.json` and the two root `version` lines of
    `kernel/package-lock.json` (the package's own and its `packages[""]` entry), `.codex-plugin/plugin.json`,
    `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` (two lines), `llms-install.md` (its release base
@@ -75,7 +180,11 @@ How a reviewed release candidate goes to the public download, and the exact comm
    environment only and keeps `op`'s first error line. Then one dispatch call and one status read. The
    steps and the script: "Starting the mirror" below, which any release seat can read (it ran green in S107).
 
-## Proving a release (steps 1-2 in practice)
+### Proving a release (steps 1-2 in practice)
+
+The one-command preparation, external build, standalone platform proofs and dry run below form the
+[existing release sequence](#existing-release-sequence). Under the single Kickoff sequence, the
+[F7 mapping table](#f7-mapping-table) identifies the applicable proofs and retained rehearsals.
 
 Re-read installed `codex --help` and `claude --help`: compare their approval, sandbox and permission-mode
 values with the launch access definitions: `LAUNCH_ACCESS_VALUES` lives in `kernel/src/menuaccess.ts`.
@@ -164,6 +273,11 @@ the two builds, so the proof compares the executable contents only.
 The built-release proof requires complete Windows and Linux receipts for the same previous and candidate releases.
 Run complete preparation on Windows with `deskpost-clean`. A missing, failed or partial proof ends
 `release-prepare: not ready: <n> required proof(s) missing or partial: <names>` and exits 1 before READY.
+Run a failed release-tier section alone at the previous tag and at the candidate, ten runs each, to
+distinguish a pre-existing intermittent failure from a new one. Eric decides through deskpost-lead
+whether to fix it first or accept a known pre-existing intermittent failure in writing for one named
+release. Before the next release, a required section known to be intermittent needs a named owner and
+a fix, or that release's written acceptance.
 
 **Build and judge, before `release-prepare.ts`**, from a clean clone of the release commit (`git clone -c
 core.autocrlf=false`) in the session's scratch folder:
@@ -178,7 +292,7 @@ core.autocrlf=false`) in the session's scratch folder:
    `node tools/test-built-release.ts --release <scratch>/rel --previous-release <pf>/v<prev>/rel --work <scratch>/fx-win`.
    For Linux, use the `deskpost-clean` procedure below with the same two releases.
 3. The compiled self-test sections (115-117, 129-138, 143, 144 with its built-release half, 146-151; also
-   10, 25-36, 40, 59, 60, 68, 85, 86, 97, 221-227, 229, 230, 232-239, 1051, 1053 and 1954), named in
+   10, 25-36, 40, 59, 60, 68, 85, 86, 97, 221-227, 229, 230, 232-239, 1051, 1053, 1072, 1088, 1093-1095, 1197 and 1954), named in
    `LIBRARY_SELFTEST_SECTIONS` and run under Node (`node test/run-parallel.ts` from `kernel/`), with
    `LIBRARY_SELFTEST_KERNEL` naming the release's own extracted `library.exe` (Windows' `tar.exe -xf`) and
    `DESKPOST_KERNEL` naming the same file: the runner's Windows process reader asks it (see "The Windows source
@@ -187,6 +301,8 @@ core.autocrlf=false`) in the session's scratch folder:
    Sections 1051 and 1053 judge the installed process reader and run only on Windows with a compiled `library.exe`;
    anywhere else they are skipped. 1051 starts `node.exe` fixtures and finds them by that name, so the runner must
    be Node. 1053 sets `DESKPOST_KERNEL` itself, to a temporary copy of the `library.exe`, inside the section.
+   Sections 1072, 1088, 1093 to 1095 and 1197 also require that compiled Windows executable.
+   Run 1197 in a quiet Windows fixture environment because its move check refuses while other Deskpost writers are active.
 
 **The Windows source gate**, after build and judge: `node tools/gate.ts --tier release --commit <candidate SHA>` from
 the reviewed checkout. Under Node on Windows the self-test runner's process reader (`kernel/test/run-parallel.ts`,
@@ -301,7 +417,8 @@ clone, not a CRLF checkout) says "The current release is **<new>**" (no backtick
 `node tools/release-readme-check.ts <public tree folder> <version>` checks (exit 0 PASS, 1 FAIL naming the line it
 found); the public roadmap has `<new>` under Released.
 
-**The publish question**, asked as its own question once READY prints: first, in its own call,
+**The publish question**, asked as its own question once READY prints: use the applicable sequence's
+source-tag annotation. First, in its own call,
 `git -C <pf>/v<new>/pub rev-parse main v<new>^{commit} refs/releases/v<new>` and show the three SHAs match READY;
 also verify the source HEAD still equals the reviewed candidate SHA. Show these source-tag commands and then
 the one public push command ("The push" below). They run only on a reply that names the action ("publish `<new>`"),
@@ -384,6 +501,18 @@ outside the folders its row names, the change that makes it read the file adds t
 
 ## The push (the only step that publishes)
 
+**Read immediately before each push**
+
+- Compare the three refs to the READY line and to the SHAs verified at the READY check:
+  `git -C <publish>\pub rev-parse main v<version>^{commit} refs/releases/v<version>`.
+  Under the single Kickoff sequence, also require the four-value comparison with `ready-record.json`.
+- After Eric's named reply, in the source checkout run `git fetch --no-tags --refmap= origin master`,
+  then require `git merge-base --is-ancestor <candidate> origin/master` and
+  `git merge-base --is-ancestor <candidate> FETCH_HEAD` to succeed. The empty refmap may leave the
+  tracking ref unchanged, so the second command checks the tip just fetched.
+- In the publish clone, `git remote get-url --push --all origin` must show exactly one URL,
+  the verified public destination.
+
 From the publish clone, whose `origin` is `Kioga/deskpost`:
 
 ```
@@ -392,8 +521,6 @@ git -C <publish>\pub push --atomic origin main refs/tags/v<version> refs/release
 
 - **Atomic**, because the mirror job refuses a snapshot whose `refs/releases/<tag>` has no tag `<tag>` beside it
   (`docs/mirror-publishing-job.md`). One push carries all three refs, or none.
-- Before it runs, check that the three SHAs are the ones the `READY` line printed:
-  `git -C <publish>\pub rev-parse main v<version>^{commit} refs/releases/v<version>`.
 - **What follows**: the release session starts the mirror right after this push (step 4, through Forgejo's
   API), and it publishes `Kioga/deskpost` to `eKioga/deskpost`; its daily run
   waits on the same `Kioga/deskpost-ops` runner. It pushes

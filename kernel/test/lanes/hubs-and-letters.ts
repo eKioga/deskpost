@@ -1680,6 +1680,143 @@ async function section1459(): Promise<void> {
   } finally { await w.dispose(); }
 }
 
+/**
+ * THE POSTBOX REACHES A BASIC MEMORY 1.1 SERVER (kickoffs/s258 row 1, bm-1-1-postbox). On the stand-in's 1.1 tool list (the
+ * sixteen tools) and on its 1.0 list, two Libraries set up a Postbox for the first time: the first creates the project by its
+ * bare name, with `bm_project_create` on 1.1 and `bm_project` `command: "create"` on 1.0, and the second uses it. A letter
+ * goes from one to the other; `letters list` files and lists it, and `postbox check` reaches the server and records
+ * `server_tools_missing` as empty. A server offering neither project form, or only half of 1.1's, is refused at check and at
+ * setup naming what it lacks, its tools are recorded, and nothing is written to it.
+ */
+async function section1460(): Promise<void> {
+  const SIXTEEN = ['bm_read', 'bm_write', 'bm_edit', 'bm_move', 'bm_delete', 'bm_list', 'bm_find', 'bm_search', 'bm_context', 'bm_man',
+    'bm_project_list', 'bm_project_create', 'bm_recent', 'bm_schema_validate', 'bm_schema_infer', 'bm_schema_diff'];
+  const NOTE_TOOLS = 'bm_list, bm_read, bm_write, bm_move';
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-s258-postbox-surface-')));
+  const servers: { stop(): void }[] = [];
+  const start = async (folder: string, extra: string[]): Promise<{ url: string; stop(): void }> => {
+    fs.mkdirSync(folder, { recursive: true });
+    const portFile = path.join(os.tmpdir(), `kernel-fake-bm-${process.pid}-${Date.now()}-${Math.floor(Math.random() * 1e6)}.port`);
+    const child = spawn(process.execPath, [path.join(HERE, 'fake-basic-memory.ts'), folder, portFile, ...extra], { stdio: 'ignore' });
+    const stop = () => { try { child.kill(); } catch { /* already gone */ } };
+    servers.push({ stop });
+    const until = Date.now() + 15000;
+    while (!(fs.existsSync(portFile) && fs.readFileSync(portFile, 'utf8').trim())) {
+      if (Date.now() > until) { stop(); throw new Error('the stand-in Basic Memory server did not start'); }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    const port = fs.readFileSync(portFile, 'utf8').trim();
+    fs.rmSync(portFile, { force: true });
+    return { url: `http://127.0.0.1:${port}/mcp`, stop };
+  };
+  try {
+    const env = { LIBRARY_WORKSPACES: path.join(root, 'reg'), LIBRARY_SEAT: '', LIBRARY_SEAT_CLAIM: '', LIBRARY_WORKSPACE: '', AI_LIBRARY_MCP_URL: '', AI_LIBRARY_PROJECT_ID: '' };
+    const cli = (lib: string, args: string[], seat = '') => runCli([...args, '--workspace', lib], { cwd: root, env: { ...env, LIBRARY_SEAT: seat } });
+    const json = (ran: { stdout: string }): Record<string, unknown> => { try { return JSON.parse(ran.stdout) as Record<string, unknown>; } catch { return {}; } };
+    const state = (lib: string): Record<string, unknown> => JSON.parse(fs.readFileSync(path.join(lib, 'internal', 'postbox', 'state.json'), 'utf8')) as Record<string, unknown>;
+    for (const [label, surface] of [['1.1', '1.1'], ['1.0', 'bm']] as [string, string][]) {
+      const storage = path.join(root, `server-${label}`);
+      const server = await start(storage, ['--surface', surface, '--call-log']);
+      const calls = () => fs.readFileSync(path.join(storage, '.calls.log'), 'utf8').split('\n').filter(Boolean)
+        .map(line => JSON.parse(line) as { method: string; tool?: string; args?: string[]; project_by?: string })
+        .filter(line => line.method === 'tools/call');
+      const library = (name: string, card: string, seat: string, action: 'create' | 'use') => {
+        const lib = path.join(root, label, name);
+        equal(runCli(['init', lib], { cwd: root, env }).exit, 0, `1460 (${label}): the fixture Library ${name} initialises`);
+        equal(cli(lib, ['hub', 'new', `work-${seat}`, '--title', `Work ${seat}`]).exit, 0, `1460 (${label}): ${name}'s fixture Hub is made`);
+        equal(cli(lib, ['seat', 'start', seat, '--project', `work-${seat}`, '--no-launch']).exit, 0, `1460 (${label}): ${name}'s fixture seat is made`);
+        fs.writeFileSync(path.join(lib, '.claude', 'seats', seat, '.open-books'), 'shelf/letters\n');
+        const pre = json(cli(lib, ['library', 'card', '--set', card, '--preflight', '--json']));
+        equal(cli(lib, ['library', 'card', '--set', card, '--user-confirmed', '--plan-id', String(pre['plan_id'])]).exit, 0, `1460 (${label}): ${name}'s card is set`);
+        const preflight = cli(lib, ['postbox', 'setup', '--url', server.url, '--preflight', '--json']);
+        const setup = json(preflight);
+        check(preflight.exit === 0 && setup['project_name'] === 'deskpost' && setup['project_action'] === action,
+          `1460 (${label}): ${name}'s first setup plans to ${action} the project 'deskpost': ${preflight.exit} ${(preflight.stdout + preflight.stderr).slice(0, 400)}`);
+        const applied = json(cli(lib, ['postbox', 'setup', '--url', server.url, '--user-confirmed', '--plan-id', String(setup['plan_id'] ?? ''), '--json']));
+        check(applied['written'] === true, `1460 (${label}): ${name}'s Postbox is set up: ${JSON.stringify(applied).slice(0, 400)}`);
+        return lib;
+      };
+      const home = library('home', 'Home Office', 'asker', 'create');
+      const far = library('far', 'Far Office', 'clerk', 'use');
+
+      // 1. The project, created once by its bare name through the surface's own create call, and used by both Libraries.
+      check(fs.existsSync(path.join(storage, '.projects', 'deskpost')), `1460 (${label}): the project 'deskpost' was not created by its bare name`);
+      const projectId = String(state(home)['project_id'] ?? '');
+      check(/^[0-9a-f]{8}-[0-9a-f]{4}-/.test(projectId) && state(far)['project_id'] === projectId && state(home)['project_name'] === 'deskpost',
+        `1460 (${label}): the two Libraries do not record the one created project: ${projectId} ${String(state(far)['project_id'])}`);
+      const used = calls();
+      const creates = used.filter(line => line.tool === (label === '1.1' ? 'bm_project_create' : 'bm_project') && (line.args ?? []).includes('name'));
+      same(creates.map(line => line.args), [label === '1.1' ? ['name', 'output_format', 'path'] : ['command', 'name', 'output_format', 'path']],
+        `1460 (${label}): the project was not created once by the surface's create call`);
+      const otherForm = label === '1.1' ? ['bm_project'] : ['bm_project_list', 'bm_project_create'];
+      check(!used.some(line => otherForm.includes(line.tool ?? '')), `1460 (${label}): the other surface's project tool was called: ${JSON.stringify(used.filter(line => otherForm.includes(line.tool ?? '')))}`);
+      check(used.some(line => line.tool === (label === '1.1' ? 'bm_project_list' : 'bm_project')), `1460 (${label}): the projects were not listed through the surface's list call`);
+
+      // 2. A letter from home to far: sent, then filed and listed by far's letters list, with no "Postbox not reached".
+      const title = `Across the ${label} Postbox`;
+      const sent = cli(home, ['capture', 'letters', '--for', 'clerk', '--library', 'Far Office', '--title', title, '--body', 'Fixture letter over the surface.', '--json'], 'asker');
+      equal(sent.exit, 0, `1460 (${label}): the letter to another Library is written: ` + (sent.stdout + sent.stderr).slice(0, 400));
+      const sentRows = (json(cli(home, ['letters', 'list', '--sent', '--json'], 'asker'))['letters'] as Record<string, unknown>[] | undefined) ?? [];
+      check(sentRows.length === 1 && sentRows[0]!['delivery_state'] === 'sent', `1460 (${label}): the letter was not sent: ${JSON.stringify(sentRows).slice(0, 400)}`);
+      const listed = cli(far, ['letters', 'list', '--json'], 'clerk');
+      const value = json(listed);
+      const letters = (value['letters'] as Record<string, unknown>[] | undefined) ?? [];
+      const postbox = (value['postbox'] ?? {}) as Record<string, unknown>;
+      const mine = letters.find(letter => letter['title'] === title);
+      check(listed.exit === 0 && postbox['checked'] === true && mine !== undefined,
+        `1460 (${label}): far's letters list did not reach the Postbox and list the letter: ${listed.exit} ${(listed.stdout + listed.stderr).slice(0, 500)}`);
+      const file = path.join(far, 'shelf', 'letters', 'wiki', `${String(mine?.['page'] ?? '')}.md`);
+      check(fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes('Fixture letter over the surface.'), `1460 (${label}): the filed letter does not hold its body: ${file}`);
+      const plain = cli(far, ['letters', 'list'], 'clerk');
+      check(plain.exit === 0 && plain.stdout.includes('Postbox checked now:') && !plain.stdout.includes('Postbox not reached') && plain.stdout.includes(title),
+        `1460 (${label}): far's plain letters list names a Postbox problem: ${plain.stdout.slice(0, 500)}`);
+
+      // 3. postbox check reaches the server from both Libraries and records every needed tool as offered.
+      for (const lib of [home, far]) {
+        const checked = cli(lib, ['postbox', 'check', '--json']);
+        check(checked.exit === 0 && json(checked)['reachable'] === true, `1460 (${label}): postbox check did not reach the server: ${checked.exit} ${(checked.stdout + checked.stderr).slice(0, 400)}`);
+        const after = state(lib);
+        same(after['server_tools_missing'], [], `1460 (${label}): server_tools_missing is not empty`);
+        const offered = Array.isArray(after['server_tools']) ? (after['server_tools'] as string[]) : [];
+        if (label === '1.1') same([...offered].sort(), [...SIXTEEN].sort(), '1460 (1.1): server_tools is not the sixteen 1.1 tools');
+        else check(offered.length === 12 && offered.includes('bm_project') && !offered.includes('bm_project_list'), `1460 (1.0): server_tools is not the twelve 1.0 tools: ${offered.join(', ')}`);
+        check(typeof after['server_tools_utc'] === 'string' && !after['unreachable_since'], `1460 (${label}): the check's time was not recorded, or the server was called unreachable`);
+      }
+
+      // 4. Servers short of a project form: refused at check and at setup in one line naming what they lack; nothing written.
+      const cases: [string, string, string][] = label === '1.1'
+        ? [['bm_project_create', `${NOTE_TOOLS}, bm_project_list, bm_project_create`, 'bm_project_create'], ['bm_project_list', `${NOTE_TOOLS}, bm_project_list, bm_project_create`, 'bm_project_list']]
+        : [['bm_project', `${NOTE_TOOLS}, bm_project`, 'bm_project']];
+      for (const [drop, needs, lacks] of cases) {
+        const folder = path.join(root, `short-${label}-${drop}`);
+        const short = await start(folder, ['--surface', surface, '--drop-tool', drop]);
+        fs.writeFileSync(path.join(home, 'internal', 'postbox', 'state.json'), JSON.stringify({ ...state(home), url: short.url }, null, 2) + '\n');
+        const refused = cli(home, ['postbox', 'check', '--json']);
+        check(refused.exit !== 0 && refused.stderr.includes(`The Postbox: the Basic Memory server at ${short.url} offers `) && refused.stderr.includes(`; Deskpost needs ${needs}, and it lacks ${lacks}. Nothing was read or written.`),
+          `1460 (${label}, no ${drop}): postbox check was not refused naming what the server lacks: ${refused.exit} ${refused.stderr.trim().slice(0, 500)}`);
+        const after = state(home);
+        same(after['server_tools_missing'], [lacks], `1460 (${label}, no ${drop}): server_tools_missing does not name what is missing`);
+        check(!after['unreachable_since'], `1460 (${label}, no ${drop}): a server short of a tool was called unreachable`);
+        const fresh = path.join(root, label, `fresh-${drop}`);
+        equal(runCli(['init', fresh], { cwd: root, env }).exit, 0, `1460 (${label}, no ${drop}): the fresh Library initialises`);
+        const card = json(cli(fresh, ['library', 'card', '--set', 'Fresh Office', '--preflight', '--json']));
+        equal(cli(fresh, ['library', 'card', '--set', 'Fresh Office', '--user-confirmed', '--plan-id', String(card['plan_id'])]).exit, 0, `1460 (${label}, no ${drop}): the fresh Library's card is set`);
+        const setup = cli(fresh, ['postbox', 'setup', '--url', short.url, '--preflight', '--json']);
+        check(setup.exit !== 0 && setup.stderr.includes(`deskpost postbox setup: the Basic Memory server at ${short.url} offers `) && setup.stderr.includes(`; Deskpost needs ${needs}, and it lacks ${lacks}. Nothing was read or written.`),
+          `1460 (${label}, no ${drop}): a first setup was not refused naming what the server lacks: ${setup.exit} ${setup.stderr.trim().slice(0, 500)}`);
+        check(!fs.existsSync(path.join(folder, '.writes.log')) && !fs.existsSync(path.join(folder, '.projects')), `1460 (${label}, no ${drop}): something was written to the short server`);
+        short.stop();
+      }
+      server.stop();
+    }
+  } catch (error) {
+    failures.push(`section 1460 stopped early: ${(error as Error).message}`);
+  } finally {
+    for (const server of servers) server.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 async function section1462(): Promise<void> {
   const { kickoffVerdict } = await import('../../src/kickoffcheck.ts');
   const text = 'OWNS:\n- New sections: 1462, 1480.\nROWS:\n0. Base proof.\n   Run LIBRARY_SELFTEST_SECTIONS=1459,1462 node test/run-parallel.ts.\n   Done when: green.\n1. Implement.\n   Run LIBRARY_SELFTEST_SECTIONS=1480 node test/run-parallel.ts.\n   Done when: green.\nRULES:\n- New section 1481.\nOPEN:\n1. Run LIBRARY_SELFTEST_SECTIONS=1481 node test/run-parallel.ts.\nCLOSE:\n**Stop.**\n';
@@ -3526,6 +3663,62 @@ async function section1545(): Promise<void> {
     check(ticked.exit === 0 && item['status'] === 'written' && Buffer.byteLength(ticked.stdout, 'utf8') < 4 * 1024
       && ['section_before', 'section_body_before', 'section_after', 'item_before', 'item_after'].every(field => !(field in item)),
       '1545: the item edit\'s apply answers in under 4 KB with none of the five fields: ' + ticked.stdout.slice(0, 300) + ticked.stderr);
+
+    // kickoffs/s260 row 1 (train ledger-journal-terminal-writer-hub): each Hub edit journal names the invocation that wrote it.
+    // Two verified journals for the same seat and Hub: an assistant's write, then a plain terminal's write to another page.
+    const { seatClaimField } = await import('../../src/seatclaim.ts');
+    const token = seatClaimField(path.join(w.ws, '.claude'), 'first', 'token') ?? '';
+    check(token !== '', '1545: the fixture seat holds a claim token');
+    const session = '14000000-0000-4000-8000-000000000260';
+    const home = path.join(w.root, 'home');
+    // Both conversation variables are always given, so this test's own session can never leak into the plain terminal.
+    const as = (conversation: string, args: string[]) => runCli([...args, '--seat', 'first', '--workspace', w.ws, '--json'], { cwd: w.root,
+      env: { HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, CODEX_HOME: home, LIBRARY_WORKSPACE: '',
+        LIBRARY_WORKSPACES: path.join(w.root, 'reg'), LIBRARY_SEAT: '', LIBRARY_SEAT_CLAIM: token, DESKPOST_ASSISTANT: 'claude',
+        CLAUDE_CODE_SESSION_ID: conversation, CODEX_THREAD_ID: '', CLAUDE_PID: '', AI_LIBRARY_MCP_URL: '', AI_LIBRARY_PROJECT_ID: '',
+        LIBRARY_SHARED_COLLECTION_ROOT: '' } });
+    const result = (ran: ReturnType<typeof runCli>, what: string): Record<string, any> => {
+      equal(ran.exit, 0, `1545: ${what}: ${ran.stderr}`);
+      try { return JSON.parse(ran.stdout); } catch { return {}; }
+    };
+    const other = path.join(w.root, 's260-other.md');
+    fs.writeFileSync(other, '# Other\n\n## Notes\n\nFirst text.\n');
+    result(as('', ['hub', 'edit', 'first', '--mode', 'new-page', '--page', 'notes/s260-other', '--content-path', other]), 'the other page is made');
+    const replaced = path.join(w.root, 's260-replaced.md');
+    fs.writeFileSync(replaced, 'Replaced text.\n');
+    // A gated replace-section writes a complete journal whose undo block verifies the page's bytes: the evidence the ledger adopts.
+    const replace = (conversation: string, page: string, section: string): Record<string, any> => {
+      const edit = ['hub', 'edit', 'first', '--mode', 'replace-section', '--page', page, '--section', section, '--content-path', replaced];
+      const plan = result(as(conversation, [...edit, '--preflight']), `${page} preview`);
+      const done = result(as(conversation, [...edit, '--user-confirmed', '--plan-id', String(plan['plan_id'])]), `${page} write`);
+      try { return JSON.parse(fs.readFileSync(path.join(w.ws, ...String(done['journal']).split('/')), 'utf8').replace(/^\uFEFF/, '')); }
+      catch { return {}; }
+    };
+    const assistant = replace(session, '_project', 'Purpose');
+    const terminal = replace('', 'notes/s260-other', 'Notes');
+    for (const [who, journal, page] of [['assistant', assistant, '_project'], ['terminal', terminal, 'notes/s260-other']] as const) {
+      // Verified as the ledger verifies it (kernel/src/checkpoint.ts, completedLedgerJournal): the undo block names the page
+      // written, and its after hash is the SHA-256 of the bytes now saved there.
+      const file = `collection/projects/first/${page}.md`, undo = journal['undo']?.['paths'] ?? [];
+      const saved = createHash('sha256').update(fs.readFileSync(path.join(w.ws, ...file.split('/')))).digest('hex');
+      check(journal['state'] === 'complete' && journal['operation'] === 'project-edit' && journal['project_slug'] === 'first'
+        && journal['page_path'] === `projects/first/${page}.md` && journal['undo']?.['written_by_seat'] === 'first'
+        && undo.length === 1 && undo[0]?.['path'] === file && undo[0]?.['after_sha256'] === saved,
+        `1545: the ${who}'s journal is a verified Hub edit journal of seat first for ${page}: ` + JSON.stringify({ ...journal, previous_body: undefined, saved }).slice(0, 500));
+    }
+    const a = assistant['invocation'] ?? {}, t = terminal['invocation'] ?? {};
+    check(a['claude_session'] === session && a['codex_thread'] === null && Number.isSafeInteger(a['process_id'])
+      && typeof a['process_started_utc'] === 'string' && !Number.isNaN(Date.parse(a['process_started_utc'])),
+      '1545: the assistant\'s journal names its own invocation: ' + JSON.stringify(a));
+    check(t['claude_session'] === null && t['codex_thread'] === null && Number.isSafeInteger(t['process_id'])
+      && typeof t['process_started_utc'] === 'string',
+      '1545: the plain terminal\'s journal names no conversation: ' + JSON.stringify(t));
+    check(t['process_id'] !== a['process_id'] || t['process_started_utc'] !== a['process_started_utc'],
+      '1545: the plain terminal\'s journal does not carry the assistant\'s process: ' + JSON.stringify({ a, t }));
+    // A value the ledger would not accept as a conversation id is never stamped as one.
+    const { journalInvocation } = await import('../../src/hubedit.ts');
+    same(journalInvocation({ CLAUDE_CODE_SESSION_ID: 'not an id', CODEX_THREAD_ID: '-leading' }),
+      { ...journalInvocation({}), claude_session: null, codex_thread: null }, '1545: an id the ledger refuses stamps null');
   } finally { await w.dispose(); }
 }
 
@@ -6002,6 +6195,59 @@ async function section1489(): Promise<void> {
   }
 }
 
+async function section1493(): Promise<void> {
+  const { needsSecondRead } = await import('../../src/kickoffcheck.ts');
+  // Keep fixture spellings out of filename-based reader discovery.
+  const releasePrepareName = ['release-prepare', 'ts'].join('.');
+  const releasePrepare = 'tools/' + releasePrepareName;
+  for (const file of ['kernel/src/locks.ts', releasePrepare]) {
+    const windows = file.replaceAll('/', '\\');
+    for (const spelling of [file, './' + file, 'app/' + file, 'D:/dev/projects/deskpost/app/' + file,
+      'D:\\dev\\projects\\deskpost\\codex-dev\\' + windows]) {
+      check(needsSecondRead(spelling), '1493: sensitive path in accepted spelling ' + spelling);
+    }
+  }
+  check(needsSecondRead('locks.ts'), '1493: existing kernel basename is accepted');
+
+  for (const file of [
+    releasePrepare, ['tools/build-release', 'ts'].join('.'), ['tools/test-built-release', 'ts'].join('.'),
+    ['tools/release-readme-check', 'ts'].join('.'), ['tools/release-tag-check', 'ts'].join('.'),
+    ['tools/mirror-fixture/fixture', 'sh'].join('.'),
+    ['tools/lander', 'mts'].join('.'), ['tools/land', 'mts'].join('.'),
+    'tools/lander/Docker' + 'file', ['tools/push-guard', 'mts'].join('.'),
+    '.forgejo/workflows/ci.yml', ['tools/staged-secrets', 'mts'].join('.'),
+    'AGENTS.md', 'CLAUDE.md', 'templates/workspace-instructions.md', '.claude/skills/library-help/SKILL.md',
+    '.claude/skills/library-help/references/messages-between-seats.md', 'templates/seats/builder.json',
+    'kernel/src/seattemplates.ts', 'docs/dev-loop-orchestrator.md', 'docs/dev-session-loop.md',
+    'docs/kickoff-template.md', 'docs/releasing.md', '.codex/config.template.toml', '.codex/hooks.template.json',
+    '.codex/workspace-config.template.toml',
+  ]) check(needsSecondRead(file), '1493: second-reader floor includes ' + file);
+
+  for (const file of ['README.md', 'kernel/src/hubstatus.ts', 'docs/roadmap.md', releasePrepareName,
+    'D:/scratch/' + releasePrepare, releasePrepare + '.bak', 'tools/' + '*.ts']) {
+    check(!needsSecondRead(file), '1493: no sensitive path match for ' + file);
+  }
+}
+
+async function section1494(): Promise<void> {
+  const { secondReadProblems } = await import('../../src/kickoffcheck.ts');
+  const lander = ['tools/lander', 'mts'].join('.');
+  const owns = (paths: string[], secondRead = '') =>
+    'WHY NOW:\n' + secondRead + '\n\nOWNS PATHS:\n' + paths.map(file => '- `' + file + '`').join('\n');
+  const refusal = (file: string) =>
+    'OWNS names sensitive path ' + file + ': needs a WHY NOW - **Second read:** line naming library-auditor (Decision 2026-10-27)';
+  for (const file of ['.forgejo/workflows/ci.yml', lander, 'CLAUDE.md']) {
+    same(secondReadProblems(owns([file])), [refusal(file)], '1494: refusal names ' + file);
+    same(secondReadProblems(owns([file], '- **Second read:** library-auditor reads the head.')), [],
+      '1494: second read satisfies the check for ' + file);
+  }
+  same(secondReadProblems(owns(['kernel/src/hubstatus.ts'])), [], '1494: ordinary path passes without a second read');
+  same(secondReadProblems(owns([lander, 'locks.ts'])), [refusal(lander)],
+    '1494: first new match wins over a later legacy match');
+  same(secondReadProblems(owns(['locks.ts', lander])), [refusal('kernel/src/locks.ts')],
+    '1494: first legacy match wins over a later new match');
+}
+
 export async function runLane(h: Harness): Promise<void> {
   ({ selected, prerequisite, check, equal, same, failures, runCli, runCliAsync, HERE, PROGRAM_ROOT, KERNEL_COMMAND, isCompiled } = h);
 if (selected(1400)) await section1400();
@@ -6064,6 +6310,7 @@ if (selected(1456)) await section1456();
 if (selected(1457)) await section1457();
 if (selected(1458)) await section1458();
 if (selected(1459)) await section1459();
+if (selected(1460)) await section1460();
 if (selected(1462)) await section1462();
 if (selected(1463)) await section1463();
 if (selected(1464)) await section1464();
@@ -6089,6 +6336,8 @@ if (selected(1486)) await section1486();
 if (selected(1487)) await section1487();
 if (selected(1488)) await section1488();
 if (selected(1489)) await section1489();
+if (selected(1493)) await section1493();
+if (selected(1494)) await section1494();
 if (selected(1499)) await section1499();
 if (selected(1500)) await section1500();
 if (selected(1501)) await section1501();

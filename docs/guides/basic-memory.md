@@ -125,7 +125,7 @@ in the Postbox has it.
 deskpost postbox setup [--url <the server's MCP URL>] [--project <name>]
 ```
 
-From 1.5.3, the Postbox needs a Basic Memory 1.0 server offering `bm_list`, `bm_read`, `bm_write`, `bm_move` and `bm_project`. Each session checks for all five; a server missing one is refused in one line and nothing is written. Doctor's `postbox.server-tools` line says what the server offered at the last `postbox check`. The older shared-collection routes (`hub new`, `hub copy-pages`, `hub archive`, `shared archive`, `shared list-entry`, `publish`) still refuse on a 1.0 server. Use the shared Book commands below for the connected collection.
+From 1.5.3, the Postbox needs a Basic Memory server offering `bm_list`, `bm_read`, `bm_write` and `bm_move`, and a way to list and create projects: 1.0's `bm_project` or, from 1.7.7, 1.1's `bm_project_list` and `bm_project_create`. Each session checks for them; a server missing one is refused in one line and nothing is written. Doctor's `postbox.server-tools` line says what the server offered at the last `postbox check`. The older shared-collection routes (`hub new`, `hub copy-pages`, `hub archive`, `shared archive`, `shared list-entry`, `publish`) still refuse on a 1.0 or 1.1 server. Use the shared Book commands below for the connected collection.
 
 Setup shows its plan first and runs on your yes. It uses the project named `deskpost` unless you name another, and
 creates it only if the plan said so. It needs this Library's `letters` Book. It writes this Library's **Postbox

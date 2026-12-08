@@ -1615,6 +1615,45 @@ async function section1631(): Promise<void> {
   } finally { w.dispose(); }
 }
 
+async function section1632(): Promise<void> {
+  const fixture = refusalFixture('c233-1632-');
+  try {
+    const workspace = path.join(fixture.root, 'lib');
+    equal(fixture.run(['init', workspace, '--registry-root', fixture.env.LIBRARY_WORKSPACES]).exit, 0, '1632: create Library');
+    const statePath = path.join(workspace, 'internal', 'postbox', 'state.json');
+    fs.mkdirSync(path.dirname(statePath), { recursive: true });
+    const noteTools = ['bm_list', 'bm_read', 'bm_write', 'bm_move'];
+    const projectTools11 = ['bm_project_list', 'bm_project_create'];
+
+    function result(tools: string[], cachedMissing: string[]) {
+      fs.writeFileSync(statePath, JSON.stringify({
+        schema: 1,
+        url: 'http://127.0.0.1:9/mcp',
+        project_name: 'deskpost',
+        project_id: 'aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa',
+        library_id: 'bbbbbbbb-2222-4bbb-8bbb-bbbbbbbbbbbb',
+        library_card: 'Home',
+        server_tools_utc: '2026-12-07T20:00:00Z',
+        server_tools: tools,
+        server_tools_missing: cachedMissing,
+      }));
+      const run = fixture.run(['doctor', '--json', '--workspace', workspace]);
+      const checks = JSON.parse(run.stdout).library_checks as { check: string; status: string; detail: string }[];
+      return checks.find(row => row.check === 'postbox.server-tools');
+    }
+
+    equal(result([...noteTools, 'bm_project'], [])?.status, 'pass', '1632: Basic Memory 1.0 passes');
+    equal(result([...noteTools, ...projectTools11], ['bm_project'])?.status, 'pass', '1632: Basic Memory 1.1 passes with an old missing-tool cache');
+    const incomplete = result([...noteTools, 'bm_project_list'], []);
+    equal(incomplete?.status, 'warn', '1632: neither project form is complete');
+    check(incomplete?.detail.includes('it lacks bm_project, bm_project_create') ?? false,
+      '1632: warning names the missing project tools');
+    const missingNote = result([...noteTools.filter(tool => tool !== 'bm_move'), ...projectTools11], []);
+    equal(missingNote?.status, 'warn', '1632: a missing note tool warns on Basic Memory 1.1');
+    check(missingNote?.detail.endsWith('it lacks bm_move.') ?? false, '1632: warning names the missing note tool');
+  } finally { fixture.dispose(); }
+}
+
 async function section1640(): Promise<void> {
   const { spawn } = await import('node:child_process');
   const { createHash } = await import('node:crypto');
@@ -2826,6 +2865,7 @@ if (selected(1628)) await section1628();
 if (selected(1629)) await section1629();
 if (selected(1630)) await section1630();
 if (selected(1631)) await section1631();
+if (selected(1632)) await section1632();
 if (selected(1640)) await section1640();
 if (selected(1641)) await section1641();
 if (selected(1642)) await section1642();

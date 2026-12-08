@@ -192,6 +192,9 @@
       "kernel/src/hubedit.ts",
       "kernel/src/kickoffcheck.ts"
     ],
+    "1460": [
+      "kernel/src/postbox.ts"
+    ],
     "1462": [
       "kernel/src/kickoffcheck.ts"
     ],
@@ -575,6 +578,8 @@
     "1487": ["kernel/src/kickoffcheck.ts", "kernel/src/hubnewpage.ts", "kernel/src/hubedit.ts", "kernel/src/verbs.ts"],
     "1488": ["kernel/src/kickoffcheck.ts", "kernel/src/hubnewpage.ts", "kernel/src/kickoff.ts", "kernel/src/cli.ts", "kernel/src/verbs.ts"],
     "1489": ["kernel/src/kickoffcheck.ts"],
+    "1493": ["kernel/src/kickoffcheck.ts"],
+    "1494": ["kernel/src/kickoffcheck.ts"],
     "1484": [
       "kernel/src/cli.ts",
       "kernel/src/desk.ts"

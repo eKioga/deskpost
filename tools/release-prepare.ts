@@ -15,7 +15,8 @@
  * the checksums and the twins, audits the archive bytes against the blobs, and scans the safely extracted files, all from
  * the bytes read once from a write-once copy of the release files under `<work>/snap`, which the refs bind to. Then it
  * requires the archive identity and previous-to-candidate fixture proofs. Only when every proof passes does it tag
- * `v<version>` with `<work>/pub-tag.txt`, write the parentless `refs/releases/v<version>` and print READY.
+ * `v<version>` with `<work>/pub-tag.txt`, write the parentless `refs/releases/v<version>`, and commit READY
+ * by renaming the private `<work>/ready-record.json` into place before printing READY.
  *
  * `--dry-run` clones `<previous>/pub` itself instead of the network, makes no tag or release ref and never prints READY;
  * with `--built-release <folder>` it checks the supplied artifacts and rebuilds the reviewed commit using the saved receipt.
@@ -935,10 +936,19 @@ export function finalizeRelease(o: { pub: string; rel: string; tag: string; audi
 }
 
 function unclaimedReleaseRefs(pub: string, tag: string, env: NodeJS.ProcessEnv): string[] {
-  const refs = ['refs/tags/' + tag, 'refs/releases/' + tag];
+  const refs = releaseRefNames(tag);
   const existing = git(pub, ['for-each-ref', '--format=%(refname)', ...refs], { env }).split('\n').filter(Boolean);
   if (existing.length) refuse(existing.join(' and ') + ' already exist(s); nothing was made');
   return refs;
+}
+
+function releaseRefNames(tag: string): string[] {
+  return ['refs/tags/' + tag, 'refs/releases/' + tag];
+}
+
+function refsMadeFailure(reason: string, refNames: string[]): RefsMade {
+  return new RefsMade('release-prepare: refs made, ' + reason + ': ' + refNames.join(' and ') +
+    '; remove both in the public clone under --work with: ' + refNames.map(ref => 'git update-ref -d ' + ref).join(' && '));
 }
 
 function makeReleaseRefs(o: { pub: string; tag: string; bytes: Map<string, Buffer>; publicCommit: string;
@@ -982,8 +992,7 @@ function makeReleaseRefs(o: { pub: string; tag: string; bytes: Map<string, Buffe
   } catch { readBack = ''; }
   if (readBack.split('\n').filter(Boolean).sort().join('\n') !==
       [refNames[1] + ' ' + releaseCommit, refNames[0] + ' ' + tagObject].join('\n')) {
-    throw new RefsMade('release-prepare: refs made, read-back failed: ' + refNames.join(' and ') +
-      '; remove both in the public clone under --work with: ' + refNames.map(ref => 'git update-ref -d ' + ref).join(' && '));
+    throw refsMadeFailure('read-back failed', refNames);
   }
   return releaseCommit;
 }
@@ -1067,6 +1076,21 @@ function recordOnce(work: string, name: string, record: BuildRecord | ProofRecei
   try { fs.linkSync(temporary, path.join(work, name)); }
   finally { fs.unlinkSync(temporary); }
   return sha256(bytes);
+}
+
+function writeReadyRecord(work: string, record: {
+  version: string; candidate: string; public_commit: string; release_ref_commit: string;
+}): void {
+  const temporary = path.join(work, '.ready-record.json-' + randomUUID());
+  const fd = fs.openSync(temporary, 'wx');
+  try {
+    try { fs.writeFileSync(fd, JSON.stringify(record, null, 2) + '\n'); }
+    finally { fs.closeSync(fd); }
+    fs.renameSync(temporary, path.join(work, 'ready-record.json'));
+  } catch (error) {
+    fs.rmSync(temporary, { force: true });
+    throw error;
+  }
 }
 
 function cleanGitEnv(): NodeJS.ProcessEnv {
@@ -1205,6 +1229,12 @@ function proved(settings: Settings, work: string, checkout: string, previous: st
   const release = makeReleaseRefs({ pub, tag: receipt.tag, bytes: snapshot, publicCommit: commit, env,
     tagNote: notes.get('pub-tag.txt')!, identity: recordedIdentity(receipt.publicCommit),
     beforeTransaction: seams.beforeTransaction, afterTransaction: seams.afterTransaction });
+  try {
+    writeReadyRecord(work, { version: settings.version, candidate: settings.commit,
+      public_commit: commit, release_ref_commit: release });
+  } catch {
+    throw refsMadeFailure('READY record write failed', releaseRefNames(receipt.tag));
+  }
   say('refs/releases/' + receipt.tag + ' = ' + release + ', ' + snapshot.size + ' audited files; tag ' + receipt.tag + ' carries pub-tag.txt');
   say('READY: main ' + commit + ', tag ' + receipt.tag + ', refs/releases/' + receipt.tag + '; nothing pushed');
   return 0;
@@ -1467,7 +1497,7 @@ function prepare(settings: Settings, seams: Seams = {}): number {
 }
 
 /**
- * The line a failure prints. A refusal's own text is written to carry no private value; refs made and not read back print
+ * The line a failure prints. A refusal's own text is written to carry no private value; failures after refs were made print
  * their own line (kickoffs/s230-r3 row 5); anything else is named by its kind alone, since a system error's message holds
  * the path it failed on (s230-r2 row 5).
  */

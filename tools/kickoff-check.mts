@@ -11,6 +11,65 @@
 
 const USAGE = 'node tools/kickoff-check.mts <kickoff file>: checks the sections docs/kickoff-template.md requires; --repo <dir> selects the BASE checkout; --train <register file> (internal/train/register.json) also checks its TRAIN id';
 
+type KickoffCheck = typeof import('../kernel/src/kickoffcheck.ts');
+
+function deletionPaths(text: string, kc: KickoffCheck, starts: ReturnType<KickoffCheck['sectionStarts']>): Set<string> {
+  const rows = starts.findIndex(section => section.name === 'ROWS');
+  const paths = new Set<string>();
+  if (rows < 0) return paths;
+  const { inside } = kc.fencedLines(text);
+  const lines = text.split(/\r?\n/);
+  let inRow = false;
+  for (let index = starts[rows]!.line + 1; index < (starts[rows + 1]?.line ?? lines.length); index++) {
+    if (inside[index]) continue;
+    const line = lines[index]!;
+    if (/^(\d+|S\d+)\. /.test(line)) inRow = true;
+    const value = inRow ? /^\s*Deletes:\s*(.*)$/.exec(line)?.[1]?.trim() : undefined;
+    // The shared verdict reports malformed declarations. Only send literal paths to Git.
+    if (!value || !/^`[^`]+`(?:\s*,\s*`[^`]+`)*$/.test(value)) continue;
+    for (const match of value.matchAll(/`([^`]+)`/g)) {
+      const file = match[1]!;
+      if (!/^[A-Za-z]:/.test(file) && !/[\\*?<>]/.test(file) &&
+          file.split('/').every(part => part && part !== '.' && part !== '..')) paths.add(file);
+    }
+  }
+  return paths;
+}
+
+async function searchDeletionMentions(root: string, base: string, paths: Set<string>) {
+  const { spawnSync } = await import('node:child_process');
+  const { repositoryNeutralEnv } = await import('../kernel/src/gitenv.ts');
+  const env = repositoryNeutralEnv();
+  const run = (directory: string, args: string[], noMatchAllowed = false, missing?: string) => {
+    const argv = ['-C', directory, ...args];
+    const git = spawnSync('git', argv, { encoding: 'utf8', windowsHide: true, env, maxBuffer: 64 * 1024 * 1024 });
+    if (!git.error && (git.status === 0 || (noMatchAllowed && git.status === 1))) return git.stdout;
+    const error = (git.error?.message || git.stderr || git.stdout || '').trim().split(/\r?\n/, 1)[0] || `git exited ${git.status}`;
+    const command = argv.map(arg => /\s/.test(arg) ? JSON.stringify(arg) : arg).join(' ');
+    throw new Error(`${missing ? `${missing} at base ${base}: ` : ''}git ${command}: ${error}`);
+  };
+
+  // Git grep scopes a tree search to the current directory by default.
+  const top = run(root, ['rev-parse', '--show-toplevel']).replace(/\r?\n$/, '');
+  const mentions: Record<string, { file: string; line: number }[]> = Object.create(null);
+  for (const file of paths) {
+    if (file.includes('\0')) throw new Error('invalid Git path ' + JSON.stringify(file) + ' at base ' + base);
+    run(top, ['cat-file', '-e', `${base}:${file}`], false, `cannot verify ${file}`);
+    const hits = run(top, ['grep', '--no-color', '-I', '-n', '-z', '-F', '-e', file, base, '--'], true);
+    // With -z, Git delimits both the filename and the line number with NUL.
+    const hit = /([^\0]+)\0([1-9]\d*)\0[^\n]*\n/gy;
+    const references = [];
+    for (let offset = 0; offset < hits.length;) {
+      const fields = hit.exec(hits);
+      if (!fields || !fields[1]!.startsWith(`${base}:`)) throw new Error(`cannot read git grep results for ${file} at base ${base}`);
+      references.push({ file: fields[1]!.slice(base.length + 1), line: Number(fields[2]) });
+      offset = hit.lastIndex;
+    }
+    mentions[file] = references;
+  }
+  return mentions;
+}
+
 async function main(argv: string[]): Promise<number> {
   const fs = await import('node:fs');
   const path = await import('node:path');
@@ -117,10 +176,30 @@ async function main(argv: string[]): Promise<number> {
   if (envelope.bytes > KICKOFF_SIZE_LIMIT) {
     process.stderr.write(`kickoff-check: warning: ${envelope.bytes} bytes exceeds the ${KICKOFF_SIZE_LIMIT} bytes limit; kickoff send to another office will refuse it.\n`);
   }
-  const verdict = kc.kickoffVerdict(text, { adrFiles, train, covers, areas, numbering, newPathMapped });
   const lines = text.split(/\r?\n/);
-  const trainLine = lines.findIndex(line => line.startsWith('TRAIN:'));
-  const head = lines.slice(0, Math.max(0, trainLine)).join('\n');
+  const { sectionStarts } = kc;
+  const starts = sectionStarts(text);
+  const trainLine = starts.find(section => section.name === 'TRAIN')?.line ?? 0;
+  const { inside, markers } = kc.fencedLines(text);
+  const head = lines.slice(0, trainLine).filter((_, index) => !inside[index] && !markers[index]).join('\n');
+  // Only the unfenced header supplies the base for both Git checks.
+  const at = head.indexOf('as committed at');
+  const base = at < 0 ? undefined : /^as committed at\s*`([a-f0-9]{40})`/.exec(head.slice(at))?.[1];
+  const root = repository || process.env['DESKPOST_KICKOFF_TEST_REPOSITORY'] || checkout;
+  const paths = deletionPaths(text, kc, starts);
+  let trackedDeletionMentions: import('../kernel/src/kickoffcheck.ts').TrackedDeletionMentions | undefined;
+  if (paths.size) {
+    if (!base) {
+      process.stderr.write('kickoff-check: Deletes: name the base in the header as a full 40-character lowercase SHA after "as committed at".\n');
+      return 1;
+    }
+    try { trackedDeletionMentions = await searchDeletionMentions(root, base, paths); }
+    catch (error) {
+      process.stderr.write(`kickoff-check: Deletes: ${(error as Error).message}\n`);
+      return 1;
+    }
+  }
+  const verdict = kc.kickoffVerdict(text, { adrFiles, train, covers, areas, numbering, newPathMapped, trackedDeletionMentions });
   const { kickoffTitleUnit, branchUnit } = await import('./owns.mts');
   const unit = kickoffTitleUnit(text);
   const branches = [...new Set(Array.from(head.matchAll(/\bint\/[\w/-]+(?:\.[\w/-]+)*/g), match => match[0]))];
@@ -167,17 +246,12 @@ async function main(argv: string[]): Promise<number> {
   const { readSlots } = await import(pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'kernel', 'test', 'gate-lock.ts')).href) as typeof import('../kernel/test/gate-lock.ts');
   const slots = readSlots(line => process.stderr.write(line + '\n'));
   if (slots) {
-    // The header is the lines before the first required heading (TRAIN:); a body quoting the phrase is not a base (s186).
-    const at = head.indexOf('as committed at');
-    const base = at < 0 ? undefined : /^as committed at\s*`([a-f0-9]{40})`/.exec(head.slice(at))?.[1];
     if (!base) {
       const held = at < 0 ? '' : (/^as committed at[ \t]*`([^`]*)`/.exec(head.slice(at))?.[1] ?? /^as committed at[ \t]+([^\s`]+)/.exec(head.slice(at))?.[1]?.replace(/[.,;:!?]+$/, '') ?? '');
       verdict.problems.push(`BASE: header holds ${held ? JSON.stringify(held) : 'nothing'} after "as committed at"; name the base in full: a full 40-character lowercase SHA is needed.`);
     }
     else {
       const { spawnSync } = await import('node:child_process');
-      // Fixture-only repository override; ordinary invocations compare in this tool's checkout.
-      const root = repository || process.env['DESKPOST_KICKOFF_TEST_REPOSITORY'] || path.resolve(adrFolder, '..', '..');
       const git = spawnSync('git', ['-C', root, 'merge-base', '--is-ancestor', slots.u2Tip, base], { encoding: 'utf8', windowsHide: true });
       if (git.status === 1) verdict.problems.push(`BASE: ${base} is before recorded U2 ${slots.u2Tip}; a Kickoff on code before U2 would not see the gate slots; rebase the unit's base, or --set-slots off first.`);
       else if (git.status !== 0) {
@@ -192,5 +266,6 @@ async function main(argv: string[]): Promise<number> {
 
 const invoked = process.argv[1] ?? '';
 if (/kickoff-check\.mts$/.test(invoked.replace(/\\/g, '/'))) {
-  main(process.argv.slice(2)).then((code) => process.exit(code));
+  // Let piped output drain, including long lists of unsettled references.
+  main(process.argv.slice(2)).then(code => { process.exitCode = code; });
 }

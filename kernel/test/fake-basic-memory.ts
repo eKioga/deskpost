@@ -38,7 +38,7 @@
  * in this process only.
  *
  *   node fake-basic-memory.ts <folder> <port-file> [--project <name>] [--id <uuid>] [--hang]
- *                             [--surface legacy|bm] [--drop-tool <name>] [--tools-list error|empty] [--call-log]
+ *                             [--surface legacy|bm|1.1] [--drop-tool <name>] [--tools-list error|empty] [--call-log]
  *                             [--vanish <text>] [--outcome-unknown <tool>:<n>[:lost]]... [--drop-session-after <tool>:<n>]...
  *                             [--lose-response <tool>:<n>]... [--race] [--fault-both-win] [--offer-project-delete]
  *                             [--malformed-list <shape>:<n>]...
@@ -66,7 +66,8 @@
  * `--hang` accepts every connection and answers none, which is what a black-holed host looks like to a client.
  * The port it listens on is written to <port-file> once it is listening.
  *
- * TWO SURFACES (kickoffs/s175 rows 1 and 3). `--surface legacy` answers as above, by the old names, and lists them from
+ * `--surface 1.1` offers the sixteen 1.1 tools and models the split project list and create calls.
+ * `--surface legacy` answers as above, by the old names, and lists them from
  * `tools/list`. `--surface bm`, the default since row 3, answers as Basic Memory 1.0.0 does (the NAS since 2026-10-30; Shelf Book `basic-memory`
  * page `basic-memory/mcp-tool-surface`, its live lines of 2026-10-31, and the v1.0.0 source): `tools/list` offers the
  * twelve `bm_*` names and an old name is `Unknown tool`; every project-scoped call needs `project` (its name or UUID;
@@ -148,7 +149,9 @@ const hang = rest.includes('--hang');
 const projectName = option('project', 'stand-in-collection');
 const projectId = option('id', 'aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa');
 // 1.0 BY DEFAULT since kickoffs/s175 row 3, as the NAS is; `--surface legacy` for a section judging the old tools.
-const surface = option('surface', 'bm') === 'legacy' ? 'legacy' : 'bm';
+const surface = option('surface', 'bm');
+const isBm = surface !== 'legacy';
+const isSplit = surface === '1.1';
 // `--vanish <text>`: a `bm_read` whose identifier holds it answers NOT_FOUND, as a file gone between a listing and its read.
 const vanish = option('vanish', '');
 const droppedTool = option('drop-tool', '');
@@ -160,8 +163,12 @@ const lateBookPage = option('late-book-page', '');
 const staleBookMetadata = rest.includes('--stale-book-metadata');
 const LEGACY_TOOLS = ['list_memory_projects', 'read_note', 'write_note', 'create_memory_project', 'list_directory', 'read_content', 'move_note'];
 const BM_TOOLS = ['bm_read', 'bm_write', 'bm_edit', 'bm_move', 'bm_delete', 'bm_list', 'bm_find', 'bm_search', 'bm_context', 'bm_project', 'bm_schema', 'bm_man'];
-/** The 1.0 tools this stand-in lists: the twelve, and `bm_project_delete` with `--offer-project-delete`. */
-const OFFERED_BM_TOOLS = offerProjectDelete ? [...BM_TOOLS, 'bm_project_delete'] : BM_TOOLS;
+const SPLIT_BM_TOOLS = [
+  ...BM_TOOLS.filter((name) => name !== 'bm_project' && name !== 'bm_schema'),
+  'bm_project_list', 'bm_project_create', 'bm_recent', 'bm_schema_validate', 'bm_schema_infer', 'bm_schema_diff',
+];
+const offeredBmTools = isSplit ? SPLIT_BM_TOOLS : BM_TOOLS;
+const OFFERED_BM_TOOLS = offerProjectDelete ? [...offeredBmTools, 'bm_project_delete'] : offeredBmTools;
 /** Projects made by `create_memory_project`, by name: their id and their own folder under `<folder>/.projects/`. */
 const created = new Map<string, { id: string; path: string }>();
 let createdCount = 0;
@@ -655,13 +662,20 @@ function bmProject(args: Record<string, unknown>): unknown {
   const command = String(args['command'] ?? '');
   if (command === 'list') return call('list_memory_projects', {});
   if (command !== 'create') return refusal('UNSUPPORTED', `The stand-in does not model bm_project command '${command}'.`, args);
+  return bmProjectCreate(args);
+}
+
+function bmProjectCreate(args: Record<string, unknown>): unknown {
   const name = String(args['name'] ?? args['project_name'] ?? '');
   const where = args['path'] ?? args['project_path'];
   if (!name || where === undefined) return refusal('INVALID_ARGUMENTS', 'create needs `name` and `path`.', args);
   const answer = call('create_memory_project', { project_name: name, project_path: where }) as { structuredContent?: { result?: Record<string, unknown> } };
   const made = answer.structuredContent?.result;
   if (made === undefined) return refusal('INVALID_ARGUMENTS', `Invalid project name '${name}'.`, args);
-  return text({ name, external_id: made['external_id'], path: String(where), created: made['created'], already_exists: made['already_exists'] });
+  return text({
+    name, external_id: made['external_id'], path: String(where), created: made['created'], already_exists: made['already_exists'],
+    ...(isSplit ? { is_default: false, indexing: null } : {}),
+  });
 }
 
 /** `bm_project_delete` (`--offer-project-delete` only): a project this stand-in created, removed with its folder. */
@@ -689,6 +703,12 @@ function raceKey(name: string, args: Record<string, unknown>): string | null {
 function callBm(name: string, args: Record<string, unknown>): unknown {
   if (!OFFERED_BM_TOOLS.includes(name)) return { content: [{ type: 'text', text: `Unknown tool: '${name}'` }], isError: true };
   if (name === 'bm_project') return bmProject(args);
+  if (name === 'bm_project_list') return text({
+    projects: listedProjects().map((project) => ({ ...project, source: 'local', qualified_name: null })),
+    default_project: 'main',
+    constrained_project: null,
+  });
+  if (name === 'bm_project_create') return bmProjectCreate(args);
   if (name === 'bm_project_delete') return bmProjectDelete(args);
   if (name === 'bm_man') return refusal('UNSUPPORTED', 'The stand-in carries no manual pages.', args);
   const addressedBy = String(args['project'] ?? args['project_id'] ?? '');
@@ -706,11 +726,18 @@ function callBm(name: string, args: Record<string, unknown>): unknown {
   }
 }
 
+function listedProjects() {
+  return [
+    { name: projectName, external_id: projectId, path: `/${projectName}` },
+    { name: 'main', external_id: 'bbbbbbbb-2222-4bbb-8bbb-bbbbbbbbbbbb', path: '/main' },
+    ...[...created].map(([name, project]) => ({ name, external_id: project.id, path: project.path })),
+  ];
+}
+
 function call(name: string, args: Record<string, unknown>): unknown {
   switch (name) {
     case 'list_memory_projects':
-      return text({ projects: [{ name: projectName, external_id: projectId, path: `/${projectName}` }, { name: 'main', external_id: 'bbbbbbbb-2222-4bbb-8bbb-bbbbbbbbbbbb', path: '/main' },
-        ...[...created].map(([name, project]) => ({ name, external_id: project.id, path: project.path }))], default_project: 'main' });
+      return text({ projects: listedProjects(), default_project: 'main' });
     case 'write_note':
       return writeNote(args);
     case 'list_directory': {
@@ -800,7 +827,7 @@ const server = http.createServer((request, response) => {
         response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32603, message: 'The stand-in was told to refuse tools/list' } }));
         return;
       }
-      const offered = (surface === 'bm' ? OFFERED_BM_TOOLS : LEGACY_TOOLS).filter((name) => name !== droppedTool);
+      const offered = (isBm ? OFFERED_BM_TOOLS : LEGACY_TOOLS).filter((name) => name !== droppedTool);
       result = toolsList === 'empty' ? {} : { tools: offered.map((name) => ({ name, inputSchema: { type: 'object' } })) };
     } else if (method === 'tools/call') {
       const name = String(params['name'] ?? '');
@@ -818,7 +845,7 @@ const server = http.createServer((request, response) => {
           ? refusal('OUTCOME_UNKNOWN', `The stand-in was told to lose call ${nth} of ${name} without applying it.`, args)
           : name === droppedTool
             ? { content: [{ type: 'text', text: `Unknown tool: '${name}'` }], isError: true }
-            : surface === 'bm' ? callBm(name, args) : call(name, args);
+            : isBm ? callBm(name, args) : call(name, args);
         if (unknownFault && !unknownFault.lost) result = refusal('OUTCOME_UNKNOWN', `The stand-in applied call ${nth} of ${name} and was told to say it may not have.`, args);
         if (name === 'bm_list' && malformedList.length > 0) result = malformList(nth, result, args);
         if (hit(dropSessionAfter)) result = DROPPED;
@@ -835,7 +862,7 @@ const server = http.createServer((request, response) => {
           response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32603, message: rpcError } }));
           return;
         }
-        if (surface === 'bm') {
+        if (isBm) {
           // 1.0 ON STREAMABLE HTTP (the NAS, 2026-10-31): a log message first, then the answer whose `id` is the request's.
           const log = { jsonrpc: '2.0', method: 'notifications/message', params: { level: 'info', data: `stand-in: ${name}` } };
           response.writeHead(200, { 'Content-Type': 'text/event-stream' })

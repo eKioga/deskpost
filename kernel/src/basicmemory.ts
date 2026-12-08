@@ -53,9 +53,12 @@ export class TransportUncertain extends BasicMemoryRefusal {}
 
 /**
  * THE TOOLS THAT CHANGE THE SERVER. `callTool` never resends one of these after a dropped session (row 7), whichever
- * writer calls it; a read is still resent once, as before. 1.0's four change tools join them (kickoffs/s175 row 1(d)).
+ * writer calls it; a read is still resent once, as before. This includes the split 1.1 project writes.
  */
-const WRITE_TOOLS = new Set(['write_note', 'edit_note', 'move_note', 'delete_note', 'create_memory_project', 'delete_project', 'bm_write', 'bm_edit', 'bm_move', 'bm_delete']);
+const WRITE_TOOLS = new Set([
+  'write_note', 'edit_note', 'move_note', 'delete_note', 'create_memory_project', 'delete_project',
+  'bm_write', 'bm_edit', 'bm_move', 'bm_delete', 'bm_project_create', 'bm_project_delete',
+]);
 
 /** A call that changes the server: a `WRITE_TOOLS` name, or `bm_project` creating or deleting a project (kickoffs/s175 row 1(d)). */
 function changesServer(name: string, args: Record<string, Json>): boolean {
@@ -64,6 +67,20 @@ function changesServer(name: string, args: Record<string, Json>): boolean {
 
 /** Which tools a server speaks, read from its `tools/list` at connect (kickoffs/s175 row 1(b)). */
 export type ServerSurface = 'bm' | 'legacy' | 'unknown';
+
+export type ProjectToolSurface =
+  | { version: '1.0' }
+  | { version: '1.1' }
+  | { version: 'unknown'; missing: string[] };
+
+/** Read the project tools independently of the note tools, including from a saved list of tool names. */
+export function readProjectToolSurface(tools: readonly string[] | null): ProjectToolSurface {
+  const split = ['bm_project_list', 'bm_project_create'];
+  const missing = split.filter((name) => !tools?.includes(name));
+  if (missing.length === 0) return { version: '1.1' };
+  if (tools?.includes('bm_project')) return { version: '1.0' };
+  return { version: 'unknown', missing: ['bm_project', ...missing] };
+}
 
 export function refuse(message: string): never {
   throw new BasicMemoryRefusal(message);

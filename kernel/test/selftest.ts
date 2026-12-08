@@ -39792,7 +39792,11 @@ async function section583(): Promise<void> {
     check(pass?.['status'] === 'pass' && pass?.['detail'] === 'the Postbox server offered every tool Deskpost needs at its last check, 2026-10-31T09:00:00Z', `583: the PASS line is not doctor's: ${JSON.stringify(pass)}`);
     put({ server_tools: ['read_note', 'write_note', 'list_directory'], server_tools_missing: ['bm_list', 'bm_read', 'bm_write', 'bm_move', 'bm_project'], server_tools_utc: '2026-10-31T09:05:00Z' });
     const warn = row();
-    check(warn?.['status'] === 'warn' && String(warn?.['detail']).includes('the Postbox server offered read_note, write_note, list_directory; Deskpost needs bm_list, bm_read, bm_write, bm_move and bm_project, and it lacks bm_list, bm_read, bm_write, bm_move, bm_project'),
+    const warning = String(warn?.['detail']);
+    check(warn?.['status'] === 'warn'
+      && warning.includes('the Postbox server offered read_note, write_note, list_directory')
+      && warning.includes('it lacks bm_list, bm_read, bm_write, bm_move, bm_project, bm_project_list, bm_project_create.')
+      && warning.includes('Deskpost needs bm_project or both bm_project_list and bm_project_create.'),
       `583: the WARN line does not name what was offered and what is lacking: ${JSON.stringify(warn)}`);
     equal(heard, 0, '583: doctor called the Postbox server');
   } catch (error) {
@@ -42566,7 +42570,11 @@ async function section630(): Promise<void> {
       const available = row(extra);
       check(available?.['status'] === 'pass' && available['detail'] === line, `630: available tools: ${JSON.stringify(available)}`);
     }
-    const lacking = row({ server_tools_missing: ['bm_move'] });
+    const split = all.filter(tool => tool !== 'bm_project').concat('bm_project_list', 'bm_project_create');
+    const available = row({ server_tools: split, server_tools_missing: ['bm_project'] });
+    check(available?.['status'] === 'pass' && available['detail'] === line,
+      `630: split project tools with a stale missing-tool cache: ${JSON.stringify(available)}`);
+    const lacking = row({ server_tools: split.filter(tool => tool !== 'bm_move') });
     check(lacking?.['status'] === 'warn' && String(lacking?.['detail']).includes('and it lacks bm_move') && !String(lacking?.['detail']).includes('fingerprint'), `630: missing tools did not keep today's WARN alone: ${JSON.stringify(lacking)}`);
   } catch (error) {
     failures.push(`section 630 stopped early: ${(error as Error).message}`);
@@ -50227,7 +50235,10 @@ async function section795(): Promise<void> {
   // Exported programs do not contain the workflow.
   if (!fs.existsSync(file)) { check(true, '795: no workflow in this export'); return; }
   const text = fs.readFileSync(file, 'utf8');
-  const step = text.slice(text.indexOf('- name: Self-test,'));
+  // The self-test step alone: the coverage step after it (kickoffs/s259) runs only after a passing run, with errexit on.
+  const from = text.indexOf('- name: Self-test,'), next = text.indexOf('\n      - name:', from);
+  const step = text.slice(from, next < 0 ? undefined : next);
+  check(from >= 0 && !/^\s*[^#\s].*coverage-map\.mts/m.test(step) && text.slice(next < 0 ? text.length : next).includes('- name: Coverage map'), '795: the self-test step is read alone, and the coverage step follows it');
   check(/container:\s*\n\s+image: node:24-bookworm\s*\n\s+options: --init/.test(text), '795: the Linux job needs an init to reap adopted orphans');
   check(step.includes('chown -R node:node ..'), '795: the ordinary user must own the checkout');
   const reaper = fs.readFileSync(path.join(PROGRAM_ROOT, 'tools/ci-reap.py'), 'utf8');

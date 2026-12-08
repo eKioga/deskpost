@@ -194,8 +194,6 @@ export function readDashboardCheckpoint(workspace: string, overview: ObjectValue
 }
 
 type FrameOptions = { width?: number; now: number | Date; color?: DashboardColor; rows?: number; checkpoint?: DashboardCheckpoint | null; report?: DisplayReport | null };
-/** The pane groups the frame appends after its own lines (kickoffs/s220 row 5); the rest it already draws. */
-export const FRAME_PANE_GROUPS = ['needs-you', 'builders', 'train', 'update', 'notebook'] as const;
 const TONE_ROLE: Record<ReportTone, Role> = { attention: 'attention', normal: 'name', quiet: 'label', good: 'held' };
 type Frame = { text: string; key: string; clock?: { row: number; column: number; field: string } };
 function clockField(now: number): string {
@@ -211,13 +209,14 @@ function dashboardFrame(overview: ObjectValue, options: FrameOptions): Frame {
   const claim = label(me['claim_state']) || 'unknown';
   const seatLine = [run(seat), run(` ${claim === 'held' ? 'held' : 'seat not held'}`, claim === 'held' ? 'label' : 'attention')];
   const captures = list(overview['capture_books']).map(object);
-  const pending = (title: string, row: ObjectValue, key: string): Line => {
-    const count = row[key];
+  const pending = (title: string, row: ObjectValue, key: string, countOnly?: PsJsonValue): Line => {
+    const count = row[key] ?? countOnly;
     const known = typeof count === 'number' && Number.isFinite(count) && count >= 0;
-    return [run(`${title} `, 'label'), run(`${known ? count : '?'}${known && count > 0 ? ` (${dashboardAge(row['oldest_pending'], now)})` : ''}`, known && count === 0 ? 'zero' : 'attention')];
+    const age = known && count > 0 && row[key] != null ? ` (${dashboardAge(row['oldest_pending'], now)})` : '';
+    return [run(`${title} `, 'label'), run(`${known ? count : '?'}${age}`, known && count === 0 ? 'zero' : 'attention')];
   };
   const counts = [
-    pending('Letters', object(overview['letters_for_this_seat']), 'count'),
+    pending('Letters', object(overview['letters_for_this_seat']), 'count', me['pending_letters']),
     pending('Reports', captures.find(book => book['slug'] === 'reports') ?? {}, 'pending_count'),
     pending('Holding', captures.find(book => book['slug'] === 'holding') ?? {}, 'pending_count'),
   ];
@@ -281,9 +280,10 @@ function dashboardFrame(overview: ObjectValue, options: FrameOptions): Frame {
   if (typeof overview['recovery_guards_unreadable'] === 'string') {
     lines.push(...wrap([run(label(String(overview['recovery_guards_unreadable'])), 'attention')], width));
   }
-  if (typeof train['unreadable'] === 'string') {
+  // Overview-only callers still get the train facts in the overview. The terminal pane uses the report below.
+  if (options.report === undefined && typeof train['unreadable'] === 'string') {
     lines.push(...wrap([run(`Train  unreadable (${label(train['unreadable'])}); repair internal/train/register.json`, 'attention')], width));
-  } else if (typeof train['changed_at'] === 'string') {
+  } else if (options.report === undefined && typeof train['changed_at'] === 'string') {
     const changed = label(train['changed_at']), handbacks = Number(train['handbacks_since']);
     const attention = handbacks > 0 || now - Date.parse(changed) > 7 * 86400000;
     lines.push(...wrap([run(`Train  changed ${changed}, ${handbacks} handbacks since`, attention ? 'attention' : 'name')], width));
@@ -295,9 +295,9 @@ function dashboardFrame(overview: ObjectValue, options: FrameOptions): Frame {
       : 'No front car';
     lines.push(...wrap([run(`Front car  ${open}; ${arrived} ${arrived === 1 ? 'car' : 'cars'} arrived in the last 7 days`, 'name')], width));
   }
-  // THE REPORT'S PANE LINES FOLLOW EVERY LINE ABOVE, which stay word for word (kickoffs/s220 row 5): one renderer of words.
   if (options.report) {
-    for (const line of paneLines(options.report, width, 0, FRAME_PANE_GROUPS)) lines.push(line.map(part => run(part.text, TONE_ROLE[part.tone])));
+    const summaries = deskPaneSummaries(options.report, me['role'] === 'orchestrator');
+    for (const line of summaries) lines.push(cutEnd(line, width).map(part => run(part.text, TONE_ROLE[part.tone])));
   }
   if (width < 30) { lines = lines.map(line => clip(line, width)); clock = undefined; }
   if (Number.isInteger(options.rows) && options.rows! > 0) lines = lines.slice(0, options.rows);
@@ -386,10 +386,12 @@ export async function watchDashboard(options: { workspace: string; seat: string;
     for (let read = 0; !stopped && (options.iterations === undefined || read < options.iterations); read++) {
       observedNow = clockNow();
       try {
-        lastOverview = deskOverview({ workspace: options.workspace, seat: options.seat });
-        const checkpoint = readDashboardCheckpoint(options.workspace, lastOverview, observedNow);
+        const overview = deskOverview({ workspace: options.workspace, seat: options.seat });
+        const checkpoint = readDashboardCheckpoint(options.workspace, overview, observedNow);
+        const report = dashboardReport(options.workspace, { seat: options.seat, now: observedNow, overview });
+        lastOverview = overview;
         lastCheckpoint = checkpoint.checkpoint;
-        lastReport = dashboardReport(options.workspace, { seat: options.seat, now: observedNow, overview: lastOverview });
+        lastReport = report;
         lastRead = observedNow;
         unknownSince = undefined;
         refusal = '';
@@ -749,7 +751,7 @@ function needsYouItems(report: DisplayReport): string[] {
   return items;
 }
 
-/** The pane's groups, in order; `dashboardFrame` appends the needs-you, builders, train, update and Notebook groups. */
+/** The detailed report's pane groups, in order. */
 function paneGroups(report: DisplayReport, short: boolean): { key: string; lines: ReportLine[] }[] {
   const groups: { key: string; lines: ReportLine[] }[] = [];
   const add = (key: string, lines: ReportLine[]) => { if (lines.length) groups.push({ key, lines }); };
@@ -821,10 +823,35 @@ function paneGroups(report: DisplayReport, short: boolean): { key: string; lines
   return groups;
 }
 
-/** The pane's lines, wrapped to the width; `keys` keeps only those groups, in the pane's order. */
-function paneLines(report: DisplayReport, columns: number, reserve: number, keys?: readonly string[]): ReportLine[] {
+/** The detailed pane's lines, wrapped to the width. */
+function paneLines(report: DisplayReport, columns: number, reserve: number): ReportLine[] {
   const width = Math.max(1, columns - reserve), short = columns <= 60;
-  return paneGroups(report, short).filter(group => keys === undefined || keys.includes(group.key)).flatMap(group => group.lines.flatMap(line => wrapPane(line, width)));
+  return paneGroups(report, short).flatMap(group => group.lines.flatMap(line => wrapPane(line, width)));
+}
+
+/** The terminal Desk pane keeps one line per summary, even when a detail would wrap. */
+function deskPaneSummaries(report: DisplayReport, orchestrator: boolean): ReportLine[] {
+  const groups = paneGroups(report, false);
+  const group = (key: string) => groups.find(entry => entry.key === key)?.lines ?? [];
+  const lines: ReportLine[] = [];
+  if (orchestrator) {
+    const [first, ...rest] = needsYouItems(report);
+    lines.push(first === undefined ? [seg('Needs you: nothing', 'good')]
+      : [seg('Needs you: '), ...(rest.length ? [seg(`${rest.length + 1} items. `, 'attention')] : []), seg(first, 'attention')]);
+    lines.push(...group('builders'));
+    const front = report.train_front;
+    if (front?.place) {
+      const next = front.next ? `. Next: ${label(front.next.title)}` : '. No open items';
+      lines.push([seg('Front car: '), seg(carName(front.place) + next, front.finished ? 'attention' : 'normal')]);
+    } else {
+      const problem = report.problems.find(item => item.source === 'internal/train/register.json');
+      lines.push(problem ? [seg('Front car: '), seg(`could not be read (${label(problem.problem)})`, 'attention')]
+        : [seg('Front car: none open', 'quiet')]);
+    }
+  }
+  if (report.update?.newer || report.update?.error) lines.push(...group('update'));
+  if (report.notebook?.over) lines.push(...group('notebook'));
+  return lines;
 }
 
 /** Line 1: `Needs you:` and its items, oldest folded first into `+N more`; or `Nothing needs you`. */
