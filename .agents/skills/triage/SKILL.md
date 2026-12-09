@@ -36,8 +36,9 @@ Run commands from the Library folder and pass drafted text and actions from file
    - **already fixed**: the fixing commit and installed-build status;
    - **declined**: a received Report only, with the reason;
    - **left open**: why it is unsettled and its exact closing condition;
-   - **noted**: about a seat's own working tools, when it stopped no run, gave no
-     wrong answer and misled no seat; state its claim and close without a train item.
+   - **noted**: a local Report about a seat's own working tools, when it stopped
+     no run, gave no wrong answer and misled no seat. State its claim and close
+     without a train item.
 5. For a Deskpost Report, every confirmed defect is a candidate for the train;
    take it through `report-triage`'s intake. Record the intake decision. An admitted
    candidate widens the item `train_items` names when one covers it, or becomes a new

@@ -34553,6 +34553,86 @@ async function section477(): Promise<void> {
     fs.writeFileSync(outbox, 'not a folder');
     const damaged = reportsLine(JSON.stringify({ library_id: 'lib-here', reports_triager: triager('lib-here', 'beta') }));
     check(damaged.said.startsWith('Who triages them could not be read (the Postbox: ') && damaged.problems.length === 0, `477: a damaged outbox is said in the line: ${JSON.stringify(damaged)}`);
+
+    // A CHECK THAT STOPPED ON A GAP IS THE SEAT'S, NEVER ERIC'S (kickoffs/s263 row 1, the third case): records as
+    // checkCheckpoint leaves them for missing and for ambiguous evidence. Alpha's newest record decides each time. Each read
+    // must succeed with nothing unread, so an empty answer is never a failed read.
+    const later = (() => { let at = Date.now() + 60000; return () => { at += 1000; return new Date(at); }; })();
+    const newest = (conversation: string, change: Record<string, unknown>) => {
+      const file = f.record('alpha', conversation, change);
+      const at = later();
+      fs.utimesSync(file, at, at);
+    };
+    const gapHeading = '## Stopped on a gap the seat fixes (nothing for you to do)';
+    const reading = (label: string) => {
+      const ran = f.cli(['needs-you', '--json']);
+      const value = f.json(ran);
+      const sections = value['sections'] as { key: string; items: { text: string }[] }[] | undefined;
+      check(ran.exit === 0 && Array.isArray(sections) && Array.isArray(value['problems']) && (value['problems'] as unknown[]).length === 0,
+        `477: needs-you read the ${label} record cleanly: ${ran.exit} ${ran.stdout.slice(0, 300)} ${ran.stderr.slice(0, 300)}`);
+      const stopped = (sections ?? []).find((section) => section.key === 'stopped')?.items.map((item) => item.text) ?? [];
+      const text = f.cli(['needs-you']);
+      check(text.exit === 0 && text.stdout.trim() !== '', `477: the text form read the ${label} record: ${text.exit} ${text.stderr.slice(0, 300)}`);
+      const lines = text.stdout.replace(/\r\n/g, '\n').split('\n');
+      const at = lines.indexOf(gapHeading);
+      const end = lines.findIndex((line, index) => index > at && !line.startsWith('- '));
+      const gaps = at < 0 ? [] : lines.slice(at + 1, end < 0 ? lines.length : end).map((line) => line.slice(2));
+      const ranDash = f.cli(['dashboard', '--json', '--seat', 'alpha']);
+      const dash = f.json(ranDash);
+      const needs = (dash['report'] as Record<string, unknown> | undefined)?.['needs_you'] as { count: number | null; seat_gaps?: { text: string }[] } | undefined;
+      check(ranDash.exit === 0 && typeof needs?.count === 'number', `477: the dashboard counted needs-you for the ${label} record: ${ranDash.exit} ${JSON.stringify(dash).slice(0, 300)}`);
+      const pane = ((dash['report'] as Record<string, unknown> | undefined)?.['pane'] ?? []) as { text: string }[][];
+      return { stopped, gaps, dashGaps: (needs?.seat_gaps ?? []).map((item) => item.text), count: needs?.count ?? -1, text: text.stdout,
+        pane: pane.map((line) => line.map((part) => part.text).join('')) };
+    };
+    // Each control rewrites the record that has just shown a gap, so an empty answer proves that record was read.
+    const missing = 'Ace (alpha): its closeout stopped on a gap: Book notes-book (shelf): said updated, but no successful write since the last clean save.';
+    newest('missing-evidence', { closeout: 'gaps', gaps: ['Book notes-book (shelf): said updated, but no successful write since the last clean save.'],
+      waits: ['Hub work-alpha: nothing waits on Eric'] });
+    let got = reading('missing evidence');
+    same([got.gaps, got.dashGaps], [[missing], [missing]], '477: a close-out stopped on missing evidence names its gap apart from the sections, in the text form and the dashboard');
+    same(got.stopped, [], '477: a wait read from a check that did not finish (here a misread "nothing waits on Eric") is no item of Eric\'s');
+    const gapCount = got.count;
+    // Done, with the earlier check's gap list still in the record: only the state decides.
+    newest('missing-evidence', { closeout: 'done', closedOutAt: Date.now(), gaps: ['Book notes-book (shelf): said updated, but no successful write since the last clean save.'] });
+    const clean = reading('clean');
+    same([clean.stopped, clean.gaps, clean.dashGaps], [[], [], []], '477: the same close-out, done, lists nothing');
+    check(clean.pane.length > 0 && !clean.pane.some((line) => line.includes('Stopped on a gap')), `477: and the pane shows no gap heading: ${JSON.stringify(clean.pane).slice(0, 400)}`);
+    equal(gapCount, clean.count, '477: a gap adds nothing to the dashboard\'s needs-you count');
+    const ambiguous = 'Ace (alpha): its closeout stopped on a gap: Book pika-page (shelf): ambiguous location. Book pika-page (collection): ambiguous location.';
+    newest('ambiguous-evidence', { closeout: 'gaps', gaps: ['Book pika-page (shelf): ambiguous location.', 'Book pika-page (collection): ambiguous location.'] });
+    got = reading('ambiguous evidence');
+    same([got.stopped, got.gaps, got.dashGaps], [[], [ambiguous], [ambiguous]], '477: a close-out stopped on an ambiguous location names that gap, with no wait made up');
+    check(!got.gaps.some((text) => /\bEric\b|\byou\b/i.test(text)), '477: a gap line is never worded as something for Eric');
+    const paneHeading = got.pane.findIndex((line) => line.trim() === 'Stopped on a gap the seat fixes (nothing for you to do):');
+    const paneNeeds = got.pane.findIndex((line) => line.startsWith('Needs you'));
+    check(paneHeading > paneNeeds && paneNeeds >= 0 && got.pane.slice(paneHeading + 1).join(' ').includes('Book pika-page (collection): ambiguous location.')
+      && !got.pane.slice(paneNeeds, paneHeading).join(' ').includes('ambiguous location'),
+    `477: the dashboard pane shows the gap under its own heading after Needs you, never among its items: ${JSON.stringify(got.pane).slice(0, 800)}`);
+    // The terminal Desk pane, as an orchestrator sees it: Needs you, then the gap on its own summary line.
+    const { dashboardReport, dashboardText } = await import('../src/dashboard.ts');
+    const terminal = (workspace: string) => {
+      const report = dashboardReport(workspace, { seat: 'alpha', now: Date.now(), installRoot: null });
+      return dashboardText({ this_seat: { seat: 'alpha', role: 'orchestrator' } }, { width: 80, now: Date.now(), report }).split(/\r?\n/);
+    };
+    const shown = terminal(f.lib);
+    const needsLine = shown.findIndex((line) => line.includes('Needs you'));
+    // At 80 columns the line still carries the first gap whole.
+    const gapLine = shown.findIndex((line) => line.includes('Gap for Ace (alpha) to fix: Book pika-page (shelf): ambiguous location.'));
+    check(needsLine >= 0 && gapLine === needsLine + 1 && !shown[needsLine]!.includes('ambiguous location'),
+      `477: the terminal Desk pane shows the gap on its own line after Needs you: ${JSON.stringify(shown).slice(0, 1200)}`);
+    newest('ambiguous-evidence', { closeout: 'stale', gaps: ['Book pika-page (shelf): ambiguous location.'], waits: ['Hub work-alpha: approve the tidy of Now'] });
+    got = reading('stale');
+    same([got.stopped, got.gaps, got.dashGaps], [[], [], []], '477: the same close-out, turned stale by a later write, lists nothing');
+    newest('save-gap', { saveState: 'gaps', saveGaps: ["This seat's Hub is not open, so Now and Next were not saved."] });
+    got = reading('save gap');
+    same([got.stopped, got.gaps], [[], ['Ace (alpha): its save stopped on a gap: This seat\'s Hub is not open, so Now and Next were not saved.']], '477: a save stopped on a gap names it as the save\'s');
+    check(!got.text.includes('## Stopped saves') && got.text.includes(gapHeading), `477: with only a gap, the text form lists no stopped save of Eric's and shows the gap under its own heading: ${got.text.slice(0, 600)}`);
+    // The waits state still lists its waits as Eric's, and the dashboard counts them.
+    newest('waits-again', { closeout: 'waits', waits: ['Hub work-alpha: approve the tidy of Now'] });
+    got = reading('waits');
+    same([got.stopped, got.gaps, got.dashGaps], [['Ace (alpha): Hub work-alpha: approve the tidy of Now'], [], []], '477: a close-out that waits lists its waits as Eric\'s, and no gap');
+    equal(got.count, clean.count + 1, '477: and the dashboard counts that wait');
   } catch (error) {
     failures.push(`section 477 stopped early: ${(error as Error).message}`);
   } finally {

@@ -67,7 +67,7 @@
     ],
     "1619": [],
     "1620": ["kernel/src/checkpoint.ts", "kernel/src/cli.ts"],
-    "1621": ["kernel/src/checkpoint.ts"],
+    "1621": ["kernel/src/checkpoint.ts", "kernel/src/hubedit.ts"],
     "1622": ["kernel/src/checkpoint.ts", "kernel/src/checkpointverb.ts"],
     "1623": ["kernel/src/checkpoint.ts", "kernel/src/checkpointverb.ts", "kernel/src/verbs.ts", "kernel/src/needsyou.ts"],
     "1624": ["kernel/src/checkpointverb.ts", "kernel/src/init.ts", "kernel/src/hookregistry.ts"],

@@ -151,14 +151,28 @@ export function malformedHeadings(text: string): string[] {
   return [...new Set([...names.filter(name => !starts.some(start => start.name === name)), ...nearMissHeadings(text).map(([name]) => name)])];
 }
 
-/** The text of one section: its own line to the line before the next section starts. */
-function sectionText(text: string, name: string): string {
+/** Labelled parts in page order, using zero-based line offsets and an exclusive end line. */
+export function kickoffParts(text: string): { name: string; line: number; endLine: number; inlineText: string }[] {
   const lines = text.split(/\r?\n/);
   const starts = sectionStarts(text);
-  const at = starts.findIndex((start) => start.name === name);
-  if (at < 0) return '';
-  const end = at + 1 < starts.length ? starts[at + 1]!.line : lines.length;
-  return lines.slice(starts[at]!.line, end).join('\n');
+  return starts.map(({ name, line }, index) => {
+    const tail = lines[line]!.slice(name.length);
+    let inlineText: string;
+    if (tail.startsWith(':')) {
+      inlineText = tail.slice(1);
+    } else {
+      // For a wrapped parenthesis, sectionStarts accepts the first later line containing a closing parenthesis.
+      const closing = tail.includes(')') ? tail : lines.slice(line + 1).find((next) => next.includes(')'))!;
+      inlineText = closing.slice(closing.indexOf(')') + 2);
+    }
+    return { name, line, endLine: starts[index + 1]?.line ?? lines.length, inlineText: inlineText.trim() };
+  });
+}
+
+/** The text of one section: its own line to the line before the next section starts. */
+function sectionText(text: string, name: string): string {
+  const part = kickoffParts(text).find((part) => part.name === name);
+  return part ? text.split(/\r?\n/).slice(part.line, part.endLine).join('\n') : '';
 }
 
 /** Whole-file ownership only; prose OWNS still describes parts of files. */

@@ -584,7 +584,8 @@ export type ReportProblem = { source: string; problem: string };
 type Sourced = { source: string; read_at: string };
 export type DisplayReport = {
   schema: 2; seat: string; read_at: string;
-  needs_you: (Sourced & { count: number | null; sections: { key: string; heading: string; items: { seat: string | null; text: string }[] }[] }) | null;
+  // seat_gaps: saves and close-outs stopped on a seat's own gap (kickoffs/s263); never in count or sections.
+  needs_you: (Sourced & { count: number | null; sections: { key: string; heading: string; items: { seat: string | null; text: string }[] }[]; seat_gaps?: { seat: string; text: string; kind: string; gap: string }[] }) | null;
   builders: BuilderRunState[] | null;
   train_front: TrainFront | null;
   closeout: (Sourced & { conversation: string | null; label: string; save: string | null; state: string | null; record_at: string | null }) | null;
@@ -621,6 +622,7 @@ export function dashboardReport(workspace: string, options: { seat: string; conv
   const needs_you = needs === null ? null : {
     count: needs.problems.length ? null : needs.sections.reduce((sum, section) => sum + section.items.length, 0),
     sections: needs.sections.map(section => ({ key: section.key, heading: section.heading, items: section.items.map(item => ({ seat: item.seat, text: label(item.text) })) })),
+    seat_gaps: (needs.seatGaps ?? []).map(item => ({ seat: label(item.seat), text: label(item.text), kind: item.kind, gap: label(item.gap) })),
     source: 'needs-you: the active Hubs, the capture Books and the checkpoint records', read_at,
   };
   const builders = attempt('builders', () => builderRunStates(workspace, seat, now, read));
@@ -763,6 +765,9 @@ function paneGroups(report: DisplayReport, short: boolean): { key: string; lines
   add('needs-you', needs.length ? [[seg('Needs you:', 'normal')], ...needs.map(text => [seg('  '), seg(text, 'attention')])]
     : waiting.length ? [[seg('Needs you: ', 'normal'), seg(`${waiting.join(' and ')}, listed below`, 'attention')]]
     : [[seg('Needs you: nothing', 'good')]]);
+  // A seat's own gap (kickoffs/s263) is shown apart from Needs you, never as one of its items.
+  const gaps = report.needs_you?.seat_gaps ?? [];
+  add('seat-gaps', gaps.length ? [[seg('Stopped on a gap the seat fixes (nothing for you to do):', 'normal')], ...gaps.map(item => [seg('  '), seg(item.text, 'normal')])] : []);
   add('builders', (report.builders ?? []).map(row => {
     if (row.state === undefined) return [seg(`Builder ${row.seat}: `, 'normal'), seg(label(row.problem), 'quiet')];
     const words = row.state === null ? 'no unit posted' : `${row.state} ${row.current}${row.outcome ? ` (${label(row.outcome)})` : ''}`;
@@ -838,6 +843,13 @@ function deskPaneSummaries(report: DisplayReport, orchestrator: boolean): Report
     const [first, ...rest] = needsYouItems(report);
     lines.push(first === undefined ? [seg('Needs you: nothing', 'good')]
       : [seg('Needs you: '), ...(rest.length ? [seg(`${rest.length + 1} items. `, 'attention')] : []), seg(first, 'attention')]);
+    // A seat's own gap (kickoffs/s263): its own summary line, never one of the Needs you items. The line is cut at the
+    // width, so it leads with the gap itself.
+    const gaps = report.needs_you?.seat_gaps ?? [];
+    if (gaps.length) {
+      const [gap] = gaps;
+      lines.push([seg(`Gap for ${gap!.seat} to fix: `), ...(gaps.length > 1 ? [seg(`${gaps.length} gaps. `)] : []), seg(gap!.gap)]);
+    }
     lines.push(...group('builders'));
     const front = report.train_front;
     if (front?.place) {

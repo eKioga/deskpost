@@ -214,7 +214,7 @@ what is in them.
 
 ## Roadmap
 
-The current release is **1.7.7**, "Deskpost works with Basic Memory 1.1 and keeps the Desk pane to its seat". The Postbox, `deskpost basic-memory setup` and `deskpost doctor` accept Basic Memory 1.1's split project tools (`bm_project_list` and `bm_project_create`) as well as 1.0's `bm_project`, and the Desk pane shows a seat's own Desk, adding a short summary of builders and the train only for an orchestrator. The full roadmap is [`docs/roadmap.md`](docs/roadmap.md).
+The current release is **1.7.8**, "Deskpost keeps a seat's own gaps out of what needs you". `deskpost needs-you` and the dashboard list a seat whose save or close-out stopped on a gap of its own apart from what needs you, as the seat's to fix, and a `deskpost` command whose note or title text names a Notebook path is no longer refused for it. The full roadmap is [`docs/roadmap.md`](docs/roadmap.md).
 In short:
 
 - **Next: builders working from Webtop**, reading and writing the shared collection, alongside the remaining work for builders to share the gate.

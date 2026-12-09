@@ -29,7 +29,7 @@ The next milestones are listed below.
 
 ## Next
 
-**1.7.7 is released.** The Postbox, `deskpost basic-memory setup` and `deskpost doctor` accept Basic Memory 1.1's split project tools (`bm_project_list` and `bm_project_create`) as well as 1.0's `bm_project`, and the Desk pane shows a seat's own Desk, adding a short summary of builders and the train only for an orchestrator. Next are seats working from Webtop and the remaining work for builders sharing the gate.
+**1.7.8 is released.** `deskpost needs-you` and the dashboard list a seat whose save or close-out stopped on a gap of its own apart from what needs you, as the seat's to fix, and a `deskpost` command whose note or title text names a Notebook path is no longer refused for it. Next are seats working from Webtop and the remaining work for builders sharing the gate.
 
 ### Libraries on more than one computer (plan signed off 2026-10-08)
 
@@ -132,6 +132,13 @@ Set aside on purpose, not planned, until real use calls for them again:
   may see your material.
 
 ## Released
+
+### 1.7.8: Deskpost keeps a seat's own gaps out of what needs you (released 2026-12-08)
+
+- `deskpost needs-you` lists a seat whose newest save or close-out stopped on a gap under "Stopped on a gap the seat fixes (nothing for you to do)", outside the sections and count of what needs you. The dashboard's detailed view shows it under the same heading, `deskpost dashboard --json` carries it as `needs_you.seat_gaps`, and an orchestrator's Desk pane shows the first gap on one `Gap for <seat> to fix:` line, with a count when there are several. `deskpost needs-you --json` does not carry it yet.
+- The guard that keeps writes out of the Notebook no longer treats the text of a `deskpost` or `library` command's `--note`, `--title`, `--body`, `--content`, `--match-text`, `--subject`, `--purpose` or `--line` option as a place being written, so a note that names a Notebook path is no longer refused for it. Shell redirections and write commands elsewhere in the command are still checked, and any part of a command that holds shell code is checked as before.
+- A close-out counts an interrupted Hub edit as finished only when it can check that edit's own result; a later edit to another page no longer settles it.
+- The `triage` skill's "noted" outcome is now for a local Report only; its other conditions are unchanged.
 
 ### 1.7.7: Deskpost works with Basic Memory 1.1 and keeps the Desk pane to its seat (released 2026-12-07)
 

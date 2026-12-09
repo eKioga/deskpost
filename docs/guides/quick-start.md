@@ -149,8 +149,11 @@ file. Deskpost writes only inside `Librarian/`; the vault's own files outside it
 
 Ask "what needs me?" for the work waiting across the seats: ready Kickoffs, letters, Hub items
 addressed to you, stopped saves and Reports to triage. `deskpost needs-you [--json]` reads local
-records and changes nothing. With the connection's `needs-you` feature on, `deskpost needs-you
---write` puts that view in `Librarian/needs-you.md`, leaving an unchanged page alone.
+records and changes nothing. From 1.7.8, its text form lists a seat whose save or close-out
+stopped on a gap of its own apart, under "Stopped on a gap the seat fixes (nothing for you to
+do)": the seat fixes it, and it is not counted as yours. With the connection's `needs-you`
+feature on, `deskpost needs-you --write` puts that view in `Librarian/needs-you.md`, leaving an
+unchanged page alone.
 
 To remove the connection, preview `deskpost vault disconnect --preflight`, then approve it with
 `deskpost vault disconnect --user-confirmed --plan-id <id>`. This removes the connection record
@@ -161,7 +164,8 @@ only; it touches no vault file. The connection and its page are optional.
 For a compact view beside your conversation, ask for the Desk dashboard. It shows the seat's open
 Books and Hubs and how long inbox items have waited. It only reads; it opens and changes nothing.
 From 1.7.7 it shows only that seat's own Desk; an orchestrator's view adds one line for what needs
-you, one per builder and one for the train's front car.
+you, one per builder and one for the train's front car. From 1.7.8 that view also adds one
+`Gap for <seat> to fix:` line when a seat's save or close-out stopped on a gap of its own.
 
 ```text
 deskpost dashboard [--seat <name>] [--width <n>] [--json]

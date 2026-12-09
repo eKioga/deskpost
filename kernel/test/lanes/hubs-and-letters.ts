@@ -6248,6 +6248,42 @@ async function section1494(): Promise<void> {
     '1494: first legacy match wins over a later new match');
 }
 
+async function section1495(): Promise<void> {
+  const { kickoffParts } = await import('../../src/kickoffcheck.ts');
+  const lines = [
+    '# A Kickoff',
+    'TRAIN: shell-guard-quoted-note',
+    'WHY NOW:',
+    'OWNS: kernel/src/guards.ts: one change only.  ',
+    'OWNS PATHS:',
+    '- `kernel/src/guards.ts`',
+    'STAY OUT OF (outside this run): everything else',
+    'WHERE THINGS STAND (after the previous',
+    '  run: both checks passed):  x  ',
+    'ROWS:',
+    '```text',
+    'NOT CHARTERED: a fenced lookalike',
+    '```',
+    'CHARTER:',
+    'CLOSE:',
+    '**Stop.**',
+    '',
+  ];
+  const expected = [
+    { name: 'TRAIN', line: 1, endLine: 2, inlineText: 'shell-guard-quoted-note' },
+    { name: 'WHY NOW', line: 2, endLine: 3, inlineText: '' },
+    { name: 'OWNS', line: 3, endLine: 4, inlineText: 'kernel/src/guards.ts: one change only.' },
+    { name: 'OWNS PATHS', line: 4, endLine: 6, inlineText: '' },
+    { name: 'STAY OUT OF', line: 6, endLine: 7, inlineText: 'everything else' },
+    { name: 'WHERE THINGS STAND', line: 7, endLine: 9, inlineText: 'x' },
+    { name: 'ROWS', line: 9, endLine: 13, inlineText: '' },
+    { name: 'CHARTER', line: 13, endLine: 14, inlineText: '' },
+    { name: 'CLOSE', line: 14, endLine: 17, inlineText: '' },
+  ];
+  same(kickoffParts(lines.join('\n')), expected, '1495: every part has its extent and inline text in page order');
+  same(kickoffParts(lines.join('\r\n')), expected, '1495: CRLF has the same extents, including the trailing empty line');
+}
+
 export async function runLane(h: Harness): Promise<void> {
   ({ selected, prerequisite, check, equal, same, failures, runCli, runCliAsync, HERE, PROGRAM_ROOT, KERNEL_COMMAND, isCompiled } = h);
 if (selected(1400)) await section1400();
@@ -6338,6 +6374,7 @@ if (selected(1488)) await section1488();
 if (selected(1489)) await section1489();
 if (selected(1493)) await section1493();
 if (selected(1494)) await section1494();
+if (selected(1495)) await section1495();
 if (selected(1499)) await section1499();
 if (selected(1500)) await section1500();
 if (selected(1501)) await section1501();

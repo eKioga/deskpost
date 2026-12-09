@@ -25,7 +25,9 @@ import { readMarker, requireWorkspace } from './workspace.ts';
 import { readUtf8, shelfCatalogPath, shelfCatalogSections } from './shelfbook.ts';
 
 export interface NeedsYouSection { key: string; heading: string; items: { seat: string | null; text: string }[] }
-export interface NeedsYou { sections: NeedsYouSection[]; problems: string[] }
+/** `seatGaps`: saves and close-outs that stopped on a seat's own gap; for the reader to see, never one of Eric's items. */
+export type SeatGap = { seat: string; text: string; kind: 'save' | 'closeout'; gap: string };
+export interface NeedsYou { sections: NeedsYouSection[]; problems: string[]; seatGaps?: SeatGap[] }
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -316,8 +318,9 @@ export function readNeedsYou(workspace: string, read: AttemptReader = attemptRea
     problems.push(`the capture Books: ${(error as Error).message}`);
   }
 
-  // 4: each seat's most recent checkpoint record, when its save or close-out waits.
+  // 4: each seat's most recent checkpoint record, when its save or close-out waits; a gap goes to `seatGaps` instead.
   const stopped: NeedsYouSection['items'] = [];
+  const seatGaps: SeatGap[] = [];
   for (const row of [...rows].sort((a, b) => String(a['seat']).localeCompare(String(b['seat'])))) {
     const seat = String(row['seat'] ?? '');
     const seatId = String(row['seat_id'] ?? '');
@@ -341,8 +344,18 @@ export function readNeedsYou(workspace: string, read: AttemptReader = attemptRea
     if (newest === null) continue;
     try {
       const state = validateCheckpoint(JSON.parse(fs.readFileSync(path.join(folder, newest.file), 'utf8')), seatId, newest.file.replace(/\.json$/, ''));
-      const lines = [...(state.saveState === 'waits' ? state.saveWaits : []), ...(state.closeout === 'waits' ? state.waits : [])];
-      for (const line of lines) stopped.push({ seat: label(seat), text: `${label(seat)}: ${line}` });
+      // A CHECK THAT STOPPED ON A GAP IS THE SEAT'S, NEVER ERIC'S (kickoffs/s263 row 1, the third case): missing or
+      // ambiguous evidence stops a save or close-out at `gaps`. Its gap is reported apart from the sections, so it is no
+      // item and no count of his; any waits beside it come from a check that did not finish, so none is listed as his.
+      const checks = [{ kind: 'save' as const, state: state.saveState, gaps: state.saveGaps, waits: state.saveWaits },
+        { kind: 'closeout' as const, state: state.closeout, gaps: state.gaps, waits: state.waits }];
+      for (const check of checks) {
+        if (check.state === 'waits') for (const line of check.waits) stopped.push({ seat: label(seat), text: `${label(seat)}: ${line}` });
+        if (check.state === 'gaps' && check.gaps.length) {
+          const gap = check.gaps.join(' ');
+          seatGaps.push({ seat: label(seat), text: `${label(seat)}: its ${check.kind} stopped on a gap: ${gap}`, kind: check.kind, gap });
+        }
+      }
     } catch (error) {
       problems.push(`${seat}'s checkpoint record ${newest.file}: ${(error as Error).message}`);
     }
@@ -363,14 +376,15 @@ export function readNeedsYou(workspace: string, read: AttemptReader = attemptRea
     { key: 'stopped', heading: 'Stopped saves', items: stopped },
     { key: 'reports', heading: 'Reports to triage', items: reports.count ? [{ seat: null, text: `${reports.count} pending, the oldest from ${dateAndTime(reports.oldest)}. ${sorter}` }] : [] },
   ];
-  return { sections, problems };
+  return { sections, problems, seatGaps };
 }
 
 /** The sections for a person, as the page lists them, or the contract's one line when none has anything. */
 export function needsYouText(needs: NeedsYou): string {
   const filled = needs.sections.filter((section) => section.items.length);
   const lines = filled.length ? filled.flatMap((section) => [`## ${section.heading}`, ...section.items.map((item) => `- ${item.text}`), '']) : ['Nothing needs you right now.', ''];
-  return [...lines, ...needs.problems.map((problem) => `Not read: ${problem}`)].join('\n').trimEnd();
+  const gaps = needs.seatGaps?.length ? ['## Stopped on a gap the seat fixes (nothing for you to do)', ...needs.seatGaps.map((item) => `- ${item.text}`), ''] : [];
+  return [...lines, ...gaps, ...needs.problems.map((problem) => `Not read: ${problem}`)].join('\n').trimEnd();
 }
 
 /** `2026-10-24T14:20:05-07:00`: the local time with its offset. */

@@ -7,6 +7,7 @@ import { clearJournalWriteNotes, setJournalWriteNotes, writingSeat } from './jou
 import { parseArguments } from './argv.ts';
 import { argumentTable, commandAction } from './verbs.ts';
 import { resolveContentPath, takeContentPathNote } from './contentpath.ts';
+import { journalInvocation } from './hubedit.ts';
 export type CheckpointKind = 'save' | 'closeout';
 export type OpenItem = { kind: 'book' | 'hub'; name: string; where?: string; root?: string };
 export type CheckpointWrite = { kind: 'book' | 'hub' | 'report' | 'notebook'; name: string; page: string; where?: string; at: number; title?: string };
@@ -570,6 +571,7 @@ export type LedgerRecord = {
   schema: 1; entry: string; state: 'started' | 'committed' | 'unchanged' | 'rolled-back' | 'failed'; at: number;
   verb: string; action: string; mode: string | null; seat: string | null;
   claude_session: string | null; codex_thread: string | null;
+  invocation?: ReturnType<typeof journalInvocation>;
   targets?: CheckpointWrite[] | null; unattributed?: boolean;
   target?: string; settledJournal?: string;
   retryKey?: string; retryAfter?: number;
@@ -656,6 +658,7 @@ export function startWriteLedger(argv: string[]): LedgerRun | null {
       ? replacementRetryKey(workspace, seat.id, args, content) : undefined;
     const record: LedgerRecord = { schema: 1, entry: randomUUID(), state: 'started', at: Date.now(), verb, action,
       mode: option('mode') ?? null, seat: seat?.name ?? null, claude_session, codex_thread,
+      ...(verb === 'hub' && action === 'edit' ? { invocation: journalInvocation() } : {}),
       ...(retryKey ? { retryKey } : {}),
       ...(['book', 'hub'].includes(verb) && parsed.positional[0] ? { target: parsed.positional[0] } : {}) };
     // Local capture journals before writing a note or outbox entry. A routed Report can instead create
@@ -823,7 +826,14 @@ function refusedBeforeWriting(record: LedgerRecord, refusal: string): boolean {
     return refusal.startsWith("Nothing was written: the plan_id given is not this preview's. ") ||
       refusal.startsWith('Nothing was written: no upkeep grant from this Library names seat ');
   }
-  if (record.verb === 'capture') return refusal === 'The note body is empty; nothing was captured.';
+  if (record.verb === 'capture') {
+    const firstLine = refusal.split(/\r?\n/, 1)[0]!;
+    return refusal === 'The note body is empty; nothing was captured.' ||
+      /^A clock time typed on line [1-9]\d* is refused: /.test(firstLine) ||
+      firstLine.startsWith('The placeholder {seat} cannot be filled: ') ||
+      firstLine.startsWith('The placeholder {git <ref>} cannot be filled: ') ||
+      firstLine.startsWith('--carried is internal to Deskpost: ');
+  }
   if (record.verb !== 'letters' || record.action !== 'close') return false;
 
   if (refusal === 'deskpost letters close names one letter as notes/<page>, for example deskpost letters close notes/2026-10-09-a-question --note "answered by message". Nothing was closed.') return true;
@@ -894,6 +904,7 @@ function claimLedgerJournal(workspace: string, journal: string, entry: string): 
 
 /** A journal is only completion evidence after its verified undo block was recorded. */
 function completedLedgerJournal(workspace: string, record: LedgerRecord, until: number, used: Set<string>): { targets: CheckpointWrite[]; journal: string } | null {
+  const hubEdit = record.verb === 'hub' && record.action === 'edit';
   for (const directory of ['publication-journals', 'shelf-journals', 'triage-journals']) {
     const root = path.join(workspace, 'internal', directory);
     if (!fs.existsSync(root)) continue;
@@ -907,8 +918,20 @@ function completedLedgerJournal(workspace: string, record: LedgerRecord, until: 
       const identity = String(journal?.operation ?? '');
       const named = identity === `${record.verb}-${record.action}` || record.verb === 'book' && (
         record.action === 'add-page' && /^Add page .+/.test(identity) || record.action === 'replace-page' && /^Replace page .+/.test(identity)) ||
-        record.verb === 'hub' && record.action === 'edit' && identity === 'project-edit';
-      if (!named || record.mode && journal?.mode !== record.mode) continue;
+        hubEdit && identity === 'project-edit';
+      if (!named) continue;
+      if (hubEdit) {
+        const expected = object(record.invocation), actual = object(journal?.invocation);
+        if (!expected || !actual || typeof expected.process_id !== 'number' || typeof expected.process_started_utc !== 'string' ||
+          expected.process_id !== actual.process_id || expected.process_started_utc !== actual.process_started_utc ||
+          expected.claude_session !== record.claude_session || expected.codex_thread !== record.codex_thread ||
+          actual.claude_session !== record.claude_session || actual.codex_thread !== record.codex_thread) continue;
+      }
+      if (record.mode && journal?.mode !== record.mode) {
+        // The ledger stores the CLI spelling, while a Hub journal records the resolved mode (for example, ReplaceSection).
+        if (!hubEdit || identity !== 'project-edit' || typeof journal?.mode !== 'string' ||
+          journal.mode.toLowerCase() !== record.mode.replaceAll('-', '').toLowerCase()) continue;
+      }
       if (record.target && journal?.book_root !== `shelf/${record.target}` && journal?.book_root !== `collection/books/${record.target}` && journal?.project_slug !== record.target) continue;
       const targets: CheckpointWrite[] = [];
       let verified = true;

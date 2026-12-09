@@ -580,6 +580,7 @@
     "1489": ["kernel/src/kickoffcheck.ts"],
     "1493": ["kernel/src/kickoffcheck.ts"],
     "1494": ["kernel/src/kickoffcheck.ts"],
+    "1495": ["kernel/src/kickoffcheck.ts"],
     "1484": [
       "kernel/src/cli.ts",
       "kernel/src/desk.ts"

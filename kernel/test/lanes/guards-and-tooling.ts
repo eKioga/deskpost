@@ -1565,6 +1565,44 @@ async function section1841(): Promise<void> {
       'xcopy a internal/y /E', 'copy a internal/y /Y', 'robocopy a internal/y /R:1',
     ]) denied(shell(command), [], '1841: still a write');
     denied(shell(`echo 'mkdir; cp internal/x' && cat internal/notebook-layout.json`), [], '1841: quoted write retains protection');
+      const note = 'Settled: move the record to internal/train (done)';
+      for (const command of [
+        `deskpost letters close notes/x --note "${note}"`,
+        `deskpost letters close notes/x --note '${note}'`,
+        `deskpost letters close notes/x --note="${note}"`,
+        `library letters close notes/x --note "${note}"`,
+        'deskpost letters close notes/x --note "moved -> internal/train"',
+        `& 'D:\\dev\\Deskpost\\current\\bin\\library.exe' letters close notes/x --note "copy internal/y here"`,
+      ]) allowed(shell(command), '1841: text option: ' + command);
+      for (const option of ['title', 'body', 'content', 'match-text', 'subject', 'purpose', 'line']) {
+        allowed(shell(`./deskpost.cmd hub edit x --${option} "${note}" --note "copy internal/y"`), '1841: multiple text options: ' + option);
+      }
+
+      for (const command of [
+        'deskpost desk > internal/x.txt', 'deskpost desk > "internal/x.txt"',
+        'deskpost letters close notes/x --note "a"; cp a.txt internal/y', 'deskpost desk | tee internal/y',
+        'deskpost letters close notes/x --note "$(cp a.txt internal/y)"',
+        'deskpost letters close notes/x --note "`cp a.txt internal/y`"',
+        'deskpost letters close notes/x --note "a" $(cp a.txt "internal/y")',
+        'deskpost letters close notes/x --note "a" <(cp a.txt internal/y)',
+        'deskpost letters close notes/x --note "a" >(cp a.txt internal/y)',
+        'deskpost letters close notes/x --note (cp a.txt internal/y)',
+        'deskpost letters close notes/x --note @(cp a.txt internal/y)',
+        'deskpost letters close notes/x --note @{a= cp a.txt internal/y}',
+        'deskpost letters close notes/x --note "copy internal/y" <<EOF\n$(cp a.txt internal/y)\nEOF',
+        'deskpost letters close notes/x --note\ncp a.txt internal/y',
+        'deskpost letters close notes/x --note "a" cp a.txt internal/y',
+        'deskpost letters close notes/x --note "a" cp a.txt --content-path "internal/y"',
+        'deskpost letters close notes/x --note "a" > "internal/y"',
+        "bash -c 'cp a.txt internal/y'",
+      ]) denied(shell(command), ['internal/'], '1841: write stays guarded: ' + command);
+
+      const setup = 'deskpost setup --plan p --out "internal/y" --note ';
+      const plain = shell(setup + 'plain');
+      allowed(plain, '1841: setup with plain note');
+      equal(shell(setup + '"copy"'), plain, '1841: setup treats note as plain text');
+      equal(shell('deskpost setup --plan p --note "please copy" --out "internal/y"'), plain, '1841: setup note before output');
+      equal(shell('deskpost setup --plan p --out "internal/y" --note="please copy"'), plain, '1841: setup attached note');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 

@@ -4,8 +4,8 @@ Parity plan step 4d. Reader benefit: the same Library procedures are available i
 
 ## Inventory and ownership
 
-- `SHIPPED_SKILLS` in `kernel/src/skillcopy.ts` names released skills; `SKILLS_BY_LOCATION` declares the per-harness inventory. `library-help` goes to both `.claude/skills` and `.agents/skills`; `save` and `closeout` go only to `.agents/skills`. Prototypes are excluded.
-- Canonical `library-help` content is `.claude/skills/library-help/` in the program; canonical Codex `save` and `closeout` content is `.agents/skills/<name>/`. There is one authored copy of each. A declared skill without `SKILL.md` refuses the whole init before writes. Claude Code keeps its deskpost-mods plugin's save and closeout commands; init adds no duplicate there.
+- `SHIPPED_SKILLS` in `kernel/src/skillcopy.ts` names released skills. `SKILLS_BY_LOCATION` installs `library-help`, `closeout`, `triage` and `meanwhile` in both `.claude/skills` and `.agents/skills`.
+- The authored copy of `library-help` is in `.claude/skills/library-help/`. The other authored copies are in `.agents/skills/<name>/`. A declared skill without `SKILL.md` refuses the whole init before writes.
 - Each destination has an independent `.deskpost-managed.json`, schema 1: relative file names and SHA-256 hashes Deskpost wrote. Missing files are created; files still matching an owned hash are upgraded; edited or unowned files are preserved and named. A nonempty skill directory with no valid manifest is a reader collision: leave it whole and warn while completing the remaining setup.
 - Ownership manifests are written before skill content so interrupted first installs resume. Init is idempotent and repairs missing files in either location independently.
 - Every destination directory and file, including the manifest, is checked before reading or planning writes. Junctions, symlinks, dangling links and wrong-shaped file or directory slots refuse the whole init without writes. This includes links at the harness root and nested reference folders. Init never removes a link itself. A Library reached through a parent junction is allowed.

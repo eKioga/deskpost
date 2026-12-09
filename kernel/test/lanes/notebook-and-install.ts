@@ -976,6 +976,19 @@ async function section1621(): Promise<void> {
       fs.symlinkSync(path.dirname(changed), linked, process.platform === 'win32' ? 'junction' : 'dir');
       result = attempt('unknown-journal-evidence', [...args, '--journal-path', linked]); equal(result.entry.state, 'uncertain', '1621: a linked journal probe is unknown evidence');
       result = attempt('before-dispatch', ['capture', 'reports', '--title', 'Fixture'], null, true); equal(result.entry.state, 'unchanged', '1621: refusal before dispatch wrote nothing');
+      const captureRecord = { ...record, verb: 'capture', action: '', claude_session: null, codex_thread: 'facts-capture-refusals' };
+      for (const [refusal, state] of [
+        ['A clock time typed on line 2 is refused: use {now}.', 'unchanged'],
+        ['The placeholder {seat} cannot be filled: no seat is available.', 'unchanged'],
+        ['The placeholder {git <ref>} cannot be filled: no commit was found.', 'unchanged'],
+        ['--carried is internal to Deskpost: use the ordinary capture path.', 'unchanged'],
+        ['An unlisted capture refusal.', 'started'],
+      ]) {
+        const run = { workspace: recovery.workspace, record: captureRecord, receipts: [] };
+        ledger.finishWriteLedger(run, 1, false, refusal + '\nAdditional detail.');
+        const records = fs.readFileSync(path.join(recovery.workspace, 'internal/checkpoints/ledger/facts-capture-refusals.jsonl'), 'utf8');
+        equal(JSON.parse(records.trimEnd().split('\n').at(-1)!).state, state, '1621: ' + refusal);
+      }
       result = attempt('without-journal-evidence', ['capture', 'reports', '--title', 'Fixture']); equal(result.entry.state, 'uncertain', '1621: a dispatched failure with no journal evidence stays uncertain'); check(result.gaps.some((gap: string) => gap.includes(result.entry.entry)), '1621: a dispatched failure with no journal evidence gives a named gap');
       for (const [id, argv] of [['capture-partial', ['capture', 'holding']], ['close-partial', ['letters', 'close', 'notes/fixture']]] as const) {
         const journal = path.join(recovery.workspace, 'internal/shelf-journals', id + '.json');
@@ -1110,6 +1123,102 @@ async function section1621(): Promise<void> {
       check(partial.stderr.includes('Journal:') && fs.existsSync(path.join(bookManifestStorePath(recovery.workspace, 'partial', 'collection'), 'dirty.json')), '1621: real failed refresh retains journal and mutation marker: ' + partial.stderr);
       const interrupted = ledger.readWriteLedger(recovery.workspace, recovery.env.CODEX_THREAD_ID).entries.at(-1);
       equal(interrupted?.state, 'uncertain', '1621: real failed refresh is uncertain'); check(ledger.checkpointLedger(ledger.emptyCheckpoint(recovery.env.CODEX_THREAD_ID), recovery.workspace).ledgerGaps!.some(gap => gap.includes(interrupted!.entry)), '1621: real partial refresh gives a named gap');
+      const hubModule = pathToFileURL(path.join(PROGRAM_ROOT, 'kernel/src/hubedit.ts')).href;
+      const hubWriter = recovery.put('interrupted-hub.mjs', `
+        import { startWriteLedger, finishWriteLedger } from ${JSON.stringify(module)};
+        import { hubEdit } from ${JSON.stringify(hubModule)};
+        const [workspace, args, outcome] = process.argv.slice(2);
+        const edit = JSON.parse(args);
+        const run = startWriteLedger(['hub', 'edit', ...edit, '--workspace', workspace]);
+        if (!run) throw Error('Hub ledger entry did not start');
+        const receipt = outcome === 'no-write' ? null : await hubEdit(edit, workspace);
+        if (outcome === 'finished') {
+          run.receipts.push(receipt);
+          finishWriteLedger(run, 0);
+        }
+        // Exiting without finishWriteLedger models an interruption at this point.
+        console.log(JSON.stringify({ entry: run.record.entry, started: run.record.at, receipt }));
+      `);
+      const hubContent = recovery.put('hub-replacement.md', 'A replacement section.\n');
+      const terminalPage = recovery.put('terminal-page.md', '# Terminal page\n\n## Notes\n\nOriginal section.\n');
+      const terminalEnv = { ...recovery.env, CLAUDE_CODE_SESSION_ID: '', CODEX_THREAD_ID: '' };
+      const terminal = (args: string[]) => runCli([...args, '--workspace', recovery.workspace], { cwd: recovery.root, env: terminalEnv });
+      const created = terminal(['hub', 'edit', 'alpha', '--mode', 'new-page', '--page', 'notes/terminal', '--content-path', terminalPage]);
+      equal(created.exit, 0, '1621: create the separate terminal page: ' + created.stderr);
+      const hubEdit = (page: string, section: string, content: string, mode = 'replace-section') =>
+        ['alpha', '--mode', mode, '--page', page, '--section', section, '--content-path', content];
+      const approvedHubEdit = (args: string[]) => {
+        const preview = terminal(['hub', 'edit', ...args, '--preflight']);
+        equal(preview.exit, 0, '1621: preview Hub edit: ' + preview.stderr);
+        return [...args, '--user-confirmed', '--plan-id', JSON.parse(preview.stdout).plan_id];
+      };
+      const startHub = (id: string, edit: string[], outcome: string) => {
+        recovery.conversation(id);
+        const ran = spawnSync(process.execPath, [hubWriter, recovery.workspace, JSON.stringify(edit), outcome],
+          { cwd: recovery.root, env: { ...process.env, ...recovery.env }, encoding: 'utf8', windowsHide: true, timeout: 15000 });
+        equal(ran.status, 0, '1621: Hub writer ' + id + ': ' + ran.stderr);
+        return JSON.parse(ran.stdout);
+      };
+      const { createHash } = await import('node:crypto');
+      const pinJournalTime = (file: string, started: number) => {
+        // Keep these immediate recovery reads independent of filesystem clock precision.
+        const time = new Date(started);
+        fs.utimesSync(file, time, time);
+      };
+      const hubJournal = (receipt: { journal: string }, page: string, started: number) => {
+        const file = path.join(recovery.workspace, receipt.journal);
+        const journal = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+        const relative = `collection/projects/alpha/${page}.md`;
+        const after = createHash('sha256').update(fs.readFileSync(path.join(recovery.workspace, relative))).digest('hex');
+        same([journal.state, journal.operation, journal.project_slug, journal.mode],
+          ['complete', 'project-edit', 'alpha', 'ReplaceSection'], '1621: completed Hub section edit for ' + page);
+        equal(journal.undo.written_by_seat, 'first', '1621: Hub journal names its seat for ' + page);
+        same(journal.undo.paths.map((item: { path: string; after_sha256: string }) => [item.path, item.after_sha256]),
+          [[relative, after]], '1621: Hub undo block verifies the page and its after hash for ' + page);
+        pinJournalTime(file, started);
+        return { file, journal };
+      };
+      const readHubEntry = (id: string, entry: string) =>
+        ledger.readWriteLedger(recovery.workspace, id).entries.find(record => record.entry === entry);
+
+      const negative = 'c236-terminal-writer';
+      // Use the accepted spelling stored by the journal, so the base reaches its adoption decision.
+      const interruptedHub = startHub(negative, hubEdit('_project', 'Purpose', hubContent, 'ReplaceSection'), 'no-write');
+      equal(readHubEntry(negative, interruptedHub.entry)?.state, 'uncertain', '1621: the interrupted writer starts without a completed write');
+      const applied = terminal(['hub', 'edit', ...approvedHubEdit(hubEdit('notes/terminal', 'Notes', hubContent))]);
+      equal(applied.exit, 0, '1621: plain terminal edits the other page: ' + applied.stderr);
+      const plain = hubJournal(JSON.parse(applied.stdout), 'notes/terminal', interruptedHub.started).journal.invocation;
+      same([plain.claude_session, plain.codex_thread], [null, null], '1621: terminal Hub journal has no conversation');
+      const afterTerminal = readHubEntry(negative, interruptedHub.entry);
+      equal(afterTerminal?.state, 'uncertain', '1621: terminal journal cannot settle a different invocation');
+      equal(afterTerminal?.targets?.[0]?.page, undefined, '1621: interrupted writer cannot claim the terminal page');
+
+      for (const kind of ['matching', 'missing', 'mismatched', 'finished'] as const) {
+        const id = 'c236-hub-' + kind;
+        const content = recovery.put(id + '.md', 'Replacement for ' + kind + '.\n');
+        const mode = kind === 'matching' ? 'replace-section' : 'ReplaceSection';
+        const writer = startHub(id, approvedHubEdit(hubEdit('_project', 'Purpose', content, mode)),
+          kind === 'finished' ? 'finished' : 'interrupted');
+        const { file, journal } = hubJournal(writer.receipt, '_project', writer.started);
+        const stamp = journal.invocation;
+        if (kind === 'missing' || kind === 'finished') delete journal.invocation;
+        if (kind === 'mismatched') journal.invocation = { ...stamp, process_started_utc: '2000-01-01T00:00:00.000Z' };
+        if (kind !== 'matching') {
+          fs.writeFileSync(file, JSON.stringify(journal));
+          pinJournalTime(file, writer.started);
+        }
+        const read = readHubEntry(id, writer.entry);
+        const complete = kind === 'matching' || kind === 'finished';
+        equal(read?.state, complete ? 'committed' : 'uncertain', '1621: Hub ledger state for ' + kind);
+        equal(read?.targets?.[0]?.page, complete ? '_project' : undefined, '1621: Hub ledger target for ' + kind);
+        if (!complete) {
+          fs.writeFileSync(file, JSON.stringify({ ...journal, invocation: stamp }));
+          pinJournalTime(file, writer.started);
+          const restored = readHubEntry(id, writer.entry);
+          equal(restored?.state, 'committed', '1621: restoring the original stamp recovers the ' + kind + ' case');
+          equal(restored?.targets?.[0]?.page, '_project', '1621: restored stamp recovers its own page for ' + kind);
+        }
+      }
     } finally { recovery.dispose(); }
     fs.writeFileSync(path.join(root, 'damaged.jsonl'), '{');
     equal(ledger.readWriteLedger(w.root, 'damaged').ledger, 'unreadable', '1621: malformed ledger is not empty');
@@ -2338,29 +2447,37 @@ async function section1644(): Promise<void> {
     const conversation = 'w50-fixture';
     fs.mkdirSync(journals, { recursive: true });
     fs.mkdirSync(ledgerRoot, { recursive: true });
+    // The two records share a stamp so only the exclusive claim can protect the later writer's journal.
+    const invocation = {
+      process_id: 1, process_started_utc: new Date().toISOString(), claude_session: null, codex_thread: conversation,
+    };
     const start = (entry: string): import('../../src/checkpoint.ts').LedgerRecord => {
       const record = { schema: 1, entry, state: 'started', at: Date.now() - 1000,
         verb: 'hub', action: 'edit', mode: 'replace-body', seat: 'first',
-        claude_session: null, codex_thread: conversation, target: 'alpha' } as const;
+        claude_session: null, codex_thread: conversation, target: 'alpha',
+        invocation } as const;
       fs.appendFileSync(path.join(ledgerRoot, conversation + '.jsonl'), JSON.stringify(record) + '\n');
       return record;
     };
-    const journal = (name: string, complete: boolean) => {
+    const journal = (name: string, complete: boolean, stamp: import('../../src/checkpoint.ts').LedgerRecord['invocation']) => {
       const page = 'collection/projects/alpha/notes/' + name + '.md';
       const file = path.join(workspace, page);
       const journalPath = path.join(journals, name + '.json');
-      const identity = { operation: 'project-edit', mode: 'replace-body', project_slug: 'alpha' };
+      const identity = { operation: 'project-edit', mode: 'ReplaceBody', project_slug: 'alpha', invocation: stamp };
       fs.mkdirSync(path.dirname(file), { recursive: true });
       noteJournalWrite(journalPath, () => fs.writeFileSync(journalPath, JSON.stringify(identity)));
       fs.writeFileSync(file, name);
       if (complete) {
         const undo = { written_by_seat: 'first', paths: [{ path: page, after_sha256: hash(name) }] };
         noteJournalWrite(journalPath, () => fs.writeFileSync(journalPath, JSON.stringify({ ...identity, undo })));
+        // Recovery reads immediately in this fixture. Pin the completion time to the same clock as the ledger.
+        const completed = new Date(Date.now() - 100);
+        fs.utimesSync(journalPath, completed, completed);
       }
       return { page, journalPath };
     };
     const earlier = start('writer-a');
-    journal('a', !withLaterWriter);
+    journal('a', !withLaterWriter, earlier.invocation);
     if (!withLaterWriter) {
       const [recovered] = ledger.readWriteLedger(workspace, conversation).entries;
       equal(recovered?.state, 'committed', '1644: sole interrupted writer recovers from its complete journal');
@@ -2370,7 +2487,7 @@ async function section1644(): Promise<void> {
     const later = start('writer-b');
     const writes = new Map<string, boolean>();
     setJournalWriteNotes(writes);
-    const { page } = journal('b', true);
+    const { page } = journal('b', true, later.invocation);
     ledger.finishWriteLedger({ workspace, record: later, receipts: [{ written: true, page_file: page }],
       journalEvidence: { paths: [journals], safeAtStart: true, writes } }, 0);
     const entries = ledger.readWriteLedger(workspace, conversation).entries;

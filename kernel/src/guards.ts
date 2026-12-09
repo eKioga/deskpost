@@ -879,19 +879,33 @@ function shellNotebookWriteDenial(command: string, workspace: string, seat: stri
     return /^(?:notebook|internal)\//i.test(relative) ? relative : null;
   };
   const targets = new Set<string>();
+  const textOption = /^--(?:note|title|body|content|match-text|subject|purpose|line)(?==|$)/;
+  const shellSubstitution = /\$\(|`|[<>]\(/;
+  const writeScanText = (words: string): string =>
+    convertToPathSeparators(words.replace(/\\\.(?=[\\/])/g, '')).text.replace(/\/\.(?=\/)/g, '').replace(/([^/\s.])\.+(?=\/)/g, '$1');
   // Split before decoding so separators inside literal words cannot make another statement.
   const interpolatingHereString = /@"\r?\n/.test(command);
   const visible = removeHeredocBodies(command).replace(/<<heredoc-body-elided/g, ' ');
   const statements = interpolatingHereString ? [visible] : visible.match(/(?:\$'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|'[^']*'|[0-9]?>&|[0-9]?&?>{1,2}\|?|\\[\s\S]|[^;&|\r\n"'])+/g) ?? [];
+  const commandHasSubstitution = shellSubstitution.test(command);
   for (const statement of statements) {
     // Compose literal words in shell quote state; computed commands remain outside this best-effort fence.
     const arguments_: string[] = [];
+    const argumentOffsets: number[] = [];
+    let decodedDelta = 0;
+    // An unquoted heredoc delimiter leaves substitutions in its body active, across the line break.
+    let hasShellCode = shellSubstitution.test(statement) || (statement.includes('<<') && commandHasSubstitution);
     const literals = statement.replace(
       /(?:\$'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|'[^']*'|\\[\s\S]|[^\s\\"';&|<>])+/g,
       (raw, offset: number) => {
         let preserved = '', unquotedEscape = false;
         const word = raw.replace(/\$'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)"|'([^']*)'|\\([\s\S])|[^\\"'$]+|\$/g,
           (piece, ansi: string | undefined, double: string | undefined, single: string | undefined, escaped: string | undefined) => {
+            // PowerShell also gives unquoted expressions and hashtables their own syntax.
+            if (ansi === undefined && double === undefined && single === undefined &&
+                (escaped === undefined ? /[({]/.test(piece) : /[<>]/.test(escaped))) {
+              hasShellCode = true;
+            }
             const decoded = ansi !== undefined ? ansi.replace(
               /\\(?:x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{4})|([0-7]{1,3})|([\\'"abefnrtv]))/g,
               (_escape, hex: string, unicode: string, octal: string, simple: string) => {
@@ -906,18 +920,47 @@ function shellNotebookWriteDenial(command: string, workspace: string, seat: stri
         );
         // Keep original unquoted backslashes for paths: any colon/slash, or a non-verb with unquoted escapes.
         const literal = /[:/]/.test(raw) || (unquotedEscape && !SHELL_WRITE_VERB.test(word)) ? preserved : word;
-        if (!/[<>]&?\s*$/.test(statement.slice(0, offset)) && !(/^\d+$/.test(raw) && /^\s*[<>]/.test(statement.slice(offset + raw.length)))) arguments_.push(literal);
+        if (!/[<>]&?\s*$/.test(statement.slice(0, offset)) && !(/^\d+$/.test(raw) && /^\s*[<>]/.test(statement.slice(offset + raw.length)))) {
+          arguments_.push(literal);
+          argumentOffsets.push(offset + decodedDelta);
+        }
+        decodedDelta += literal.length - raw.length;
         return literal;
       },
     );
-    const text = convertToPathSeparators(literals.replace(/\\\.(?=[\\/])/g, '')).text.replace(/\/\.(?=\/)/g, '').replace(/([^/\s.])\.+(?=\/)/g, '$1');
-    for (const match of text.matchAll(/(?:^|[^0-9&>])(?:[0-9]?&?>{1,2}\|?|[0-9]?>&)\s*([^\s|;&<>]+)/g)) {
+    const args = arguments_;
+    let written = writeScanText(literals);
+    const program = args[0]?.split(/[\\/]/).at(-1);
+    if (/^(?:deskpost|library)(?:\.exe|\.cmd)?$/i.test(program ?? '') &&
+        !interpolatingHereString && !hasShellCode) {
+      // Unquoted redirection operators and their targets are outside the argument values being replaced.
+      const scanParts: string[] = [];
+      let copiedThrough = 0;
+      for (let i = 1; i < args.length; i++) {
+        const arg = args[i]!;
+        if (arg === '--') break;
+        const option = textOption.exec(arg)?.[0];
+        if (!option) continue;
+        let valueOffset = 0;
+        if (arg.length > option.length) valueOffset = option.length + 1;
+        else {
+          if (args[i + 1] === undefined || args[i + 1]!.startsWith('--')) continue;
+          i++;
+        }
+        const start = argumentOffsets[i]!;
+        scanParts.push(literals.slice(copiedThrough, start + valueOffset), 'plain');
+        copiedThrough = start + args[i]!.length;
+      }
+      if (scanParts.length) {
+        scanParts.push(literals.slice(copiedThrough));
+        written = writeScanText(scanParts.join(''));
+      }
+    }
+    for (const match of written.matchAll(/(?:^|[^0-9&>])(?:[0-9]?&?>{1,2}\|?|[0-9]?>&)\s*([^\s|;&<>]+)/g)) {
       const relative = notebookRelative(match[1]!);
       if (relative) targets.add(relative);
     }
-    const args = arguments_;
-    if (!SHELL_WRITE_VERB.test(text)) continue;
-    let written = text;
+    if (!SHELL_WRITE_VERB.test(written)) continue;
     let destination: string | undefined;
     const operands: string[] = [];
     let recognised = true;
@@ -942,7 +985,7 @@ function shellNotebookWriteDenial(command: string, workspace: string, seat: stri
         operands.push(arg);
       }
       if (recognised && (destination !== undefined ? operands.length === 1 : operands.length === 2)) written = destination ?? operands[1]!;
-      written = convertToPathSeparators(written.replace(/\\\.(?=[\\/])/g, '')).text.replace(/\/\.(?=\/)/g, '').replace(/([^/\s.])\.+(?=\/)/g, '$1');
+      written = writeScanText(written);
     }
     for (const match of written.matchAll(/(?<![A-Za-z0-9_.-])(?:[A-Za-z]:)?[^\s"'|;&<>]*(?:notebook|internal)\/[^\s"'|;&<>]*/gi)) {
       const relative = notebookRelative(match[0]);
