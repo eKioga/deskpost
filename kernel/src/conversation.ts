@@ -378,6 +378,14 @@ function codexRollout(root: string, id: string): string | null {
   return files.length === 1 ? files[0]! : null;
 }
 
+/** Locate the transcript named by the launch record without opening it. */
+export function sessionTranscriptPath(harness: Assistant, id: string): string | null {
+  if (!isConversationId(id)) return null;
+  if (harness === 'claude') return transcriptPath(transcriptRoot(), id);
+  const home = process.env['USERPROFILE'] || process.env['HOME'] || os.homedir();
+  return codexRollout(path.join(process.env['CODEX_HOME'] || path.join(home, '.codex'), 'sessions'), id);
+}
+
 /** Claude's transcript model ID identifies only some windows (model-config in Claude Code's docs).
  * A provider can strip the [1m] suffix from variant models, so a bare variant ID is ambiguous.
  */

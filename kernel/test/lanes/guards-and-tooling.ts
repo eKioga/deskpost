@@ -863,8 +863,21 @@ async function section1816(): Promise<void> {
     const select = await import(pathToFileURL(path.join(PROGRAM_ROOT, 'tools/section-select.mts')).href);
     const [legacy, ...lanes] = select.sectionSources((file: string) => fs.readFileSync(path.join(PROGRAM_ROOT, file), 'utf8'));
     const realInventory = [legacy, ...lanes].flatMap((source: {text: string}) => select.sectionRanges(source.text).map((range: {section: number}) => range.section));
-    const keptFor = (file: string) => select.selectSections({changed:[file], selftestHunks:[], selftestText:legacy.text,
-      laneSources:lanes.map((lane: {file: string; text: string}) => ({...lane, hunks:[]})), covers:{schema:1, about:'fixture', sections:{}}}) as {sections: number[]; keptSections?: number[]};
+    const selectToolOnly = (file: string) => select.selectSections({changed:[file], selftestHunks:[], selftestText:legacy.text,
+      laneSources:lanes.map((lane: {file: string; text: string}) => ({...lane, hunks:[]})), covers:{schema:1, about:'fixture', sections:{}}});
+    // Name only the changed tool, with no cover claims or test hunks that could select the proofs.
+    const releaseProofs: [string, number[]][] = [
+      [['release-prepare', 'ts'].join('.'), [1978, 1979]],
+      [['test-built-release', 'ts'].join('.'), [1978, 1979]],
+      [['build-release', 'ts'].join('.'), [1979]],
+    ];
+    for (const [name, expected] of releaseProofs) {
+      const file = `tools/${name}`;
+      const picked = selectToolOnly(file);
+      check(!picked.all, `1816: ${file} selects specific sections`);
+      same(picked.sections.filter((n: number) => n === 1978 || n === 1979), expected, `1816: ${file} selects its release proofs`);
+    }
+    const keptFor = (file: string) => selectToolOnly(file);
     const installers = [['install', 'sh'].join('.'), ['install', 'ps1'].join('.')];
     const allKept = installers.flatMap(file => keptFor(file).keptSections ?? []);
     // Numbers above the frozen legacy ones (820) live in a lane file, as in the real suite.
@@ -1781,13 +1794,22 @@ async function section1850(): Promise<void> {
     check(message.includes(`received ${received}, expected ${total}`),
       `1850: received ${received} of ${total} runs is refused with both counts`);
   }
-  equal(lander.LANDER_VERSION,'1.2.0','1850: release freeze version');
+  equal(lander.LANDER_VERSION,'1.2.1','1850: release freeze version');
 }
 
 // --- 1851. Opening a pull request requires the repository's commit hooks.
 async function section1851(): Promise<void> {
   const path = await import('node:path'), {pathToFileURL} = await import('node:url');
   const {land} = await import(pathToFileURL(path.join(PROGRAM_ROOT, 'tools/land.mts')).href);
+  const head = 'a'.repeat(40);
+  const hookCheck = 'config core.hooksPath';
+  const preReaderGit = new Map([
+    ['check-ref-format --branch int/fixture', ''],
+    ['rev-parse --verify refs/heads/int/fixture^{commit}', head],
+    ['remote get-url origin', 'https://fixture.invalid/owner/repo.git'],
+    ['fetch origin', ''],
+    [`rev-list --max-count=1 --merges refs/remotes/origin/master..${head}`, ''],
+  ]);
   for (const setting of ['', '.githooks']) {
     const messages: string[] = [];
     const commands: string[] = [];
@@ -1795,18 +1817,26 @@ async function section1851(): Promise<void> {
       cwd: PROGRAM_ROOT, open: true, tokenItem: 'fixture', env: {DESKPOST_SECRETS_DIR: 'fixture'},
       say: (line: string) => messages.push(line),
       runner: async (command: string, args: string[], cwd: string) => {
-        if (command !== 'git') throw Error('fixture reached credential reader');
-        commands.push(args.join(' '));
-        equal(cwd, PROGRAM_ROOT, '1851: hook configuration is read in the repository');
-        if (args.join(' ') === 'config core.hooksPath') {
+        if (command === 'python' || command === 'python3') {
+          commands.push('credential reader');
+          throw Error('fixture reached credential reader');
+        }
+        if (command !== 'git') throw Error('unexpected fixture command');
+        const call = args.join(' ');
+        commands.push(call);
+        equal(cwd, PROGRAM_ROOT, '1851: Git runs in the repository');
+        if (call === hookCheck) {
           if (!setting) throw Error('git config exited 1');
           return setting;
         }
-        throw Error('unexpected fixture command');
+        const reply = preReaderGit.get(call);
+        if (reply === undefined) throw Error('unexpected fixture Git command: ' + call);
+        return reply;
       },
     });
     equal(status, 1, '1851: fixture never opens a pull request');
-    same(commands, ['config core.hooksPath'], '1851: read the hook configuration before push');
+    same(commands, setting ? [hookCheck, ...preReaderGit.keys(), 'credential reader'] : [hookCheck],
+      '1851: read the hook configuration first and stop there when hooks are disabled');
     check(messages.some(line => line.includes(setting ? 'fixture reached credential reader' : 'git config core.hooksPath .githooks')),
       '1851: configured clone continues, unconfigured clone gets the remedy: ' + messages.join(' '));
   }
@@ -4681,6 +4711,8 @@ async function section1973(): Promise<void> {
   const bunDir = path.join(dir, 'compiler');
   const bun = path.join(bunDir, 'bun');
   const env = { ...repositoryNeutralEnv(), HOME: '/home/builder', USERPROFILE: 'C:\\Users\\builder\\' } as NodeJS.ProcessEnv;
+  const profile = path.join(dir, 'profile');
+  const identityDir = path.join(profile, '.library');
   const put = (file: string, contents: string) => {
     const full = path.join(source, file);
     fs.mkdirSync(path.dirname(full), { recursive: true });
@@ -4723,7 +4755,7 @@ async function section1973(): Promise<void> {
     put('docs/a;b.md', 'semicolon');
     put('llms-install.md', '**Deskpost 1.7.2.** releases/download/v1.7.2 RELEASES/DOWNLOAD/V1.6.0');
     refuses(/llms-install.md must name this release only/);
-    fs.unlinkSync(path.join(source, 'llms-install.md'));
+    put('llms-install.md', '**Deskpost 1.7.2.** releases/download/v1.7.2');
     fs.rmSync(dest, { recursive: true, force: true });
     const git = (...args: string[]) => {
       const got = spawnSync('git', args, { cwd: source, env, encoding: 'utf8' });
@@ -4763,8 +4795,18 @@ async function section1973(): Promise<void> {
     }
     env.HOME = '/config';
     fs.writeFileSync(payload, 'https://example.com/config/x src/config/x');
+    env.USERPROFILE = profile;
+    fs.mkdirSync(identityDir, { recursive: true });
     const built = run('--target', 'win-x64', '--json');
     equal(built.status, 0, '1973: cross build with fixture Bun: ' + built.stderr);
+    const progress = (stderr: string) => stderr.split(/\r?\n/).filter(line => line.startsWith('identity audit '));
+    equal(JSON.stringify(progress(built.stderr)), JSON.stringify([
+      'identity audit 1 of 5: deskpost-1.7.2-win-x64.zip',
+      'identity audit 2 of 5: deskpost-win-x64.zip',
+      'identity audit 3 of 5: install.ps1',
+      'identity audit 4 of 5: install.sh',
+      'identity audit 5 of 5: llms-install.md',
+    ]), '1973: one ordered progress line for each artifact');
     if (built.status === 0) {
       const { readZipEntries } = await import('../../src/releaseaudit.ts');
       const result = JSON.parse(built.stdout);
@@ -4798,6 +4840,22 @@ async function section1973(): Promise<void> {
       refuses(/reported unexpected --version/, '--target', target);
       fs.rmSync(dest, { recursive: true, force: true });
     }
+    const versionWithIdentity = '1.7.2-fixtureorchid';
+    const versionManifestPaths = ['.codex-plugin/plugin.json', 'kernel/package.json'];
+    for (const file of versionManifestPaths) put(file, JSON.stringify({ version: versionWithIdentity }) + '\n');
+    put('llms-install.md', `**Deskpost ${versionWithIdentity}.** releases/download/v${versionWithIdentity}`);
+    git('add', ...versionManifestPaths, 'llms-install.md');
+    git('-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture version');
+    fs.writeFileSync(path.join(identityDir, 'identity-denylist.txt'), `deskpost-${versionWithIdentity}-win-x64.zip\n`);
+    const denied = run('--target', 'win-x64', '--json');
+    check(denied.status === 1 && /release bytes do not equal the commit/.test(denied.stderr) &&
+      denied.stderr.includes('"identity_findings":["archive #1"'),
+      '1973: build-written archive name triggered an identity finding and refusal');
+    equal(progress(denied.stderr)[0], 'identity audit 1 of 5: archive #1', '1973: progress uses the safe archive locator');
+    check(![denied.stdout, denied.stderr].some(output => output.toLowerCase().includes('fixtureorchid')),
+      '1973: refused build output omitted the fixture identity');
+    fs.rmSync(dest, { recursive: true, force: true });
+    fs.rmSync(path.join(identityDir, 'identity-denylist.txt'));
     const fixtureTools = path.join(dir, 'tools');
     fs.mkdirSync(fixtureTools);
     fs.copyFileSync(path.join(PROGRAM_ROOT, 'tools/build-release.ts'), path.join(fixtureTools, 'build-release.ts'));

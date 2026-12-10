@@ -249,7 +249,10 @@ export function localSharedRestore(argv: string[], workspace: string): Record<st
     if (fs.existsSync(path.join(workspace, 'internal', 'shared-promote', `${slug}.json`))) refuse(`A promote of '${slug}' stopped mid-archive; rerun deskpost shared promote ${slug} to finish it. Nothing was moved.`);
     if (fs.existsSync(path.join(wiki, '_moved.md'))) refuse(`Book '${slug}' went to the shared collection; open it there. Nothing was moved.`);
     const seats = seatsHoldingEntry(workspace, path.join(workspace, '.claude'), 'books', from);
-    if (seats.length) refuse(`Seats ${seats.join(', ')} hold ${from} open; close it there first. Nothing was moved.`);
+    if (seats.length) {
+      refuse(`Seats ${seats.join(', ')} hold ${from} open. From each holding seat, run ` +
+        `deskpost desk close book ${slug} --location collection --shelf archive. Nothing was moved.`);
+    }
     const unread: string[] = [], matches: { shelf: string; file: string; record: NonNullable<ReturnType<typeof readRecallRecord>> }[] = [];
     const directory = recallRecordDirectory(workspace);
     if (fs.existsSync(directory)) for (const name of fs.readdirSync(directory).filter(name => name.endsWith('.json')).sort()) {

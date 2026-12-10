@@ -703,7 +703,7 @@ async function main(argv: string[]): Promise<number> {
       try {
         const result = action === 'send'
           ? kickoffSend({ page: parsed.positional[0] ?? '', library: parsed.options.get('library') ?? '', forSeat: parsed.options.get('for') ?? '',
-            preflightReceipt: parsed.options.get('preflight-receipt') }, workspace)
+            preflightReceipt: parsed.options.get('preflight-receipt'), supersedes: parsed.options.get('supersedes') }, workspace)
           : await kickoffReceive({ letter: parsed.positional[0] ?? '' }, workspace);
         emit(result, true);
       } catch (error) {

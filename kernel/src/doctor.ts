@@ -58,6 +58,7 @@ import {
   notebookOwnershipInventory,
   notebookResetTargets,
   notebookTopicInventory,
+  readNotebookGrowth,
   readNotebookTopicOwners,
   readStrictUtf8,
   seatIncarnationStatus,
@@ -1048,6 +1049,38 @@ function masterIndexRenders(workspace: string): string {
   return `notebook/_master-index.md matches the ${notebookTopicInventory(path.join(workspace, 'notebook')).length} topic(s) on disk and their headings`;
 }
 
+/**
+ * THE NOTEBOOK'S SIZE, AGE AND GROWTH (notebook-growth-notebook), one line per Notebook root, from the shared reading
+ * in notebook.ts. It only reads: the observations it compares with are recorded by committed Notebook writes, so plain
+ * doctor still writes nothing. Skipped while a migration is half done, when every Notebook verb refuses.
+ */
+function notebookGrowth(workspace: string): string {
+  const layout = readNotebookLayout(workspace);
+  if (layout.state === 'migrating') return 'SKIP: the Notebook migration must finish before the Notebook can be measured';
+  const seats: (string | null)[] = layout.state === 'seat-owned' ? seatNotebookRoots(workspace) : [null];
+  if (seats.length === 0) return 'No seat has written a Notebook yet.';
+  const now = new Date();
+  const signed = (value: number): string => (value > 0 ? `+${value}` : String(value));
+  let unmeasured = false;
+  const lines = seats.map((seat) => {
+    const relative = seat === null ? 'notebook' : `notebook/${seat}`;
+    let reading: ReturnType<typeof readNotebookGrowth>;
+    try {
+      reading = readNotebookGrowth({ workspace, root: path.join(workspace, ...relative.split('/')), relative, seat,
+        layout: seat === null ? 'legacy' : 'seat-owned', activates: false }, now);
+    } catch (error) {
+      // ONE ROOT THAT CANNOT BE READ costs its own line, never the other seats' readings.
+      unmeasured = true;
+      return `${relative}: could not be measured: ${(error as Error).message}.`;
+    }
+    const age = reading.oldest_article_days === null ? 'no articles to age' : `oldest article changed ${reading.oldest_article_days} day(s) ago`;
+    const growth = reading.growth === null ? 'growth needs an observation from an earlier day'
+      : `since ${reading.growth.since}: ${signed(reading.growth.article_count)} article(s), ${signed(reading.growth.bytes)} bytes`;
+    return `${relative}: ${reading.article_count} article(s), ${reading.bytes} bytes; ${age}; ${growth}.`;
+  }).join(' | ');
+  return unmeasured ? `WARN: ${lines}` : lines;
+}
+
 function catalogRendersFromEntries(workspace: string, program: string): string {
   const problems: string[] = [];
   const catalogPath = path.join(workspace, 'shelf', '_catalog.md');
@@ -1944,6 +1977,7 @@ function doctorChecks(workspace: string, program: string): { results: CheckResul
     workspace ? runCheck('seats.identity', () => seatsIdentity(workspace)) : { check: 'seats.identity', status: 'skipped', detail: 'no Library here, so no seats whose identity to check' },
     // AND THIS ONE (kickoffs/s109 ruling 1): a Hub or Shelf Book line naming a Notebook path that is gone. A WARN.
     workspace ? runCheck('notebook.links-resolve', () => notebookLinksResolve(workspace)) : { check: 'notebook.links-resolve', status: 'skipped', detail: 'no Library here, so no Hub or Shelf Book links to check' },
+    workspace ? runCheck('notebook.growth', () => notebookGrowth(workspace)) : { check: 'notebook.growth', status: 'skipped', detail: 'no Library here, so no Notebook to measure' },
     // AND THESE TWO (kickoffs/s165 row 5): an undo or redo that stopped part-way, and a finished one's own dirty marker
     // still down. Both checks only report; a validated reversal under its locks is the only marker cleanup.
     workspace ? runCheck('undo.incomplete', () => undoIncompleteCheck(workspace)) : { check: 'undo.incomplete', status: 'skipped', detail: 'no Library here, so no undo records to check' },

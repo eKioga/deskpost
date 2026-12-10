@@ -5,23 +5,45 @@ import path from 'node:path';
 export interface IdentityHit { source: string; line: number; kind: 'identity'; match: string }
 
 export const lineAt = (text: string, at: number) => 1 + (text.slice(0, at).match(/\n/g) ?? []).length;
-export function occurrences(text: string, term: string): number[] {
-  // Case folding per character preserves UTF-16 positions (a full Unicode lower-case can grow).
-  const fold = (s: string) => s.replace(/[\s\S]/g, ch => { const upper = ch.toUpperCase(); return upper.length === 1 ? upper : ch; });
-  const source = fold(text), needle = fold(term), found: number[] = [];
-  if (!needle) return found;
-  for (let start = 0; start <= source.length;) {
-    const at = source.indexOf(needle, start); if (at < 0) break;
-    found.push(at); start = at + 1;
-  }
-  return found;
+export function foldIdentity(text: string): string {
+  // Fold each UTF-16 code unit on its own, preserving offsets even when uppercase expands.
+  // The ASCII code units outside a-z already have their final form.
+  return text.replace(/[a-z\u0080-\uFFFF]/g, ch => {
+    const upper = ch.toUpperCase();
+    return upper.length === 1 ? upper : ch;
+  });
 }
+
+function* foldedOccurrences(source: string, needle: string): Generator<number> {
+  if (!needle) return;
+  for (let at = source.indexOf(needle); at >= 0; at = source.indexOf(needle, at + 1)) {
+    yield at;
+  }
+}
+
+export function occurrences(text: string, term: string): number[] {
+  return [...foldedOccurrences(foldIdentity(text), foldIdentity(term))];
+}
+
+/** Find unapproved matches in text already folded by foldIdentity, within the given start range. */
+export function* unapprovedOccurrences(source: string, deny: string[], allow: string[],
+  start = 0, end = source.length): Generator<{ at: number; term: string }> {
+  const spans = allow.filter(term => term.trim()).flatMap(term =>
+    [...foldedOccurrences(source, foldIdentity(term))].map(at => ({ start: at, end: at + term.length })));
+  for (const term of deny.filter(term => term.trim())) {
+    for (const at of foldedOccurrences(source, foldIdentity(term))) {
+      if (at >= start && at < end && !spans.some(span => span.start <= at && span.end >= at + term.length)) {
+        yield { at, term };
+      }
+    }
+  }
+}
+
 export function identityHits(sources: { source: string; text: string }[], deny: string[], allow: string[]): IdentityHit[] {
   const hits: IdentityHit[] = [];
   for (const entry of sources) {
-    const spans = allow.filter(t => t.trim()).flatMap(term => occurrences(entry.text, term).map(start => ({ start, end: start + term.length })));
-    for (const term of deny.filter(t => t.trim())) for (const at of occurrences(entry.text, term)) {
-      if (!spans.some(span => span.start <= at && span.end >= at + term.length)) hits.push({ source: entry.source, line: lineAt(entry.text, at), kind: 'identity', match: term });
+    for (const { at, term } of unapprovedOccurrences(foldIdentity(entry.text), deny, allow)) {
+      hits.push({ source: entry.source, line: lineAt(entry.text, at), kind: 'identity', match: term });
     }
   }
   return hits;

@@ -29,7 +29,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as zlib from 'node:zlib';
 import { repositoryNeutralEnv } from './gitenv.ts';
-import { identityHits, occurrences } from './identityterms.ts';
+import { foldIdentity, identityHits, unapprovedOccurrences } from './identityterms.ts';
 
 export interface ByteEntry {
   path: string;
@@ -181,31 +181,20 @@ function readIdentityTerms(file: string): string[] {
 
 const IDENTITY_WINDOW = 256 * 1024;
 
-function hasIdentityInText(text: string, deny: string[], allow: string[], margin: number): boolean {
-  const hits = (value: string) => identityHits([{ source: '', text: value }], deny, allow);
-  if (text.length <= IDENTITY_WINDOW) return hits(text).length > 0;
-
-  // Give each window enough context on both sides to see a complete deny term and any approved span
-  // containing it. Matches starting in that extra context belong to adjacent windows, where they
-  // will have their own complete approval context.
-  for (let start = 0; start < text.length; start += IDENTITY_WINDOW) {
-    const end = Math.min(start + IDENTITY_WINDOW, text.length);
-    const left = Math.max(start - margin, 0);
-    const slice = text.slice(left, end + margin);
-    const candidates = new Set(hits(slice).map(({ match }) => match));
-    if (candidates.size === 0) continue;
-    const approved = allow.flatMap((term) =>
-      occurrences(slice, term).map((at) => ({ start: at, end: at + term.length })));
-    for (const term of candidates) {
-      if (occurrences(slice, term).some((at) => at >= start - left && at < end - left &&
-        !approved.some((span) => span.start <= at && span.end >= at + term.length))) return true;
+/** Scan each supported decoding. The optional fold function lets fixtures count source folds. */
+export function hasPrivateIdentity(bytes: Buffer, deny: string[], allow: string[], foldSource = foldIdentity): boolean {
+  const margin = [...deny, ...allow].reduce((max, term) => Math.max(max, term.length - 1), 0);
+  const matches = (text: string) => {
+    // A match belongs to the window containing its start. The margins include any
+    // complete deny term and approved span that can contain that match.
+    for (let start = 0; start < text.length; start += IDENTITY_WINDOW) {
+      const end = Math.min(start + IDENTITY_WINDOW, text.length);
+      const left = Math.max(start - margin, 0);
+      const folded = foldSource(text.slice(left, end + margin));
+      if (!unapprovedOccurrences(folded, deny, allow, start - left, end - left).next().done) return true;
     }
-  }
-  return false;
-}
-
-function hasPrivateIdentity(bytes: Buffer, deny: string[], allow: string[], margin: number): boolean {
-  const matches = (text: string) => hasIdentityInText(text, deny, allow, margin);
+    return false;
+  };
   if (matches(bytes.toString('utf8')) || matches(bytes.toString('latin1'))) return true;
   const bigEndian = new TextDecoder('utf-16be');
   for (const offset of [0, 1]) {
@@ -216,8 +205,10 @@ function hasPrivateIdentity(bytes: Buffer, deny: string[], allow: string[], marg
 }
 
 /** The build's output: every archive SHA256SUMS names, and the loose files beside them, against the commit. */
-export function auditRelease(release: string, gitDir: string): ReleaseAudit {
-  return auditReleaseSource(release, gitDir);
+type AuditProgress = (label: string, position: number, total: number) => void;
+
+export function auditRelease(release: string, gitDir: string, progress?: AuditProgress): ReleaseAudit {
+  return auditReleaseSource(release, gitDir, progress);
 }
 
 /** Audit the held release artifacts, including all required loose files. */
@@ -233,7 +224,7 @@ function releaseFile(files: Map<string, Buffer>, name: string): Buffer {
   return bytes;
 }
 
-function auditReleaseSource(source: string | Map<string, Buffer>, gitDir: string): ReleaseAudit {
+function auditReleaseSource(source: string | Map<string, Buffer>, gitDir: string, progress?: AuditProgress): ReleaseAudit {
   const termRoot = path.join(process.env.USERPROFILE || os.homedir(), '.library');
   const deny = readIdentityTerms(path.join(termRoot, 'identity-denylist.txt'));
   const safe = (value: string, locator: string): string => identityHits([{ source: '', text: value }], deny, []).length > 0 ? locator : value;
@@ -253,7 +244,7 @@ function auditReleaseSource(source: string | Map<string, Buffer>, gitDir: string
       for (const name of [...names, ...looseNames]) files.set(name, fs.readFileSync(path.join(source, name)));
     }
     const looseEntries = looseNames.map((name) => ({ path: name, bytes: releaseFile(files, name) }));
-    return auditReleaseFiles(fromFolder ? source : undefined, gitDir, files, names, looseEntries, deny, allow, safe);
+    return auditReleaseFiles(fromFolder ? source : undefined, gitDir, files, names, looseEntries, deny, allow, safe, progress);
   } catch (error) {
     const message = safe(error instanceof Error ? error.message : String(error),
       'Release audit failed. The error contains a configured identity.');
@@ -263,9 +254,10 @@ function auditReleaseSource(source: string | Map<string, Buffer>, gitDir: string
 }
 
 function auditReleaseFiles(folder: string | undefined, gitDir: string, files: Map<string, Buffer>, names: string[],
-  looseEntries: ByteEntry[], deny: string[], allow: string[], safe: (value: string, locator: string) => string): ReleaseAudit {
-  const margin = [...deny, ...allow].reduce((max, term) => Math.max(max, term.length - 1), 0);
-  const hasIdentity = (bytes: Buffer) => hasPrivateIdentity(bytes, deny, allow, margin);
+  looseEntries: ByteEntry[], deny: string[], allow: string[], safe: (value: string, locator: string) => string,
+  progress?: AuditProgress): ReleaseAudit {
+  const hasIdentity = (bytes: Buffer) => hasPrivateIdentity(bytes, deny, allow);
+  const total = names.length + looseEntries.length;
   const archives: ArchiveAudit[] = [];
   const commits = new Set<string>();
   const blobsByCommit = new Map<string, Map<string, string>>();
@@ -277,7 +269,9 @@ function auditReleaseFiles(folder: string | undefined, gitDir: string, files: Ma
     }
     return blobs;
   };
-  for (const name of names) {
+  for (const [index, name] of names.entries()) {
+    const archiveLocator = `archive #${index + 1}`;
+    progress?.(safe(name, archiveLocator), index + 1, total);
     const directory = readZipDirectory(releaseFile(files, name), folder === undefined ? name : path.join(folder, name));
     const all = directory.flatMap(({ path, bytes }) => bytes === null ? [] : [{ path, bytes }]);
     const top = all[0]?.path.split('/')[0] ?? '';
@@ -292,7 +286,6 @@ function auditReleaseFiles(folder: string | undefined, gitDir: string, files: Ma
     commits.add(parsed.source_commit);
     const platform = parsed.platform ?? '';
     const comparison = compareToCommit(entries, blobsFor(parsed.source_commit), (entryPath) => isBuildWritten(entryPath, platform));
-    const archiveLocator = `archive #${archives.length + 1}`;
     const entryLocators = new Map<string, string>();
     const displayEntry = (entryPath: string) => safe(entryPath, entryLocators.get(entryPath) ?? 'archive entry');
     const identity_findings: string[] = [];
@@ -324,9 +317,14 @@ function auditReleaseFiles(folder: string | undefined, gitDir: string, files: Ma
   }
   if (commits.size !== 1) throw new Error(`the archives name ${commits.size} different commits (${[...commits].join(', ')}); one release is built from one.`);
   const commit = [...commits][0]!;
+  const looseFindings: string[] = [];
+  for (const [index, entry] of looseEntries.entries()) {
+    progress?.(safe(entry.path, `loose file #${LOOSE_FILES.indexOf(entry.path) + 1}`), names.length + index + 1, total);
+    if (deny.length > 0 && hasIdentity(entry.bytes)) looseFindings.push(entry.path);
+  }
   const loose = {
     ...compareToCommit(looseEntries, blobsFor(commit), () => false),
-    identity_findings: deny.length === 0 ? [] : looseEntries.filter((entry) => hasIdentity(entry.bytes)).map((entry) => entry.path),
+    identity_findings: looseFindings,
   };
   const clean = [...archives, loose].every((part) =>
     part.differs.length === 0 && part.not_in_commit.length === 0 && part.identity_findings.length === 0);

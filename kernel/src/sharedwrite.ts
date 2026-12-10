@@ -51,7 +51,7 @@ import { createNote, deleteNote, replaceNote } from './bmwrite.ts';
 import { openServer } from './bmconnection.ts';
 import { postboxCache } from './postbox.ts';
 import { assertSeatClaimHeld } from './seatclaim.ts';
-import { requireSeat } from './seatdesk.ts';
+import { deskStateDirectory, requireSeat } from './seatdesk.ts';
 import { deskWrite, readSeatRegistry, seatOpenBooks } from './desk.ts';
 import { archiveCollectionBookLockedAsync, finishCollectionBookArchiveAsync, localArchivePlanId, relinked } from './localarchive.ts';
 import { listFilesRecursive, readUtf8 } from './shelfbook.ts';
@@ -1586,6 +1586,28 @@ function swapDeskEntry(workspace: string, opened: Opened, parsed: ParsedArgument
   return `this seat's books/${slug} swapped for shared/${slug}`;
 }
 
+/** Report the latest recorded local close unless that seat has since opened the shared Book. */
+function promotionReopenCommands(workspace: string, slug: string): Record<string, PsJsonValue> {
+  const stateDirectory = path.join(workspace, '.claude');
+  const local = `books/${slug}`;
+  const shared = `shared/${slug}`;
+  const reopen: { seat: string; open: string }[] = [];
+  for (const { seat } of readSeatRegistry(stateDirectory)) {
+    try {
+      const entries = seatOpenBooks(workspace, seat);
+      if (entries.includes(local) || entries.includes(shared)) continue;
+      const file = path.join(deskStateDirectory(stateDirectory, seat), '.book-history.json');
+      const history: unknown = JSON.parse(readUtf8(file));
+      if (!Array.isArray(history)) continue;
+      const last = history.findLast(entry => entry?.root === local || (entry?.root === shared && entry.action === 'open'));
+      if (last?.root === local && last.action === 'close') {
+        reopen.push({ seat, open: `deskpost basic-memory open ${slug} --seat ${seat}` });
+      }
+    } catch { /* A missing or unreadable Desk history cannot establish that this seat closed the Book. */ }
+  }
+  return reopen.length ? { reopen } : {};
+}
+
 /**
  * `shared promote <slug>` (item 9; r12 point 6): ONE PREVIEW, ONE plan_id, covering every page of the local collection
  * Book with its digest, the target `books/<slug>/` and the archive route's own plan. THE COPY: new-book's steps with the
@@ -1623,7 +1645,7 @@ async function runPromote(parsed: ParsedArguments, workspace: string, connection
       estimated_write_seconds: 0, plan_id: 'shared-promote-' + sha256([opened.context.project, slug, 'desk'].join('\n')), confirmation_required: true, shared_library_write: false, scope };
     if (parsed.flags.has('preflight')) return preview;
     if ((parsed.options.get('plan-id') ?? '') !== preview.plan_id) refuse("Nothing was written: the plan_id given is not this preview's. Rerun --preflight and pass its exact plan_id.");
-    return { schema: 1, operation: preview.operation, book: `shared/${slug}`, verdict: 'written', status: 'written', records: [], archive: 'already archived', desk: swapDeskEntry(workspace, opened, parsed, slug), shared_library_write: false,
+    return { schema: 1, operation: preview.operation, book: `shared/${slug}`, verdict: 'written', status: 'written', records: [], archive: 'already archived', desk: swapDeskEntry(workspace, opened, parsed, slug), ...promotionReopenCommands(workspace, slug), shared_library_write: false,
       next: `shared/${slug} is promoted; open it with deskpost basic-memory open ${slug}.` };
   }
 
@@ -1670,7 +1692,7 @@ async function runPromote(parsed: ParsedArguments, workspace: string, connection
     fs.rmSync(intentFile(workspace, slug), { force: true });
     return { schema: 1, operation: preview.operation, book: `shared/${slug}`, verdict: 'written', status: 'written', records: [],
       archive: { archive_path: String(archive['archive_path'] ?? `archive/${slug}`), moved_note: `collection/archive/${slug}/wiki/_moved.md`, finished: true },
-      desk: swapDeskEntry(workspace, opened, parsed, slug), shared_library_write: false,
+      desk: swapDeskEntry(workspace, opened, parsed, slug), ...promotionReopenCommands(workspace, slug), shared_library_write: false,
       next: `Promoted to shared/${slug}; the stopped archive was finished with _moved.md. Open it with deskpost basic-memory open ${slug}.` };
   }
 
@@ -1741,6 +1763,7 @@ async function runPromote(parsed: ParsedArguments, workspace: string, connection
     records,
     archive: { archive_path: String(archive['archive_path'] ?? `archive/${slug}`), moved_note: `collection/archive/${slug}/wiki/_moved.md` },
     desk: swapDeskEntry(workspace, opened, parsed, slug),
+    ...promotionReopenCommands(workspace, slug),
     shared_library_write: true,
     next: `Promoted to shared/${slug}; the local Book is archived with _moved.md. Its records are history, not restore sources: ${restoreLine('page', slug, '', true, '', 'promote').says}.`,
   };

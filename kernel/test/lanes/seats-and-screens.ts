@@ -40,7 +40,8 @@ function seatFixture(label: string) {
   const env = { LIBRARY_WORKSPACE: '', LIBRARY_WORKSPACES: join(root, 'registry'), LIBRARY_SEAT: '', LIBRARY_SEAT_CLAIM: '',
     CLAUDE_PID: String(process.pid), AI_LIBRARY_MCP_URL: '', AI_LIBRARY_PROJECT_ID: '', LIBRARY_SHARED_COLLECTION_ROOT: '',
     HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root, TEMP: root, TMP: root, TMPDIR: root };
-  const run = (args: string[]) => runCli([...args, '--workspace', workspace], { cwd: root, env });
+  const run = (args: string[], extraEnv: NodeJS.ProcessEnv = {}) =>
+    runCli([...args, '--workspace', workspace], { cwd: root, env: { ...env, ...extraEnv } });
   equal(runCli(['init', workspace, '--registry-root', env.LIBRARY_WORKSPACES], { cwd: root, env }).exit, 0, label + ': init');
   for (const slug of ['alpha', 'beta']) equal(run(['hub', 'new', slug, '--title', slug]).exit, 0, label + ': hub ' + slug);
   return { root, workspace, run, dispose: () => fs.rmSync(root, { recursive: true, force: true }) };
@@ -60,6 +61,7 @@ async function section1001(): Promise<void> {
       equal(once.exit, 0, '1001: existing launch override');
       equal(fs.readFileSync(record, 'utf8'), before, '1001: override preserves record');
       check(once.stdout.includes('launch only: claude'), '1001: override explains scope');
+      check(once.stdout.includes('deskpost seat settings first --assistant claude'), '1001: override names the command to save the assistant');
     }
     const registry = join(w.workspace, '.claude/seats/_registry.json');
     const before = fs.readFileSync(registry, 'utf8');
@@ -115,6 +117,57 @@ async function section1002(): Promise<void> {
     same(desk.open_projects, ['projects/alpha', 'projects/beta'], '1002: bound and extra Projects open');
     const existing = w.run([...args, '--preflight']);
     check(existing.exit !== 0 && existing.stderr.includes('--open-project'), '1002: existing seat refuses creation options');
+    equal(w.run(['hub', 'new', 'gamma', '--title', 'gamma']).exit, 0, '1002: third Project for batch');
+    const batch = ['seat', 'start', '--batch', 'second=beta', '--batch', 'third=projects/gamma'];
+    const noBatchSeats = () => ['second', 'third'].every(seat => !fs.existsSync(join(w.workspace, '.claude', 'seats', seat)));
+    const beforePreview = fs.readFileSync(registry, 'utf8');
+    const batchPreview = w.run([...batch, '--preflight', '--json']);
+    equal(batchPreview.exit, 0, '1002: one preview for two seats: ' + batchPreview.stderr);
+    if (batchPreview.exit !== 0) return;
+    const batchPlan = JSON.parse(batchPreview.stdout);
+    same(batchPlan.seats.map(({ seat, project }: { seat: string; project: string }) => [seat, project]),
+      [['second', 'beta'], ['third', 'gamma']], '1002: receipt describes both seats and Projects');
+    check(noBatchSeats(), '1002: preview creates no seat directories');
+    equal(fs.readFileSync(registry, 'utf8'), beforePreview, '1002: preview leaves the registry unchanged');
+    check(w.run(batch).exit !== 0 && noBatchSeats(), '1002: batch requires a receipt');
+
+    const updatedRegistry = JSON.parse(beforePreview);
+    updatedRegistry.seats[0].card = 'changed since batch preview';
+    const updatedBytes = JSON.stringify(updatedRegistry);
+    fs.writeFileSync(registry, updatedBytes);
+    const stale = w.run([...batch, '--plan-id', batchPlan.plan_id, '--json']);
+    check(stale.exit !== 0 && stale.stderr.includes('changed since the preview'), '1002: metadata-only registry change stales the batch');
+    check(noBatchSeats(), '1002: stale receipt creates neither seat directory');
+    equal(fs.readFileSync(registry, 'utf8'), updatedBytes, '1002: stale receipt leaves registry bytes unchanged');
+
+    const current = w.run([...batch, '--preflight', '--json']);
+    equal(current.exit, 0, '1002: fresh batch preview: ' + current.stderr);
+    if (current.exit !== 0) return;
+    const applyBatch = [...batch, '--plan-id', JSON.parse(current.stdout).plan_id, '--json'];
+    const deskFault = join(w.workspace, '.claude', 'seats', 'third', '.open-projects');
+    const failedDesk = w.run(applyBatch, { LIBRARY_WRITE_FAULT_PATH: deskFault });
+    check(failedDesk.exit !== 0 && failedDesk.stderr.includes('LIBRARY_WRITE_FAULT_PATH'), '1002: fixture fails while preparing the second Desk');
+    check(noBatchSeats(), '1002: failure during preparation cleans up both Desks');
+    equal(fs.readFileSync(registry, 'utf8'), updatedBytes, '1002: preparation failure leaves registry bytes unchanged');
+    const failed = w.run(applyBatch, { LIBRARY_SEAT_START_FAULT: 'registry-write' });
+    check(failed.exit !== 0 && failed.stderr.includes('FAULT INJECTED'), '1002: fixture fails the batch registry write');
+    check(noBatchSeats(), '1002: failed registry write rolls back both prepared Desks');
+    equal(fs.readFileSync(registry, 'utf8'), updatedBytes, '1002: failed registry write keeps the old registry');
+
+    const created = w.run(applyBatch);
+    equal(created.exit, 0, '1002: one apply creates both seats: ' + created.stderr);
+    if (created.exit !== 0) return;
+    equal(JSON.parse(created.stdout).seats_created, 2, '1002: apply reports both creations');
+    same(JSON.parse(fs.readFileSync(registry, 'utf8')).seats.map(({ seat, project }: { seat: string; project: string }) => [seat, project]),
+      [['first', 'alpha'], ['second', 'beta'], ['third', 'gamma']], '1002: both seats appear in the registry');
+    for (const [seat, project] of [['second', 'beta'], ['third', 'gamma']]) {
+      const createdDesk = JSON.parse(w.run(['desk', '--seat', seat!, '--json']).stdout);
+      same(createdDesk.open_projects, ['projects/' + project], '1002: ' + seat + ' opens its own Project');
+      check(!fs.existsSync(join(w.workspace, '.claude', 'seats', seat!, 'activity.json')), '1002: batch starts no session at ' + seat);
+    }
+    const appliedBytes = fs.readFileSync(registry, 'utf8');
+    check(w.run(applyBatch).exit !== 0, '1002: receipt cannot create the batch twice');
+    equal(fs.readFileSync(registry, 'utf8'), appliedBytes, '1002: replay leaves registry bytes unchanged');
   } finally { w.dispose(); }
 }
 
@@ -248,7 +301,7 @@ async function section1007(): Promise<void> {
     const env = { LIBRARY_WORKSPACE: '', LIBRARY_WORKSPACES: join(w.root, 'registry'), LIBRARY_SEAT: '', LIBRARY_SEAT_CLAIM: '',
       CLAUDE_PID: String(process.pid), AI_LIBRARY_MCP_URL: '', AI_LIBRARY_PROJECT_ID: '', LIBRARY_SHARED_COLLECTION_ROOT: '',
       HOME: w.root, USERPROFILE: w.root, APPDATA: w.root, LOCALAPPDATA: w.root, TEMP: w.root, TMP: w.root, TMPDIR: w.root };
-    const cases = ['cards', 'describe', 'dirs', 'rename', 'retire', 'settings', 'start', 'status'].flatMap(action => [undefined, '', 'unknown'].map(name => ({ action, name })));
+    const cases = ['cards', 'describe', 'dirs', 'rename', 'retire', 'sessions', 'settings', 'start', 'status'].flatMap(action => [undefined, '', 'unknown'].map(name => ({ action, name })));
     const results = await Promise.all(cases.map(async ({ action, name }) => {
       const args = ['seat', action];
       if (action === 'cards' && name !== undefined) args.push('--seat', name);
@@ -266,6 +319,60 @@ async function section1007(): Promise<void> {
       }
     }
     console.log('1007 elapsed milliseconds: ' + (Date.now() - started));
+    equal(w.run(['seat', 'start', 'first', '--project', 'alpha', '--no-launch']).exit, 0, '1007: create seat for launcher sessions');
+    const named = ['seat', 'sessions', 'first'];
+    const empty = w.run([...named, '--json']);
+    equal(empty.exit, 0, '1007: list a seat with no launcher history');
+    if (empty.exit !== 0) return;
+    same(JSON.parse(empty.stdout).sessions, [], '1007: a new seat has no sessions');
+
+    const windows = process.platform === 'win32';
+    const launcherEnv = {
+      CLAUDE_CONFIG_DIR: join(w.root, 'claude-config'), CODEX_HOME: join(w.root, 'codex-config'), ORCA_TERMINAL_HANDLE: '',
+    };
+    const fixtures = [
+      { harness: 'claude', label: 'Claude Code', id: '01a1ba71-4fad-70c0-a626-3e85cafe531b', option: '--session-id',
+        transcript: (id: string) => join(w.root, 'claude-config', 'projects', 'fixture', id + '.jsonl') },
+      { harness: 'codex', label: 'Codex', id: '01a1ba71-4fad-70c0-a626-3e85cafe531c', option: '--resume',
+        transcript: (id: string) => join(w.root, 'codex-config', 'sessions', '2026', '12', '08', 'rollout-fixture-' + id + '.jsonl') },
+    ];
+    for (const { harness, id, option, transcript } of fixtures) {
+      const command = join(w.root, harness + (windows ? '.cmd' : ''));
+      fs.writeFileSync(command, windows ? '@exit /b 0\r\n' : '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const launched = w.run(['seat', 'start', 'first', '--command', command, option, id], launcherEnv);
+      equal(launched.exit, 0, '1007: ' + harness + ' fixture launched: ' + launched.stderr);
+      if (launched.exit !== 0) return;
+      const file = transcript(id);
+      fs.mkdirSync(join(file, '..'), { recursive: true });
+      fs.writeFileSync(file, '{}\n');
+    }
+
+    const folder = join(w.workspace, '.claude', 'seats', 'first');
+    const history = join(folder, 'conversations.json');
+    const recorded = JSON.parse(fs.readFileSync(history, 'utf8')).conversations;
+    const transcriptFiles = fixtures.map(({ transcript, id }) => transcript(id));
+    const files = [...fs.readdirSync(folder).map(name => join(folder, name)), join(folder, '..', '_registry.json'), ...transcriptFiles];
+    const before = files.map(file => fs.readFileSync(file, 'utf8'));
+    const names = fs.readdirSync(folder);
+    const json = w.run([...named, '--json'], launcherEnv);
+    const human = w.run(named, launcherEnv);
+    equal(json.exit, 0, '1007: session list JSON: ' + json.stderr);
+    equal(human.exit, 0, '1007: session list text: ' + human.stderr);
+    if (json.exit !== 0 || human.exit !== 0) return;
+    const expected = fixtures.map(({ harness, label, id, transcript }) => {
+      const started = recorded.find((entry: { session_id: string }) => entry.session_id === id)?.launcher_started_utc;
+      check(typeof started === 'string' && !Number.isNaN(Date.parse(started)), '1007: launcher recorded the start time');
+      for (const part of [label, id, started, transcript(id)]) check(human.stdout.includes(part), '1007: text lists ' + part);
+      return { harness, conversation_id: id, started_utc: started, transcript_path: transcript(id) };
+    }).reverse();
+    same(JSON.parse(json.stdout).sessions, expected, '1007: JSON lists both sessions, newest first');
+    same(fs.readdirSync(folder), names, '1007: listing creates no seat files');
+    same(files.map(file => fs.readFileSync(file, 'utf8')), before, '1007: listing leaves the records and transcripts unchanged');
+    for (const file of transcriptFiles) fs.unlinkSync(file);
+    const missing = w.run([...named, '--json'], launcherEnv);
+    equal(missing.exit, 0, '1007: missing transcripts do not hide the sessions');
+    if (missing.exit === 0) same(JSON.parse(missing.stdout).sessions,
+      expected.map(session => ({ ...session, transcript_path: null })), '1007: missing paths are null');
   } finally { w.dispose(); }
 }
 
@@ -2227,6 +2334,23 @@ async function section1039(): Promise<void> {
     f.write('one', 'notes/2026-11-20-k1-a1', '# k1 attempt 1\n\n## Handback\n\nOutcome: pushed. Pull request 9.\nRan: kickoffs/k1 r1\n');
     f.section('one', 'Next', '- [x] Run k1: [[projects/one/kickoffs/k1]]');
     equal(status('handed back'), 'b-one  handed back k1', '1039: a handed-back unit');
+    // A misnamed attempt page (kickoffs/s271; Report 2026-12-01, kw10-r13 after kw5): a newer unit's ticked pointer whose only
+    // page is `<date>-<unit>-attempt` is named with the form it needs, while an older misnamed page is not named.
+    f.section('one', 'Next', '- [x] Run k1: [[projects/one/kickoffs/k1]]\n- [x] Run k2: [[projects/one/kickoffs/k2]]');
+    f.write('one', 'notes/2026-11-21-k2-attempt', '# k2 attempt\n\n## Handback\n\nOutcome: partial\nRan: kickoffs/k2 r1\n');
+    f.write('one', 'notes/2026-11-19-k0-attempt', '# k0 attempt\n\n## Handback\n\nOutcome: pushed\nRan: kickoffs/k0 r1\n');
+    equal(status('misnamed attempt'), 'b-one  handed back k1; projects/one/notes/2026-11-21-k2-attempt is not read as an attempt page: name it notes/<date>-<unit>-a<number>, here notes/2026-11-21-k2-a<number>',
+      '1039: a newer misnamed attempt page is named with the form it needs, and an older one is not');
+    // A newer folder named like an attempt page does not hide it; a folder named `-attempt`, and a page whose unit is no
+    // Kickoff id, are never named (the self-review's two Musts).
+    const notesFolder = join(f.workspace, 'collection/projects/one/notes');
+    fs.mkdirSync(join(notesFolder, '2026-11-22-k3-a1.md'));
+    fs.mkdirSync(join(notesFolder, '2026-11-23-k4-attempt.md'));
+    f.write('one', 'notes/2026-11-23-first_attempt-attempt', '# not an attempt\n');
+    const folders = status('misnamed attempt beside folders');
+    check(folders.startsWith('b-one  handed back k1; ') && folders.includes('; projects/one/notes/2026-11-21-k2-attempt is not read as an attempt page: name it notes/<date>-<unit>-a<number>, here notes/2026-11-21-k2-a<number>'),
+      '1039: a newer folder named like an attempt page does not hide the misnamed page: ' + folders);
+    check(!folders.includes('k4-attempt') && !folders.includes('first_attempt'), '1039: a folder and a page whose unit is no Kickoff id are not named: ' + folders);
     // A seatless call is refused, naming --seat.
     const seatless = f.run(['kickoff', 'status']);
     check(seatless.exit === 1 && seatless.stderr.includes('--seat <name>'), '1039: a seatless call is refused, naming --seat <name>: exit ' + seatless.exit + ', ' + seatless.stderr.trim());

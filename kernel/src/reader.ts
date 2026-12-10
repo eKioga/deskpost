@@ -59,8 +59,9 @@ import {
 import { psSortCompare } from './pssort.ts';
 import { hostRemedies } from './remedy.ts';
 import { noteFrontmatter, seatNameForText } from './shelfnote.ts';
+import { kickoffParts } from './kickoffcheck.ts';
 import { pageComparisonSha256 } from './sha.ts';
-import { headings, removeTrailingBlank, toLines } from './hubedit.ts';
+import { headings, removeFrontmatter, removeTrailingBlank, shownText, toLines, type Heading } from './hubedit.ts';
 
 export interface McpResult {
   refusal: string | null;
@@ -159,33 +160,93 @@ export interface ReaderAnswer {
   pageHash?: boolean;
 }
 
-/**
- * ONE `##` SECTION BY ITS EXACT HEADING (R2), found as `hub edit` finds a section: outside fenced code, from its heading
- * to the next heading of level one or two, trailing blank lines dropped. A heading not on the page, or on it twice, is
- * refused and nothing else is read; the refusal names the page's `##` headings.
- */
-function pageSection(content: string, section: string): string {
-  const lines = toLines(content);
-  const all = headings(lines);
-  const levelTwo = all.filter((heading) => heading.level === 2);
-  const matches = levelTwo.filter((heading) => heading.text === section);
-  if (matches.length === 0) {
-    const named = levelTwo.map((heading) => `'${heading.text}'`).join(', ');
-    refuse(`Section '${section}' is not a ## heading on this page; nothing was read. ${named ? `Its ## headings: ${named}.` : 'It has no ## headings.'}`);
-  }
-  if (matches.length > 1) refuse(`Section '${section}' is a ## heading ${matches.length} times on this page; nothing was read. Read the whole page instead.`);
-  const start = matches[0]!.index;
-  const next = all.find((heading) => heading.index > start);
-  return removeTrailingBlank(lines.slice(start, next === undefined ? lines.length : next.index)).join('\n') + '\n';
+// Keep section bodies within a reader result. The whole page and Kickoff parts have their own read paths.
+const SECTION_RESULT_BYTES = 64 * 1024;
+
+/** A qualified subsection selector includes its containing ## heading. */
+function subsectionSelector(parent: string | null, name: string): string | null {
+  return parent === null ? null : `## ${parent} / ### ${name}`;
 }
 
-/** The `section` argument: absent, or the text of one `##` heading. */
+/** Read a visible heading by name, with a qualifier when a subsection name repeats. */
+function pageSection(content: string, section: string): string {
+  const lines = toLines(content);
+  const all: (Heading & { parent: string | null })[] = [];
+  let parent: string | null = null;
+  for (const [index, line] of shownText(lines).entries()) {
+    const match = /^[ ]{0,3}(#{1,3})[ \t]+(.+?)[ \t]*$/.exec(line ?? '');
+    if (!match) continue;
+    const level = match[1]!.length;
+    const text = match[2]!;
+    if (level < 3) parent = level === 2 ? text : null;
+    all.push({ index, level, text, parent });
+  }
+  const levelTwo = all.filter((heading) => heading.level === 2);
+  const levelThree = all.filter((heading) => heading.level === 3);
+  const sections = levelTwo.filter((heading) => heading.text === section);
+  const qualified = levelThree.filter((heading) => subsectionSelector(heading.parent, heading.text) === section);
+  const matches = sections.length ? sections : qualified.length ? qualified : levelThree.filter((heading) => heading.text === section);
+  const heading = matches[0];
+  if (heading === undefined) {
+    const named = levelTwo.map((entry) => `'${entry.text}'`).join(', ');
+    refuse(`Section '${section}' is not a ## or ### heading on this page; nothing was read. ${named ? `Its ## headings: ${named}.` : 'It has no ## headings.'}`);
+  }
+  if (matches.length > 1) {
+    const selectors = [...new Set(matches.map((entry) => subsectionSelector(entry.parent, entry.text)))]
+      .filter((selector) => selector !== null && selector !== section);
+    const remedy = heading.level === 3 && selectors.length > 1
+      ? `Try a qualified selector: ${selectors.join(', ')}.`
+      : 'Read the containing section or whole page instead.';
+    refuse(`Section '${section}' is a ${'#'.repeat(heading.level)} heading ${matches.length} times on this page; nothing was read. ${remedy}`);
+  }
+
+  const end = all.find((entry) => entry.index > heading.index && entry.level <= heading.level)?.index ?? lines.length;
+  const sectionText = (start: number, stop: number): string =>
+    removeTrailingBlank(lines.slice(start, stop)).join('\n') + '\n';
+  const text = sectionText(heading.index, end);
+  const size = Buffer.byteLength(text);
+  if (heading.level !== 2 || size <= SECTION_RESULT_BYTES) return text;
+
+  const children = levelThree.filter((entry) => entry.index > heading.index && entry.index < end);
+  if (children.length === 0) return text;
+  const nameCounts = new Map<string, number>();
+  for (const entry of [...levelTwo, ...levelThree]) {
+    nameCounts.set(entry.text, (nameCounts.get(entry.text) ?? 0) + 1);
+  }
+  const listing = children.map((child, i) => {
+    const childSize = Buffer.byteLength(sectionText(child.index, children[i + 1]?.index ?? end));
+    const selector = nameCounts.get(child.text) === 1 ? '' : ` — section: ${subsectionSelector(section, child.text)}`;
+    const large = childSize > SECTION_RESULT_BYTES ? ' — may exceed the result limit' : '';
+    return `- ### ${child.text} (${childSize} bytes)${selector}${large}`;
+  });
+  return [`## ${section} (${size} bytes)`, '', 'Pass the exact text of a ### heading as section, or use its qualified selector if shown.', '', ...listing, ''].join('\n');
+}
+
+/** The `section` argument: absent, or the text of one `##` or `###` heading. */
 function sectionArgument(value: unknown): string | null {
   if (value === null || value === undefined) return null;
   if (typeof value !== 'string' || !value.trim() || /[\x00-\x1F]/.test(value)) {
-    refuse("section must be the exact text of one ## heading on the page, without the '## '.");
+    refuse("section must be the exact heading text, or a qualified subsection selector such as ## Parent / ### Child.");
   }
   return value;
+}
+
+/** A Kickoff part includes its label line and ends before the next label. */
+function kickoffPartAnswer(content: string, label: string): ReaderAnswer {
+  const parts = kickoffParts(content);
+  const matches = parts.filter(part => part.name === label);
+  if (matches.length === 0) {
+    const available = [...new Set(parts.map(part => part.name))].join(', ');
+    refuse(`Kickoff part '${label}' was not found. Available labels: ${available || 'none'}.`);
+  }
+  if (matches.length > 1) refuse(`Kickoff part '${label}' appears more than once. Read the whole page instead.`);
+  const { line, endLine } = matches[0]!;
+  const lines = content.split(/\r?\n/).slice(line, endLine);
+  return {
+    text: removeTrailingBlank(lines).join('\n') + '\n',
+    sha256: pageComparisonSha256(content),
+    pageHash: true,
+  };
 }
 
 /** The page, its hash, and the section asked for, if any: the hash is always the whole page's. */
@@ -546,6 +607,42 @@ async function readValidatedBookPageContent(context: ReaderContext, slug: string
     refuse('That page is not in this Book.' + didYouMean(near) + capturePageHint(context.workspace, slug));
   }
   return record.content;
+}
+
+type ExportPage = { kind: 'hub'; slug: string; page: string } | { kind: 'letter'; page: string };
+
+/** Resolve export text through the same Desk checks as the reader, before adding any display framing. */
+export async function readExportPage(
+  context: ReaderContext, source: ExportPage, fence?: string,
+): Promise<{ text: string; sha256: string }> {
+  const content = source.kind === 'hub'
+    ? (await readSharedProjectPage(context, source.slug, source.page)).content
+    : await readValidatedBookPageContent(context, 'letters', source.page, 'shelf');
+  return { text: fence === undefined ? content : fencedExportPart(content, fence), sha256: pageComparisonSha256(content) };
+}
+
+/** A fence selector matches its whole info string and returns only the lines inside that fence. */
+function fencedExportPart(content: string, label: string): string {
+  if (!label.trim() || /[\x00-\x1F]/.test(label)) refuse('Name one fenced part by its exact label.');
+  const lines = toLines(removeFrontmatter(content));
+  let text: string | undefined;
+  for (let start = 0; start < lines.length; start++) {
+    const opening = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/.exec(lines[start]!);
+    if (!opening) continue;
+    const marker = opening[1]!;
+    const matches = opening[2]!.trim() === label;
+    const closing = new RegExp(`^[ ]{0,3}${marker[0]}{${marker.length},}[ \\t]*$`);
+    let end = start + 1;
+    while (end < lines.length && !closing.test(lines[end]!)) end++;
+    if (matches) {
+      if (end === lines.length) refuse(`Fenced part '${label}' is not closed.`);
+      if (text !== undefined) refuse(`Fenced part '${label}' appears more than once.`);
+      text = lines.slice(start + 1, end).map(line => line + '\n').join('');
+    }
+    start = end;
+  }
+  if (text === undefined) refuse(`Fenced part '${label}' was not found.`);
+  return text;
 }
 
 /** List canonical names in this already-open Book, without reading a substitute page. */
@@ -1048,7 +1145,20 @@ async function answerReaderToolText(context: ReaderContext, tool: string, args: 
     case 'read_open_project_page': {
       const section = sectionArgument(args.optional('section'));
       const hashOnly = hashOnlyArgument(args.optional('hash_only'));
-      return pageAnswer((await readSharedProjectPage(context, args.required('slug'), args.required('page'))).content, section, hashOnly);
+      const part = args.optional('part');
+      const slug = args.required('slug');
+      const page = args.required('page');
+      if (part === null || part === undefined) {
+        return pageAnswer((await readSharedProjectPage(context, slug, page)).content, section, hashOnly);
+      }
+      if (typeof part !== 'string' || !part.trim() || /[\x00-\x1F]/.test(part)) {
+        refuse('part must be the exact label of a Kickoff part.');
+      }
+      if (section !== null || hashOnly) refuse('part cannot be combined with section or hash_only.');
+      if (!/^kickoffs\/[^/]+$/.test(projectPageArgument(projectSlugArgument(slug), page))) {
+        refuse('part selects a label on a Project Kickoff page under kickoffs/.');
+      }
+      return kickoffPartAnswer((await readSharedProjectPage(context, slug, page)).content, part);
     }
     case 'read_open_project_briefing': {
       // THE BRIEFING CARRIES THE HUB'S LIVE STATE (kickoffs/s213 row 27, s213-r5 row 5): today's briefing, then `hub

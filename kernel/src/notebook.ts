@@ -28,6 +28,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { createHash } from 'node:crypto';
 import type { PsJsonValue } from './psjson.ts';
 import { psConvertToJson } from './psjson.ts';
 import { writeAtomicText } from './fsx.ts';
@@ -238,6 +239,149 @@ export interface RenderResult<T> {
   commit_result: T | null;
 }
 
+// --- Growth: one reading the displays share (notebook-growth-notebook) --------------------------------
+
+type NotebookObservation = { date: string; bytes: number; article_count: number };
+export type NotebookGrowthReading = {
+  bytes: number;
+  article_count: number;
+  oldest_article_days: number | null;
+  growth: { since: string; bytes: number; article_count: number } | null;
+};
+const DAY_MS = 86_400_000;
+
+/**
+ * The root's Markdown articles, counted as the Desk counts them (`kernel/src/desk.ts`, `countMarkdownArticles` and its
+ * standalone count): every `.md` file but the root's own index at the top and each topic's `_index.md` below it.
+ * Symbolic links are not followed. An unreadable folder throws, for the caller to report.
+ */
+function notebookArticles(root: string): { bytes: number; article_count: number; oldest: number | null } {
+  let bytes = 0, article_count = 0, oldest: number | null = null;
+  const walk = (folder: string, top: boolean): void => {
+    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+      const file = path.join(folder, entry.name);
+      if (entry.isDirectory()) walk(file, false);
+      else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md') && entry.name !== (top ? SEAT_INDEX_NAME : '_index.md')) {
+        const stat = fs.lstatSync(file);
+        bytes += stat.size;
+        article_count++;
+        oldest = Math.min(oldest ?? stat.mtimeMs, stat.mtimeMs);
+      }
+    }
+  };
+  if (fs.existsSync(root) && fs.lstatSync(root).isDirectory()) walk(root, true);
+  return { bytes, article_count, oldest };
+}
+
+/**
+ * Where a root's observations live: `internal/notebook-growth/`, one file per seat named by a hash of its seat_id (a
+ * rename keeps the history), or `shared.json` for the legacy shared Notebook. Null for a seat with no registry row, for
+ * a folder on the way that is not a real directory, and for a history that is not a regular file, so nothing is read or
+ * written through a link.
+ */
+function notebookObservationPath(scope: NotebookScope): string | null {
+  let name = 'shared';
+  if (scope.layout !== 'legacy') {
+    const id = readSeatRegistry(path.join(scope.workspace, '.claude')).find((row) => row.seat === scope.seat)?.seatId;
+    if (!id) return null;
+    name = 'seat-' + createHash('sha256').update(id).digest('hex');
+  }
+  // lstat, never exists: a dangling link is still a link, and is refused like any other.
+  let folder = scope.workspace;
+  for (const part of ['internal', 'notebook-growth']) {
+    folder = path.join(folder, part);
+    const stat = fs.lstatSync(folder, { throwIfNoEntry: false });
+    if (stat !== undefined && !stat.isDirectory()) return null;
+  }
+  const file = path.join(folder, name + '.json');
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  return stat !== undefined && !stat.isFile() ? null : file;
+}
+
+/**
+ * The history's rows. An absent file is no rows, and so is one that does not parse, which the next write replaces. A
+ * file that cannot be read throws, so its rows are never mistaken for none and written over.
+ */
+function readNotebookObservations(file: string | null): NotebookObservation[] {
+  if (file === null || fs.lstatSync(file, { throwIfNoEntry: false }) === undefined) return [];
+  const text = fs.readFileSync(file, 'utf8');
+  try {
+    const values: unknown = JSON.parse(text);
+    if (!Array.isArray(values)) return [];
+    return values.filter((row): row is NotebookObservation =>
+      row !== null && typeof row === 'object' && typeof row.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(row.date) &&
+      Number.isFinite(Date.parse(row.date)) && Number.isSafeInteger(row.bytes) && row.bytes >= 0 &&
+      Number.isSafeInteger(row.article_count) && row.article_count >= 0);
+  } catch { return []; }
+}
+
+/** The newest observation from a UTC date before `date`, or undefined. */
+function earlierObservation(rows: NotebookObservation[], date: string): NotebookObservation | undefined {
+  return rows.filter((row) => row.date < date).sort((a, b) => b.date.localeCompare(a.date))[0];
+}
+
+/**
+ * THE SHARED NOTEBOOK READING: the root's articles and bytes now, the age of its oldest article by modification time,
+ * and the change since the newest observation from an earlier UTC day. It reads and never writes, so a doctor or a
+ * display that draws it changes nothing; observations are recorded only by a committed Notebook write. An unreadable
+ * folder under the root throws, for the caller to report.
+ */
+export function readNotebookGrowth(scope: NotebookScope, now = new Date()): NotebookGrowthReading {
+  const { bytes, article_count, oldest } = notebookArticles(scope.root);
+  let previous: NotebookObservation | undefined;
+  try {
+    previous = earlierObservation(readNotebookObservations(notebookObservationPath(scope)), now.toISOString().slice(0, 10));
+  } catch { /* An unreadable history leaves the current measurement readable, with no growth to compare. */ }
+  return {
+    bytes, article_count,
+    oldest_article_days: oldest === null ? null : Math.max(0, Math.floor((now.getTime() - oldest) / DAY_MS)),
+    growth: previous ? { since: previous.date, bytes: bytes - previous.bytes, article_count: article_count - previous.article_count } : null,
+  };
+}
+
+/**
+ * THE DAY'S FIRST WRITE THAT ADDS A TOPIC IS OBSERVED, AS IT FOUND THE NOTEBOOK. Measured under the root's render lock
+ * before the write commits, and recorded only once it has committed, added a topic without taking anything away and
+ * rendered its index, so a refused write, and a Reset, record nothing. The
+ * reading is of the Notebook before the write, so if the caller later rolls the write back, the row left behind is
+ * still a true reading of the Notebook as it then stands. Later writes the same day record nothing more. The file
+ * keeps the newest earlier day beside today: two rows at most. Advisory: no failure here fails the write.
+ */
+function pendingObservation(scope: NotebookScope, now = new Date()): { file: string; text: string } | null {
+  try {
+    const file = notebookObservationPath(scope);
+    if (file === null) return null;
+    const date = now.toISOString().slice(0, 10), rows = readNotebookObservations(file);
+    if (rows.some((row) => row.date === date)) return null;
+    const { bytes, article_count } = notebookArticles(scope.root);
+    const previous = earlierObservation(rows, date);
+    return { file, text: JSON.stringify([...(previous ? [previous] : []), { date, bytes, article_count }]) + '\n' };
+  } catch { return null; }
+}
+
+/** The root's entries, each name with a trailing `/` for a folder, or none when the root cannot be listed. */
+function rootEntries(root: string): Set<string> {
+  try { return new Set(fs.readdirSync(root, { withFileTypes: true }).map((entry) => entry.name + (entry.isDirectory() ? '/' : ''))); }
+  catch { return new Set(); }
+}
+
+/**
+ * A write that ADDED A TOPIC AND TOOK NOTHING AWAY: every entry of the root is still there and a folder is new. A
+ * Reset always takes a topic or a loose page away, so it never qualifies, even if another process adds a folder
+ * while it runs.
+ */
+function addedATopic(before: Set<string>, after: Set<string>): boolean {
+  return [...before].every((name) => after.has(name)) && [...after].some((name) => name.endsWith('/') && !before.has(name));
+}
+
+function recordObservation(pending: { file: string; text: string } | null): void {
+  if (pending === null) return;
+  try {
+    fs.mkdirSync(path.dirname(pending.file), { recursive: true });
+    writeAtomicText(pending.file, pending.text);
+  } catch { /* An observation is advisory; the write and its index are already complete. */ }
+}
+
 /**
  * THE CRITICAL SECTION. Commit a visibility or H1 change and re-render the root's index. Everything
  * expensive happens before this is called; the commit is the caller's final, cheap act of making its
@@ -252,6 +396,7 @@ export function invokeNotebookRender<T>(scope: NotebookScope, commit?: () => T, 
   const masterPath = path.join(notebookRoot, SEAT_INDEX_NAME);
   const lock = enterBookLock(scope.workspace, notebookRenderLockRoot(scope), timeoutSeconds);
   try {
+    const observation = commit ? pendingObservation(scope) : null, entriesBefore = observation ? rootEntries(notebookRoot) : null;
     const committed = commit ? commit() : null;
     if (!fs.existsSync(notebookRoot)) fs.mkdirSync(notebookRoot, { recursive: true });
     let text: string;
@@ -269,6 +414,12 @@ export function invokeNotebookRender<T>(scope: NotebookScope, commit?: () => T, 
     }
     writeAtomicText(masterPath, text);
     if (readStrictUtf8(masterPath) !== text) throw new Error('The rendered Notebook master index failed readback verification.');
+    // A WRITE THAT ADDS A TOPIC IS OBSERVED, A DRAWING IS NOT (notebook-growth-notebook): only a committed write here
+    // that added a topic folder and took nothing away records a growth observation (pendingObservation, addedATopic). A
+    // plain render (`notebook render`, a migration step and its rollback, a seat rename, an undo) writes the index and
+    // nothing else, so a rolled-back migration leaves every byte as it was; and a Reset, which takes topics away, writes
+    // no internal/ record but its quarantine and journal (CONTEXT.md, Reset).
+    if (entriesBefore !== null && addedATopic(entriesBefore, rootEntries(notebookRoot))) recordObservation(observation);
     return {
       master_index_path: `${scope.relative}/_master-index.md`,
       topic_count: (text.match(/^- \[\[/gm) ?? []).length,

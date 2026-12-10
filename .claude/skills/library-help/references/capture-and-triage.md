@@ -243,6 +243,16 @@ note filed any other way is a second step. Take it in the same turn:
   that serves it is upgraded (or from one `library init <folder>`), and `library doctor` warns until then. `library shelf new <slug> --capture
   --letters` makes another Book that takes letters.
 
+**Finding letters you closed.** With the `letters` Book open, list this seat's closed letters:
+
+```
+deskpost letters list --closed
+deskpost letters list --closed --since 2026-10-02
+```
+
+Use `--since <date or timestamp>` to show letters closed at or after that time. `--since` needs
+`--closed`. The `--closed` and `--sent` flags can't be combined.
+
 A `review` note stays on disk as the record. Deleting one is `discard`, with its preview and one yes.
 
 **Tidying closed notes out of the way.** `library shelf tidy <slug>` moves every `done` note whose
@@ -313,7 +323,7 @@ so whoever reads it verifies it against the code before acting. It licenses an i
 it is never a task. Reading one means opening `reports` on the Desk, like any other Shelf Book.
 Triage reaches it as `source: "holding"` with `source_slug: "reports"` (the slug defaults to `holding`),
 for example `{"kind":"review","source":"holding","source_slug":"reports","source_match":"<title>"}`.
-Full design: [cross-seat reports](https://github.com/eKioga/deskpost/blob/v1.7.8/docs/cross-seat-reports.md).
+Full design: [cross-seat reports](https://github.com/eKioga/deskpost/blob/v1.7.9/docs/cross-seat-reports.md).
 
 ## Reports across Libraries
 

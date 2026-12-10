@@ -184,6 +184,10 @@
       "kernel/src/basicmemory.ts",
       "kernel/src/bmconnection.ts"
     ],
+    "1255": [
+      "kernel/src/reader.ts",
+      "kernel/src/mcpserve.ts"
+    ],
     "1397": [
       "kernel/src/basicmemory.ts",
       "kernel/src/bmconnection.ts",

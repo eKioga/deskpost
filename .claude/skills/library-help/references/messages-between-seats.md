@@ -69,21 +69,21 @@ message that names the letter and gives the recipient nothing else to act on.
   or use the capture's `recipient_message_name`. Send one message with `SendMessage` and the first line
   `From <seat>: a letter for you, letters notes/<page>`. A `not yet named` receipt means the open
   session has had no prompt. Check its name again on your next turn.
-- **To or from a Codex seat in Orca.** Use Orca mail. Run
-  `orca terminal list --json`. Keep only terminals whose `worktreePath` matches the recipient's
-  Library folder. A missing or different `worktreePath` rules out the terminal. Apply the same
-  filter to a saved handle or one named by a ring back. Then run
-  `orca terminal read --terminal <handle> --screen` on the remaining terminals with an agent.
-  Use the handle only if exactly one screen identifies the recipient seat. The terminal title
-  gives only the conversation topic. If you cannot identify a single recipient, leave the letter
-  on the Desk without ringing. Otherwise send the ring with:
+- **To or from a Codex seat in Orca.** Use Orca mail. Match the recipient's Library folder to
+  `worktreePath` in `orca terminal list --json` and use only those terminals and their `tabId` values.
+  From `orca agent list --json`, find the single terminal agent in those tabs whose agent entry title
+  equals the seat name. Split its `paneKey` at the colon into `tabId` and `leafId` and use the
+  `handle` of the single terminal in that Library matching both IDs. Never pick a terminal by title
+  or screen text, because a Desk pane can show the seat's name. Apply the same lookup to a saved
+  handle or a ring back. If either match is missing or ambiguous, leave the letter on the Desk.
+  With one matching handle, send the ring with:
 
   ```
   orca orchestration send --to <handle> --subject "From <seat>: a letter for you" --body "From <seat>: a letter for you, letters notes/<page>" --type question
   ```
 
-A Codex writer's capture returns a `relay_line` for a held Claude seat. It asks you to put it in your
-reply for Eric. Use that line if Orca mail cannot reach the recipient.
+A Codex writer's capture returns a `relay_line` for a held Claude seat. Ring through Orca first. Put the
+relay line in your reply for Eric only if the Orca ring fails or has no route.
 
 For a closed seat or a seat whose session has no ring route, the letter waits for the launcher's first
 prompt or the Desk's letters line.

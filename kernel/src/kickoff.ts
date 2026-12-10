@@ -7,6 +7,8 @@
  * locked window and the Postbox's outbox owns every retry), written by capture's LITERAL ROUTE: no `{now}` or `{today}`
  * filled, no heading put in front, nothing trimmed that the envelope does not already drop. A second send of the same
  * Kickoff bytes to the same seat finds the letter it wrote and resumes its delivery instead of writing another.
+ * `--supersedes <old id>` (kickoffs/s272 row 1, kickoff-send-supersedes) names, in the envelope, the earlier Kickoff this
+ * one replaces: capture's `--library` path takes no `--supersedes` (it closes a note here), so the envelope carries it.
  *
  * RECEIVE is one durable record (`internal/kickoffs/<id>.json`, the intent record's shape) with three stages, each
  * checking its own proof before it acts, so a retry after an interruption makes no second page or pointer:
@@ -15,7 +17,10 @@
  *   pointer  `- [ ] Run <id>: [[projects/<hub>/kickoffs/<id>]] (r<n>, sha256 `<hex>`, from <card>)` at the end of
  *            `## Next` (a dev Hub queues up to three; kickoffs/s213 row 4), appended only when the
  *            link is absent, under the plan id of the page as checked, so a page that changed after the check refuses;
- *            the stage is done only after a fresh read sees exactly one pointer;
+ *            the stage is done only after a fresh read sees exactly one pointer; a follow-up that supersedes an earlier
+ *            Kickoff ticks that one's unticked `Run <old id>:` pointer in the same plan (`hub edit --supersedes`), so the
+ *            tick and the new pointer are one write and a retry finds both done; a missing or doubled old pointer refuses
+ *            before the page, and one already ticked is left as it is;
  *   close    the letter closed, last, after the page and the pointer are both verified on disk.
  *
  * Before any of them, a letter the Postbox filed `postbox_damaged` or `stale_delivery`, or whose `for_seat_id` is not
@@ -29,6 +34,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { captureVerb, lettersCloseVerb } from './capture.ts';
+import { noteKickoffReceive } from './checkpoint.ts';
 import { readSeatRegistry } from './desk.ts';
 import { writeAtomicText } from './fsx.ts';
 import { fencedLineMask, hubEdit, nextShownLines, toLines } from './hubedit.ts';
@@ -85,7 +91,7 @@ function kickoffId(word: string, prefix: string, verb: string): string {
 
 // --- send ----------------------------------------------------------------------------------------------------------
 
-export interface SendOptions { page: string; library: string; forSeat: string; preflightReceipt?: string }
+export interface SendOptions { page: string; library: string; forSeat: string; preflightReceipt?: string; supersedes?: string }
 
 export function kickoffSend(options: SendOptions, workspace: string): Record<string, PsJsonValue> {
   const id = kickoffId(options.page, 'kickoffs', 'send');
@@ -94,7 +100,11 @@ export function kickoffSend(options: SendOptions, workspace: string): Record<str
   const { seat, hub } = seatAndHub(workspace, 'send');
   const file = path.join(workspace, 'collection', 'projects', hub, 'kickoffs', `${id}.md`);
   if (!fs.existsSync(file) || !fs.statSync(file).isFile()) refuse(`There is no page projects/${hub}/kickoffs/${id} on this seat's Hub. Nothing was sent.`);
-  const envelope = buildEnvelope(id, fs.readFileSync(file, 'utf8'));
+  const supersedes = options.supersedes === undefined ? undefined : options.supersedes.trim().replace(/^kickoffs\//, '');
+  if (supersedes !== undefined && !supersedes) refuse('--supersedes names the earlier Kickoff this one replaces, by its id: --supersedes <old id>. Nothing was sent.');
+  let envelope: ReturnType<typeof buildEnvelope>;
+  try { envelope = buildEnvelope(id, fs.readFileSync(file, 'utf8'), supersedes); }
+  catch (error) { refuse(`${(error as Error).message} Nothing was sent.`); }
   if (envelope.bytes > KICKOFF_SIZE_LIMIT) {
     refuse(`projects/${hub}/kickoffs/${id} is ${envelope.bytes} bytes, over the ${KICKOFF_SIZE_LIMIT} bytes a letter is proven to carry to another office. Nothing was sent.`);
   }
@@ -107,6 +117,7 @@ export function kickoffSend(options: SendOptions, workspace: string): Record<str
     envelope_sha256: envelope.sha256,
     bytes: envelope.bytes,
     size_limit: KICKOFF_SIZE_LIMIT,
+    ...(supersedes === undefined ? {} : { supersedes }),
   };
 
   // THE LETTER ALREADY WRITTEN FOR THESE BYTES, if a send was interrupted: its delivery is resumed, never written twice.
@@ -160,6 +171,8 @@ interface ReceiveRecord {
   from_library_card: string;
   /** The sending Library's id as the letter names it (kickoffs/s167 row 2): what the letter says, not a verified sender. */
   from_library_id?: string;
+  /** The earlier Kickoff the envelope says this one supersedes (kickoffs/s272 row 1), when it names one. */
+  supersedes?: string;
   identities: { pages: string[]; letter: string };
   stages: { name: StageName; state: 'pending' | 'done'; proof: string | null }[];
   created_utc: string;
@@ -298,6 +311,7 @@ export async function kickoffReceive(options: { letter: string }, workspace: str
   // THE HASH FIRST: a payload that is not the one sent is refused before anything is written.
   const envelope = parseEnvelope(keptBody(letterText));
   const id = envelope.id;
+  const supersedes = envelope.supersedes;
   const card = fields.get('from_library_card') ?? '';
   const libraryId = fields.get('from_library_id') ?? '';
   const link = `[[projects/${hub}/kickoffs/${id}]]`;
@@ -307,15 +321,35 @@ export async function kickoffReceive(options: { letter: string }, workspace: str
   const pagePath = `projects/${hub}/kickoffs/${id}`;
   const pageFile = path.join(workspace, 'collection', 'projects', hub, 'kickoffs', `${id}.md`);
 
+  // THE POINTER IT SUPERSEDES (kickoffs/s272 row 1): `Run <old id>:` in `## Next`, ticked or not. Exactly one is needed,
+  // judged before the receive record is made, so a refused follow-up sent again with the right id is no other letter's;
+  // an unticked one is ticked by the same plan that adds the new pointer, and one already ticked is left as it is.
+  const oldKey = supersedes === undefined ? null : `Run ${supersedes}:`;
+  // A Run pointer to that Kickoff's own page, as `hub edit --supersedes` reads one (a Kickoff id is lowercase letters,
+  // digits and hyphens, so it needs no escaping); its first part, the key and the link, is what the fallback tick matches.
+  const oldPointer = new RegExp(`^- \\[ \\] (${oldKey} \\[\\[projects/[^\\]/]+/kickoffs/${supersedes}(?:\\|[^\\]]*)?\\]\\])`);
+  const oldLines = (): string[] => oldKey === null ? [] : (nextLines(fs.readFileSync(path.join(workspace, 'collection', 'projects', hub, '_project.md'), 'utf8')) ?? [])
+    .filter((line) => oldPointer.test(unticked(line).trim()));
+  const judgeOld = (): 'none' | 'tick' | 'ticked' => {
+    if (oldKey === null) return 'none';
+    const lines = oldLines();
+    if (lines.length === 0) {
+      refuse(`${letter} carries the Kickoff ${id} as superseding ${supersedes}, but ## Next on projects/${hub}/_project holds no ${oldKey} pointer to tick. Ask the sender to send ${id} again with the right --supersedes id, or without it. Nothing was written.`);
+    }
+    if (lines.length > 1) refuse(`## Next on projects/${hub}/_project names ${oldKey} ${lines.length} times: ${lines.join(' | ')}. Nothing was written.`);
+    return /^\s*- \[ \]/.test(lines[0]!) ? 'tick' : 'ticked';
+  };
+  const oldTicked = (): boolean => oldKey === null || (oldLines().length === 1 && /^\s*- \[[xX]\]/.test(oldLines()[0]!));
   const file = recordFile(workspace, id);
   let record: ReceiveRecord;
   if (fs.existsSync(file)) {
     record = JSON.parse(fs.readFileSync(file, 'utf8')) as ReceiveRecord;
-    if (record.letter !== letter || record.sha256 !== envelope.sha256 || record.hub !== hub) {
+    if (record.letter !== letter || record.sha256 !== envelope.sha256 || record.hub !== hub || record.supersedes !== supersedes) {
       refuse(`internal/kickoffs/${id}.json records the Kickoff ${id} from ${record.letter} (sha256 ${record.sha256}) on projects/${record.hub}, not ${letter} (sha256 ${envelope.sha256}) on projects/${hub}. Nothing was written.`);
     }
   } else {
     if (fields.get('review') !== 'pending') refuse(`${letter} is already closed, and no receive of it is recorded here. Nothing was written.`);
+    judgeOld();
     record = {
       schema: 1,
       kind: 'kickoff-receive',
@@ -326,6 +360,7 @@ export async function kickoffReceive(options: { letter: string }, workspace: str
       bytes: envelope.bytes,
       from_library_card: card,
       from_library_id: libraryId,
+      ...(supersedes === undefined ? {} : { supersedes }),
       identities: { pages: [pagePath], letter },
       stages: [{ name: 'page', state: 'pending', proof: null }, { name: 'pointer', state: 'pending', proof: null }, { name: 'close', state: 'pending', proof: null }],
       created_utc: utcSeconds(),
@@ -337,13 +372,20 @@ export async function kickoffReceive(options: { letter: string }, workspace: str
   const done = (name: StageName): boolean => record.stages.find((row) => row.name === name)!.state === 'done';
   const pageMatches = (): boolean => fs.existsSync(pageFile) && pageComparisonSha256(fs.readFileSync(pageFile, 'utf8')) === envelope.sha256;
   const stagesRun: string[] = [];
+  const noteAttempt = (outcome: 'refused' | 'completed') =>
+    noteKickoffReceive(workspace, seat, seatId, letter, hub, envelope.sha256, outcome);
+  const pointerMatches = (): boolean => {
+    const lines = pointerLines(workspace, hub, link);
+    return lines.length === 1 && unticked(lines[0]!) === pointer;
+  };
   const judge = (lines: string[]): 'absent' | 'present' => {
     if (lines.length === 0) return 'absent';
     if (lines.length > 1) refuse(`## Next on projects/${hub}/_project names ${link} ${lines.length} times: ${lines.join(' | ')}. Nothing was written.`);
     if (unticked(lines[0]!) !== pointer) refuse(`## Next on projects/${hub}/_project already names ${link} with other text: ${lines[0]}. It was not changed.`);
     return 'present';
   };
-  const pointerArgs = [`projects/${hub}`, '--mode', 'append-section', '--section', 'Next', '--content', pointer];
+  const pointerArgs = (): string[] => [`projects/${hub}`, '--mode', 'append-section', '--section', 'Next', '--content', pointer,
+    ...(judgeOld() === 'tick' ? ['--supersedes', oldKey!] : [])];
 
   // THE POINTER'S REFUSALS BEFORE THE PAGE (kickoffs/s198 row 1): a pointer the stage would refuse (the same link with
   // other text, or a Run line over `hub edit`'s pending cap: one, or three on a dev Hub, appended last; kickoffs/s213
@@ -353,11 +395,14 @@ export async function kickoffReceive(options: { letter: string }, workspace: str
   const pointerEdit = async (args: string[]): ReturnType<typeof hubEdit> => {
     try { return await hubEdit(args, workspace); } catch (error) {
       const message = (error as Error).message ?? '';
+      if (/^## Next (?:holds one pending Run pointer|on a dev Hub holds at most three pending Run pointers), and this edit would leave /.test(message)) {
+        noteAttempt('refused');
+      }
       if (/pending Run pointer/.test(message)) refuse(`${message} Then run deskpost kickoff receive ${letter} again.`);
       throw error;
     }
   };
-  if (!done('pointer') && judge(pointerLines(workspace, hub, link)) === 'absent') await pointerEdit([...pointerArgs, '--preflight']);
+  if (!done('pointer') && judge(pointerLines(workspace, hub, link)) === 'absent') await pointerEdit([...pointerArgs(), '--preflight']);
 
   if (!done('page')) {
     if (fs.existsSync(pageFile)) {
@@ -376,7 +421,7 @@ export async function kickoffReceive(options: { letter: string }, workspace: str
     if (judge(pointerLines(workspace, hub, link)) === 'absent') {
       // THE CHECK AND THE APPEND BOUND TOGETHER: the preflight's plan id is over the page this check reads, and the apply
       // refuses a page that changed after it, so no other writer's pointer slips in between.
-      const args = pointerArgs;
+      const args = pointerArgs();
       const preview = await pointerEdit([...args, '--preflight']);
       const pageNow = fs.readFileSync(path.join(workspace, 'collection', 'projects', hub, '_project.md'), 'utf8');
       if (pageComparisonSha256(pageNow) !== preview['current_sha256']) refuse(`projects/${hub}/_project changed while the pointer was being planned. Run deskpost kickoff receive ${letter} again.`);
@@ -385,25 +430,56 @@ export async function kickoffReceive(options: { letter: string }, workspace: str
         fault('pointer-write');
       }
     }
+    // THE OLD POINTER TICKED BEFORE THE STAGE IS DONE: when the new pointer was already there (another writer added it
+    // between this receive's reads), the old one is ticked by its own check-item plan, bound to the page as checked and
+    // matched by its key and link. A tick that cannot be made, or lands elsewhere, leaves the command that makes it by hand.
+    let tickProblem = '';
+    if (!oldTicked() && judgeOld() === 'tick') {
+      const tickArgs = [`projects/${hub}`, '--mode', 'check-item', '--section', 'Next', '--match-text', oldPointer.exec(unticked(oldLines()[0]!).trim())![1]!];
+      try {
+        const tickPlan = await hubEdit([...tickArgs, '--preflight'], workspace);
+        await hubEdit([...tickArgs, '--plan-id', String(tickPlan['plan_id'])], workspace);
+      } catch (error) {
+        tickProblem = ` (${(error as Error).message})`;
+      }
+    }
+    if (!oldTicked()) {
+      refuse(`## Next on projects/${hub}/_project still holds ${oldKey} unticked beside ${id}'s pointer${tickProblem}. Tick it (deskpost hub edit ${hub} --mode check-item --section Next --match-text "${oldKey}"), then run deskpost kickoff receive ${letter} again.`);
+    }
+    // THE STAGE IS DONE ON A READ TAKEN AFTER EVERY WRITE IT MADE.
     const seen = pointerLines(workspace, hub, link);
     if (seen.length !== 1 || unticked(seen[0]!) !== pointer) refuse(`## Next on projects/${hub}/_project does not hold exactly the one pointer ${pointer}.`);
-    complete(workspace, record, 'pointer', seen[0]!);
+    complete(workspace, record, 'pointer', oldKey === null ? seen[0]! : `${seen[0]!} | ${oldLines()[0]!.trim()}`);
     stagesRun.push('pointer');
   }
 
   if (!done('close')) {
     // BOTH ON DISK FIRST: the letter is the last thing to change.
     if (!pageMatches()) refuse(`${pagePath} no longer hashes to ${envelope.sha256}, so ${letter} was left open.`);
-    if (pointerLines(workspace, hub, link).length !== 1) refuse(`## Next on projects/${hub}/_project no longer holds the one pointer, so ${letter} was left open.`);
+    if (!pointerMatches()) refuse(`## Next on projects/${hub}/_project no longer holds the one pointer, so ${letter} was left open.`);
+    if (!oldTicked()) refuse(`## Next on projects/${hub}/_project no longer holds ${oldKey} ticked, so ${letter} was left open.`);
     const now = noteFrontmatter(fs.readFileSync(letterFile, 'utf8'));
     if (now.get('review') !== 'done') {
       const closed = lettersCloseVerb([letter, '--note', `kickoff receive: ${pagePath} written and its Run pointer added`], workspace);
-      if (closed.refusal !== null) refuse(closed.refusal);
+      if (closed.refusal !== null) {
+        // A failed rollback can leave Book changes that even a later receive cannot verify.
+        if (!closed.refusal.includes('. Rollback: FAILED:')) noteAttempt('refused');
+        refuse(closed.refusal);
+      }
     }
     complete(workspace, record, 'close', `${letter} review: done`);
     stagesRun.push('close');
   }
 
+  if (stagesRun.length) {
+    const closedText = fs.readFileSync(letterFile, 'utf8');
+    const closedFields = noteFrontmatter(closedText);
+    if (!pageMatches() || !pointerMatches() || !oldTicked() || closedFields.get('review') !== 'done' ||
+        closedFields.get('for_seat_id') !== seatId || keptBody(closedText) !== keptBody(letterText)) {
+      refuse(`Could not verify the received Kickoff ${pagePath}, its Run pointer${oldKey === null ? '' : `, the ticked ${oldKey} pointer`} and the close of ${letter}.`);
+    }
+    noteAttempt('completed');
+  }
   return {
     schema: 1,
     operation: 'Receive a Kickoff',
@@ -412,6 +488,7 @@ export async function kickoffReceive(options: { letter: string }, workspace: str
     sha256: envelope.sha256,
     bytes: envelope.bytes,
     pointer,
+    ...(oldKey === null ? {} : { supersedes: supersedes!, superseded_pointer: oldLines()[0]?.trim() ?? null }),
     letter,
     from_library_card: card || null,
     from_library_id: libraryId || null,

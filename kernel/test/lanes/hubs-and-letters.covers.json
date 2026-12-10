@@ -208,7 +208,9 @@
       "kernel/src/desk.ts"
     ],
     "1466": [
-      "kernel/src/meanwhile.ts"
+      "kernel/src/dashboard.ts",
+      "kernel/src/meanwhile.ts",
+      "kernel/src/needsyou.ts"
     ],
     "1467": [
       "kernel/src/capture.ts"

@@ -85,7 +85,7 @@ export function parseReportsLine(answer: string, fence: CheckpointKind = 'closeo
   }
   return null;
 }
-const WAITS_NOTE = /(?<!\b(?:what|which|that) )\bwait(?:s|ing)? (?:for|on) (?:(?:eric'?s?|your) (?:yes|approval|ok|answer|decision|sign-off)\b|approval\b|eric\b(?!'?s\b))|\b(?:needs|pending|until|awaiting|awaits) (?:your|eric'?s) (?:yes|approval|ok)\b/i;
+const WAITS_NOTE = /(?<!\b(?:what|which|that|nothing) )\bwait(?:s|ing)? (?:for|on) (?:(?:eric'?s?|your) (?:yes|approval|ok|answer|decision|sign-off)\b|approval\b|eric\b(?!'?s\b))|\b(?:needs|pending|until|awaiting|awaits) (?:your|eric'?s) (?:yes|approval|ok)\b/i;
 export function isWaiting(v: Verdict): boolean { return v.verdict === 'waits for eric' || WAITS_NOTE.test(v.detail); }
 
 /** Consumes exactly one pending request; a wrong identity leaves it available for cancellation. */
@@ -575,9 +575,22 @@ export type LedgerRecord = {
   targets?: CheckpointWrite[] | null; unattributed?: boolean;
   target?: string; settledJournal?: string;
   retryKey?: string; retryAfter?: number;
+  receiveAttempt?: { key: string; outcome: 'refused' | 'completed' };
 };
 export type LedgerRun = { workspace: string; record: LedgerRecord; receipts: unknown[];
   journalEvidence?: { paths: string[]; safeAtStart: boolean; writes: Map<string, boolean> } };
+let activeReceive: { run: LedgerRun; seatId: string } | null = null;
+
+/** Receive's shared recovery record cannot identify a CLI invocation. Bind evidence to its own ledger entry. */
+export function noteKickoffReceive(workspace: string, seat: string, seatId: string, letter: string, hub: string, digest: string,
+  outcome: 'refused' | 'completed'): void {
+  if (!activeReceive || activeReceive.seatId !== seatId) return;
+  const { run } = activeReceive;
+  if (run.workspace !== workspace || run.record.seat !== seat) return;
+  const { claude_session, codex_thread } = run.record;
+  run.record.receiveAttempt = { outcome, key: evidenceHash(JSON.stringify([seat, seatId, claude_session, codex_thread, letter, hub, digest])) };
+}
+
 const LEDGER_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
 function safeLedgerPath(workspace: string, components: string[]): string {
@@ -635,6 +648,7 @@ function replacementRetryKey(workspace: string, seatId: string, args: string[], 
 
 /** Failure is advisory only, including resolution failures before the verb has selected a Library. */
 export function startWriteLedger(argv: string[]): LedgerRun | null {
+  activeReceive = null;
   setJournalWriteNotes();
   try {
     const claude_session = process.env['CLAUDE_CODE_SESSION_ID'] || null, codex_thread = process.env['CODEX_THREAD_ID'] || null;
@@ -672,6 +686,7 @@ export function startWriteLedger(argv: string[]): LedgerRun | null {
     const journalEvidence = paths ? { paths, safeAtStart: canProbeJournalPaths(paths), writes: new Map<string, boolean>() } : undefined;
     const run: LedgerRun = { workspace, record, receipts: [], journalEvidence };
     appendLedger(run, record);
+    if (verb === 'kickoff' && action === 'receive' && seat?.id) activeReceive = { run, seatId: seat.id };
     setJournalWriteNotes(journalEvidence?.writes);
     return run;
   } catch { return null; }
@@ -772,7 +787,7 @@ function sharedSourcesWrites(r: JsonObject, at: number): CheckpointWrite[] {
 }
 
 /** Decodes the verb's emitted receipt, including compound receipts and undo/redo paths. */
-export function ledgerReceipt(value: unknown, at: number, command?: Pick<LedgerRecord, 'verb' | 'action'>): { written: boolean; targets: CheckpointWrite[] } {
+export function ledgerReceipt(value: unknown, at: number, command?: Pick<LedgerRecord, 'verb' | 'action' | 'receiveAttempt'>): { written: boolean; targets: CheckpointWrite[] } {
   const r = object(value);
   if (!r || r.written === false || r.preflight === true || r.error || r.refusal ||
     ['planned', 'preview', 'refused', 'failed', 'error', 'unchanged'].includes(String(r.status))) return { written: false, targets: [] };
@@ -785,12 +800,23 @@ export function ledgerReceipt(value: unknown, at: number, command?: Pick<LedgerR
     });
     return { written: receipts.some(receipt => receipt.written), targets: receipts.flatMap(receipt => receipt.targets) };
   }
+  if (command?.verb === 'kickoff' && command.action === 'receive' && r.status === 'already-received') {
+    return { written: false, targets: [] };
+  }
   const triage = triageWrites(r, at);
   const written = r.written === true || r.renamed === true || r.archive_complete === true || r.restored === true || r.created === true && Array.isArray(r.written) && r.written.length > 0 || r.verdict === 'written' || r.imported === true && Number(r.files_written) > 0 ||
     r.operation === 'Render the Notebook master index' && typeof r.master_index_path === 'string' ||
     r.publication_complete === true || Array.isArray(r.created_records) && r.created_records.length > 0 || Array.isArray(r.filed) && r.filed.length > 0 ||
     ['added', 'written', 'captured', 'closed', 'amended', 'undone', 'redone', 'withdrawn', 'sent', 'rendered', 'complete', 'completed', 'published', 'refreshed', 'restored', 'archived', 'removed', 'deleted', 'renamed', 'created', 'carried', 'recalled', 'described', 'stubbed', 'tidied', 'sent-pending', 'received'].includes(String(r.status));
   const targets = [...checkpointWrites(r, at), ...triage];
+  // A verified receive accounts for its page, Hub and letter, including stages recovered from an earlier attempt.
+  if (command?.receiveAttempt?.outcome === 'completed' && r.status === 'received' &&
+      typeof r.kickoff === 'string' && typeof r.letter === 'string') {
+    const hub = /^projects\/([a-z0-9-]+)\/kickoffs\//.exec(r.kickoff)?.[1];
+    if (hub) targets.push({ kind: 'hub', name: hub, page: '_project', at });
+    const letter = canonicalWrite('shelf/letters/wiki/' + r.letter, at);
+    if (letter) targets.push(letter);
+  }
   if (command?.verb === 'postbox' && command.action === 'check') targets.push(...postboxFilingWrites(r, at));
   if (command?.verb === 'shared' && command.action === 'upkeep') targets.push(...sharedUpkeepWrites(r, at));
   if (command?.verb === 'reset' && command.action === '') targets.push(...notebookResetWrites(r, at));
@@ -826,9 +852,13 @@ function refusedBeforeWriting(record: LedgerRecord, refusal: string): boolean {
     return refusal.startsWith("Nothing was written: the plan_id given is not this preview's. ") ||
       refusal.startsWith('Nothing was written: no upkeep grant from this Library names seat ');
   }
-  if (record.verb === 'capture') {
+  if (record.verb === 'kickoff' && record.action === 'receive') {
+    return /^There is no letter notes\/[a-z0-9][a-z0-9-]* in the letters Book\. Nothing was written\.$/.test(refusal);
+  }
+  if (record.verb === 'capture' && record.action === '') {
     const firstLine = refusal.split(/\r?\n/, 1)[0]!;
     return refusal === 'The note body is empty; nothing was captured.' ||
+      /^--answers names notes\/[^/\r\n]+, and Book 'letters' has no such note\. Nothing was captured\.$/.test(refusal) ||
       /^A clock time typed on line [1-9]\d* is refused: /.test(firstLine) ||
       firstLine.startsWith('The placeholder {seat} cannot be filled: ') ||
       firstLine.startsWith('The placeholder {git <ref>} cannot be filled: ') ||
@@ -877,10 +907,16 @@ export function finishWriteLedger(run: LedgerRun | null, exit: number, beforeDis
         }
       }
     }
-    appendLedger(run, { ...run.record, state, at: state === 'started' ? run.record.at : at, ...(retryAfter === undefined ? {} : { retryAfter }), ...(state === 'committed' ? { targets: targets.length ? targets : null,
+    const { receiveAttempt, ...record } = run.record;
+    const scopedReceive = (exit === 1 && state === 'started' && receiveAttempt?.outcome === 'refused') ||
+      (exit === 0 && state === 'committed' && receiveAttempt?.outcome === 'completed');
+    appendLedger(run, { ...record, ...(scopedReceive ? { receiveAttempt } : {}), state, at: state === 'started' ? run.record.at : at, ...(retryAfter === undefined ? {} : { retryAfter }), ...(state === 'committed' ? { targets: targets.length ? targets : null,
       ...(targets.length ? {} : { unattributed: true }) } : {}) });
   } catch { /* Ledger failures never become command failures. */ }
-  finally { clearJournalWriteNotes(run.journalEvidence?.writes); }
+  finally {
+    if (activeReceive?.run === run) activeReceive = null;
+    clearJournalWriteNotes(run.journalEvidence?.writes);
+  }
 }
 
 /** An exclusive claim also covers interrupted entries in other conversations. */
@@ -951,7 +987,7 @@ function completedLedgerJournal(workspace: string, record: LedgerRecord, until: 
 }
 
 export function readWriteLedger(workspace: string, conversation: string): {
-  ledger: 'readable' | 'unreadable'; entries: (LedgerRecord | (Omit<LedgerRecord, 'state'> & { state: 'uncertain' }))[];
+  ledger: 'readable' | 'unreadable'; entries: (LedgerRecord | (Omit<LedgerRecord, 'state'> & { state: 'uncertain' | 'recovered' }))[];
 } {
   try {
     const file = ledgerPath(workspace, conversation);
@@ -961,6 +997,9 @@ export function readWriteLedger(workspace: string, conversation: string): {
     fs.accessSync(probe, fs.constants.R_OK | fs.constants.W_OK);
     const latest = new Map<string, LedgerRecord>();
     const starts = new Map<string, number>();
+    const receiveStarts = new Map<string, number>(), receiveEnds = new Map<string, number>();
+    // A completion must start after the refusal was logged, even when two appends share a timestamp.
+    let position = 0;
     if (!fs.existsSync(file)) {
       // A non-directory ledger is a damaged store, not an empty conversation.
       const root = path.dirname(file);
@@ -975,12 +1014,26 @@ export function readWriteLedger(workspace: string, conversation: string): {
       if (typeof record.verb !== 'string' || typeof record.action !== 'string' ||
         record.targets != null && (!Array.isArray(record.targets) || !record.targets.every(target => target &&
           ['hub', 'book', 'report', 'notebook'].includes(target.kind) && typeof target.name === 'string' && typeof target.page === 'string' && Number.isFinite(target.at)))) throw Error('Damaged ledger targets.');
-      if (record.state === 'started' && !latest.has(record.entry)) starts.set(record.entry, record.at);
+      position += 1;
+      if (record.state === 'started' && !latest.has(record.entry)) {
+        starts.set(record.entry, record.at);
+        if (record.verb === 'kickoff' && record.action === 'receive' && !record.receiveAttempt) receiveStarts.set(record.entry, position);
+      }
+      if (record.receiveAttempt) receiveEnds.set(record.entry, position);
       latest.set(record.entry, record);
     }
     const used = new Set([...latest.values()].flatMap(record => record.settledJournal ? [record.settledJournal] : []));
-    const committedRetries = new Map<string, number>();
+    const committedRetries = new Map<string, number>(), completedReceives = new Map<string, number>();
     for (const record of latest.values()) {
+      if (record.verb === 'kickoff' && record.action === 'receive' && record.state === 'committed' &&
+          record.receiveAttempt?.outcome === 'completed' && /^[a-f0-9]{64}$/.test(record.receiveAttempt.key) &&
+          record.targets?.length && !record.unattributed) {
+        const started = receiveStarts.get(record.entry);
+        if (started !== undefined) {
+          const { key } = record.receiveAttempt;
+          completedReceives.set(key, Math.max(completedReceives.get(key) ?? 0, started));
+        }
+      }
       if (record.state === 'committed' && record.retryKey && record.targets?.length && !record.unattributed) {
         const started = starts.get(record.entry);
         if (started !== undefined) committedRetries.set(record.retryKey, Math.max(committedRetries.get(record.retryKey) ?? 0, started));
@@ -988,6 +1041,14 @@ export function readWriteLedger(workspace: string, conversation: string): {
     }
     const entries = [...latest.values()].map(record => {
       if (record.state !== 'started') return record;
+      if (record.verb === 'kickoff' && record.action === 'receive') {
+        const attempt = record.receiveAttempt;
+        if (attempt?.outcome === 'refused' && /^[a-f0-9]{64}$/.test(attempt.key) && receiveStarts.has(record.entry) &&
+            (completedReceives.get(attempt.key) ?? 0) > (receiveEnds.get(record.entry) ?? Infinity)) {
+          return { ...record, state: 'recovered' as const };
+        }
+        return { ...record, state: 'uncertain' as const };
+      }
       if (record.retryKey && record.retryAfter !== undefined && (committedRetries.get(record.retryKey) ?? 0) > record.retryAfter) {
         return { ...record, state: 'rolled-back' as const };
       }
@@ -1013,7 +1074,7 @@ export function checkpointLedger(state: CheckpointState, workspace: string): Che
   const writes = added.flatMap(entry => entry.targets ?? []);
   const gaps = read.ledger === 'unreadable' ? ['ledger: unreadable for this conversation.'] : read.entries
     .filter(entry => entry.state === 'uncertain' || entry.at >= (state.savedAt ?? 0) && (entry.unattributed || entry.state === 'committed' && !entry.targets?.length))
-    .map(entry => `ledger entry ${entry.entry}: ${entry.state === 'uncertain' ? 'uncertain' : 'unattributed target'} (${entry.verb} ${entry.action}).`);
+    .map(entry => `ledger entry ${entry.entry}: ${entry.state === 'uncertain' ? 'uncertain' : 'unattributed target'} (${entry.verb}${entry.action ? ` ${entry.action}` : ''}).`);
   return { ...state, tracking: state.tracking || read.entries.length > 0, writes: [...state.writes, ...writes], ledgerSeen: [...seen, ...added.map(entry => entry.entry)], ledgerGaps: gaps,
     closeout: writes.length && ['done', 'gaps', 'waits'].includes(state.closeout) ? 'stale' : state.closeout };
 }

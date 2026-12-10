@@ -302,7 +302,11 @@ instruction: the reader still decides whether to interrupt the builder.
 6. **Ring, then the reply.** (Decision, 2026-10-09) Right after its letter, the builder rings the open orchestrator. A Claude Code builder sends
    the message to the orchestrator's `message_name` when both seats use Claude Code. For a Codex recipient
    or a Codex builder, use Orca mail as [The doorbell](../.claude/skills/library-help/references/messages-between-seats.md#the-doorbell)
-   describes. The ring names the letter and the attempt page and gives the recipient nothing else to act on.
+   describes. Match the recipient's Library by `worktreePath` in the terminal list. In those Library tabs,
+   take the recipient agent's `orca agent list --json` entry by seat name and use its `paneKey`
+   (`tabId` and `leafId`) to find the terminal `handle`. Never pick a terminal by title or screen text,
+   because a Desk pane can show the seat's name. Leave the letter on the Desk if either match is missing
+   or ambiguous. The ring names the letter and the attempt page and gives the recipient nothing else to act on.
    Then the builder ends the reply with, in this order:
    - first, what only Eric can do (a typed yes, a release, a step on his machine), or "Nothing for you to do",
      and nothing else to do (Eric, 2026-11-09);
@@ -367,7 +371,8 @@ peer's messages behind its approval dialog, as above.
 `claude --name <seat>` (Step 0), so `ListAgents` lists `deskpost-dev` and `deskpost-lead` by name from the first
 prompt; a session resumed from before that names itself after its seat on its second prompt (1.2.6), keeping any name
 the reader gave it. The Desk records the name a seat answers to as its `message_name`. Until a session has a name it
-is listed under a placeholder (`deskpost-NN`) that cannot be tied to a seat. Use Orca mail to ring a Codex seat and to ring from a Codex seat in Orca.
+is listed under a placeholder (`deskpost-NN`) that cannot be tied to a seat. For rings to or from a Codex seat, use Orca mail with the
+Library and agent `paneKey` lookup in Close step 6.
 
 **The four rules.** (Eric, 2026-09-30) These apply to every Kickoff, whether or not it has a RULES heading:
 
@@ -664,7 +669,7 @@ only differences, and they come from the harness, not the role:
 
 | | Claude Code (`deskpost-dev`) | Codex (`deskpost-codex-dev`) |
 |---|---|---|
-| Messages | Follow CLOSE step 6. Ring through Claude Code messaging when both seats use Claude Code. Give Eric the paste line only if the ring fails or cannot be made. | Follow CLOSE step 6. Ring through Orca as [To or from a Codex seat in Orca](../.claude/skills/library-help/references/messages-between-seats.md#the-doorbell) describes. Give Eric the paste line only if the ring fails or cannot be made. |
+| Messages | Follow CLOSE step 6. Ring through Claude Code messaging when both seats use Claude Code. Give Eric the paste line only if the ring fails or cannot be made. | Follow CLOSE step 6. Ring through Orca as [To or from a Codex seat in Orca](../.claude/skills/library-help/references/messages-between-seats.md#the-doorbell) describes, matching the Library and agent `paneKey` as in CLOSE step 6. Give Eric the paste line only if the ring fails or cannot be made. |
 | Skills | `/name` | `$name` |
 | `## Run` agent line | `CLAUDE_PID` from its environment | `- Agent: unrecorded.` plus `- Harness: codex.` and `- Binding agent_pid:` (OPEN step 3) (Eric, 2026-10-11) |
 | Rules file | Claude Code loads the Library's `CLAUDE.md`, not the checkout's | Codex loads the Library's `AGENTS.md` and `~/.codex/AGENTS.md`, not the checkout's; OPEN step 0 covers both |

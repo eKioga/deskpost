@@ -29,7 +29,7 @@ The next milestones are listed below.
 
 ## Next
 
-**1.7.8 is released.** `deskpost needs-you` and the dashboard list a seat whose save or close-out stopped on a gap of its own apart from what needs you, as the seat's to fix, and a `deskpost` command whose note or title text names a Notebook path is no longer refused for it. Next are seats working from Webtop and the remaining work for builders sharing the gate.
+**1.7.9 is released.** `deskpost needs-you`, `deskpost kickoff status` and the dashboard's builder details name the office a Kickoff was sent to and say its run state there is unknown here, a "Show me around" tour ends by offering to retire its help seat so the next tour starts fresh, and `deskpost kickoff send --supersedes` names the Kickoff a new one replaces. Next are seats working from Webtop and the remaining work for builders sharing the gate.
 
 ### Libraries on more than one computer (plan signed off 2026-10-08)
 
@@ -133,7 +133,19 @@ Set aside on purpose, not planned, until real use calls for them again:
 
 ## Released
 
-### 1.7.8: Deskpost keeps a seat's own gaps out of what needs you (released 2026-12-08)
+### 1.7.9: Deskpost names the office a Kickoff went to and lets a tour start fresh (released 2026-12-10)
+
+- `deskpost needs-you`, `deskpost kickoff status`, `deskpost meanwhile prepare` and the dashboard's builder details name the office a Kickoff was sent to and say its run state there is unknown here. A Kickoff sent from here with no Run pointer here is listed the same way when the sending builder's Hub is open on the Desk being read, until a matching handback arrives.
+- At the end of a "Show me around" tour, the menu offers to retire the `deskpost-help` seat once its retirement preview and identity check succeed: Enter retires it, so the next tour starts with a fresh seat; `k` keeps it.
+- `deskpost kickoff send ... --supersedes <old id>` names the Kickoff it replaces, and the receiving office's `deskpost kickoff receive` ticks the old Run pointer as it adds the new one. Both offices need 1.7.9.
+- Closeout credits a later receive of the same letter in the same conversation after a refused `deskpost kickoff receive`, and no longer counts "nothing waits for your approval" as something waiting for you.
+- On Windows, `deskpost seat release <seat> --preflight` can offer to release a seat binding whose process started before the last restart. A Codex seat started by `deskpost seat start` skips Codex's startup update check by default.
+- `deskpost doctor` reports each Notebook's size, age and growth since an earlier day's observation.
+- `deskpost train close` and `reopen` keep an item's manifest block when the new note has none; `deskpost hub edit --mode add-section` fills time placeholders in the new heading.
+- The validated reader reads one subsection or one Kickoff part and lists the subsections of an oversized section; Discovery searches the titles and headings of every page of an open capture Book.
+- Smaller changes: `deskpost kickoff status` names a misnamed attempt page; Book close, restore and promote results and page-link previews name the next step; `deskpost seat sessions` and `deskpost seat start --batch`; Codex letter rings through Orca; `deskpost letters list --closed` documented; the `triage` skill routes Deskpost Reports by the configured Report triager.
+
+### 1.7.8: Deskpost keeps a seat's own gaps out of what needs you (released 2026-12-09)
 
 - `deskpost needs-you` lists a seat whose newest save or close-out stopped on a gap under "Stopped on a gap the seat fixes (nothing for you to do)", outside the sections and count of what needs you. The dashboard's detailed view shows it under the same heading, `deskpost dashboard --json` carries it as `needs_you.seat_gaps`, and an orchestrator's Desk pane shows the first gap on one `Gap for <seat> to fix:` line, with a count when there are several. `deskpost needs-you --json` does not carry it yet.
 - The guard that keeps writes out of the Notebook no longer treats the text of a `deskpost` or `library` command's `--note`, `--title`, `--body`, `--content`, `--match-text`, `--subject`, `--purpose` or `--line` option as a place being written, so a note that names a Notebook path is no longer refused for it. Shell redirections and write commands elsewhere in the command are still checked, and any part of a command that holds shell code is checked as before.

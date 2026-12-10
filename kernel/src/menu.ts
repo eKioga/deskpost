@@ -53,7 +53,7 @@ import { changeSeatDirs, launchLine, planSeatDirs, readAddedDirs, seatDirsSenten
 import { cardProblem, departmentProblem, destinationOf, metadataFor, roleLabel, seatLabel, seatMetadata, type DepartmentDestination } from './seatmeta.ts';
 import { matchingDefaultBooks } from './seatdefaults.ts';
 import { loadSeatTemplate, type SeatTemplate } from './seattemplates.ts';
-import { pendingLetterCounts } from './desk.ts';
+import { pendingLetterCounts, readSeatRetirementRecords } from './desk.ts';
 import { seatNameHistory } from './seatincarnation.ts';
 
 import { readSeatLaunch, seatLaunchPreview, escapedArgv, validateStoredFlags } from './seatlaunch.ts';
@@ -602,9 +602,11 @@ async function sitDown(state: MenuState, row: MenuRow, action: 'resume' | 'new')
 }
 
 /** THE ONE LAUNCH PATH: `seat start`, in process. Its refusals are said and the menu goes on; its exit code ends it. */
-async function launch(state: MenuState, args: string[], assistant: Assistant, passthrough: string[] = []): Promise<number | null> {
+async function launch(state: MenuState, args: string[], assistant: Assistant, passthrough: string[] = [], ran?: { agent: boolean }): Promise<number | null> {
   try {
     const outcome = await startSeat([...args, '--workspace', state.workspace, '--command', assistant, ...(passthrough.length ? ['--', ...passthrough] : [])], { human: true });
+    // AN AGENT RAN when `seat start` reached its spawn, the one path that returns no result (kickoffs/s270).
+    if (ran) ran.agent = outcome.result === null;
     return outcome.exitCode;
   } catch (error) {
     if (error instanceof SeatPlanChanged) throw error;
@@ -1217,6 +1219,10 @@ export async function runWelcome(options: { workspace: string; assistant?: Assis
  * or `y` goes; every check comes before anything is created; a new seat is created through the wizard's bound path
  * (its plan_id, revalidated by `seat start` under the registry lock); an existing seat resumes, and is given the tour
  * prompt only when its last conversation recorded nothing.
+ *
+ * THE HELP SEAT IS DISPOSABLE (kickoffs/s270, help-seat-disposable): once the agent has exited and `seat start` has let
+ * go of the claim, the seat's retirement is previewed and, on Enter, done, so the next tour builds a fresh seat in a new
+ * conversation. The Hub stays.
  */
 export async function showMeAround(state: MenuState): Promise<number | null> {
   const { talk, workspace } = state;
@@ -1267,6 +1273,7 @@ export async function showMeAround(state: MenuState): Promise<number | null> {
   talk.say(`  Then  ${ASSISTANT_LABEL[helpAssistant]} ${resumable ? 'resumes your last conversation there' : 'starts there, as your guide'}`);
   const firstStart = firstStartLine(helpAssistant);
   if (firstStart) talk.say(`        ${firstStart}`);
+  talk.say(`  After the tour  you are asked to retire seat ${HELP_SEAT} (its Desk and conversation record archived), so the next tour starts fresh`);
   const key = (await talk.ask('[Enter] go   [q] not now › ')).toLowerCase();
   if (key !== '' && key !== 'y') {
     talk.say(`Nothing was created. Type \`${COMMAND_NAME}\` whenever you want your seats.`);
@@ -1292,14 +1299,85 @@ export async function showMeAround(state: MenuState): Promise<number | null> {
     if (helpAssistant === 'claude') args.push('--session-id', newConversationId());
   }
   talk.say(`  ${COMMAND_NAME} seat start ${args.join(' ')}`);
+  const retiredBefore = helpRetirements(workspace);
+  let exitCode: number | null;
+  const ran = { agent: false };
   try {
-    return await launch(state, args, helpAssistant, passthrough);
+    exitCode = await launch(state, args, helpAssistant, passthrough, ran);
   } catch (error) {
     if (error instanceof SeatPlanChanged) {
       talk.say(`${error.message} Nothing was started; choose Show me around again to see what changed.`);
       return null;
     }
     throw error;
+  }
+  // ONLY AN AGENT THAT RAN ENDS A TOUR. 127 is one that never started (`seat start` has just said the seat stays), and a
+  // start that launched nothing (another menu made this seat as planned first) leaves that menu's seat alone.
+  if (ran.agent && exitCode !== null && exitCode !== 127) await retireHelpSeat(state, seatRow ? String(seatRow['seat_id'] ?? '') : null, retiredBefore);
+  return exitCode;
+}
+
+/**
+ * The help seat's retirement records, by folder: one that appears while a tour runs means its seat was replaced. Null when
+ * any record cannot be read (it throws, or the reader names a fault), which never ends a tour early and never lets its seat
+ * be offered.
+ */
+function helpRetirements(workspace: string): Set<string> | null {
+  try {
+    const read = readSeatRetirementRecords(workspace);
+    if (read.faults.length) return null;
+    return new Set(read.records.filter((record) => record.seat === HELP_SEAT).map((record) => record.directory));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The tour's end (kickoffs/s270): `seat retire`'s own preflight, shown, then one Enter bound to its plan id, never a
+ * second implementation, so the help seat's Desk, conversation record and Notebook are archived under
+ * internal/seat-archive/ and its name is free for the next tour. The preview is taken after the tour, because only then
+ * is what it archives known. A seat now bound to another Project, an existing seat whose id changed while the tour ran,
+ * or any help seat retired while it ran (so the one here now was made since) is not the seat the tour used and is never
+ * offered. A refusal (letters waiting for the seat, a session still holding it, records that cannot be read) is said,
+ * and the seat stays.
+ */
+async function retireHelpSeat(state: MenuState, seatIdBefore: string | null, retiredBefore: Set<string> | null): Promise<void> {
+  const { talk, workspace } = state;
+  let plan: Record<string, PsJsonValue>;
+  try {
+    plan = retireSeat([HELP_SEAT, '--workspace', workspace, '--preflight']);
+  } catch (error) {
+    talk.say(`Seat ${HELP_SEAT} was kept, not retired: ${(error as Error).message}`);
+    return;
+  }
+  const retiredAfter = helpRetirements(workspace);
+  if (retiredBefore === null || retiredAfter === null) {
+    talk.say(`Seat ${HELP_SEAT} was kept, not retired: the retirement records in internal/seat-archive/ cannot all be read, so this cannot be checked to be the seat the tour used.`);
+    return;
+  }
+  const replaced = [...retiredAfter].some((directory) => !retiredBefore.has(directory));
+  if (String(plan['project']) !== HELP_SEAT || (seatIdBefore !== null && String(plan['seat_id']) !== seatIdBefore) || replaced) {
+    talk.say(`Seat ${HELP_SEAT} was kept, not retired: it is no longer the seat this tour used: another seat of that name was made or retired while the tour ran.`);
+    return;
+  }
+  const list = (value: PsJsonValue | undefined) => (Array.isArray(value) && value.length ? value.join(', ') : '(none)');
+  talk.say('');
+  talk.say(`Tour finished. Retire seat ${HELP_SEAT}, so the next tour starts fresh?`);
+  talk.say(`  Open Books     ${list(plan['open_books'])}`);
+  talk.say(`  Open Projects  ${list(plan['open_projects'])}`);
+  talk.say(`  Archived to    ${String(plan['archive_destination'])}: its Desk and conversation record, kept for recovery`);
+  if (Array.isArray(plan['notebook_to_archive']) && plan['notebook_to_archive'].length) talk.say(`  Notebook       ${list(plan['notebook_to_archive'])}, moved into the same folder`);
+  if (plan['department_note']) talk.say(`  ${String(plan['department_note'])}`);
+  const key = (await talk.ask('[Enter] retire it   [k] keep it › ')).toLowerCase();
+  if (key !== '' && key !== 'y') {
+    talk.say(`Seat ${HELP_SEAT} was kept. Show me around reuses it next time.`);
+    return;
+  }
+  try {
+    const done = retireSeat([HELP_SEAT, '--workspace', workspace, '--plan-id', String(plan['plan_id'])]);
+    talk.say(`Seat ${HELP_SEAT} retired. Its Desk and conversation record are at ${String(done['archive_directory'])}.`);
+  } catch (error) {
+    talk.say(`Seat ${HELP_SEAT} was kept, not retired: ${(error as Error).message}`);
   }
 }
 

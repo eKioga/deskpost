@@ -205,16 +205,86 @@ async function section1400(): Promise<void> {
         if (assistant === 'codex') {
           const relay = `Tell second: a letter for you, letters ${letter['page']}`;
           equal(letter['relay_line'], relay, `1400: ${named} Codex relay line`);
-          check(String(letter['next']).includes(`Put this line in your reply for Eric: "${relay}"`), `1400: ${named} relay instruction`);
+          const next = String(letter['next']);
+          const doorbell = next.indexOf('Ring the recipient through Orca. See "The doorbell" in library-help.');
+          const fallback = next.indexOf(`If the Orca ring fails or has no route, put this line in your reply for Eric: "${relay}"`);
+          check(doorbell >= 0 && fallback > doorbell, `1400 row 1: ${named} Orca ring before conditional relay`);
+          if (!named) {
+            const unavailable = next.indexOf('Ring unavailable: not yet named.');
+            check(unavailable > doorbell && unavailable < fallback, '1400 row 1: unnamed Claude status before conditional relay');
+          }
         } else check(!('relay_line' in letter), `1400: Claude has no relay ${named}`);
       }
     }
     const help = fs.readFileSync(path.join(PROGRAM_ROOT, '.claude/skills/library-help/references/messages-between-seats.md'), 'utf8');
     check(help.includes('**To or from a Codex seat in Orca.** Use Orca mail.') && help.includes("A Codex writer's capture returns a `relay_line` for a held Claude seat."), '1400: library-help describes the Orca ring and relay receipt');
-    const orcaLookup = (help.split('**To or from a Codex seat in Orca.**')[1]?.split('```')[0] ?? '').replace(/\s+/g, ' ');
-    const libraryFilter = orcaLookup.indexOf("Keep only terminals whose `worktreePath` matches the recipient's Library folder.");
-    const screenRead = orcaLookup.indexOf('`orca terminal read --terminal <handle> --screen`');
-    check(libraryFilter >= 0 && screenRead > libraryFilter, "1400: the Orca lookup filters to the recipient's Library before reading screens");
+    const lettersHelp = fs.readFileSync(path.join(PROGRAM_ROOT,
+      '.claude/skills/library-help/references/letters-and-departments.md'), 'utf8');
+    const answeringAndRouting = lettersHelp.split('## Answering and routing')[1]?.split('\n## ')[0] ?? '';
+    const [ringAndRelay = '', answerAndRouting = ''] = answeringAndRouting.split('- **Answering:**');
+    const answering = answerAndRouting.split('- **Routing:**')[0] ?? '';
+    for (const [label, passage, recipient] of [
+      ['ring and relay guidance', ringAndRelay, 'the recipient'],
+      ['Answering bullet', answering, 'the asker'],
+    ] as const) {
+      const wording = passage.replace(/\s+/g, ' ');
+      const ring = wording.indexOf(`A Codex writer first rings ${recipient} through Orca`);
+      const doorbell = wording.indexOf('messages-between-seats.md#the-doorbell', ring);
+      const relay = wording.indexOf("Only if the Orca ring fails or has no route does the writer give Eric capture's `relay_line`");
+      check(ring >= 0 && doorbell > ring && relay > doorbell &&
+        wording.match(/`relay_line`/g)?.length === 1,
+      `1400 w90-r2: ${label} rings through Orca first and relays only if it fails or has no route`);
+    }
+    check(!/puts capture's `relay_line`, when present|or put its `relay_line`/.test(lettersHelp.replace(/\s+/g, ' ')),
+      '1400 w90-r2: letters help has no unconditional Codex relay instruction');
+    const loop = fs.readFileSync(path.join(PROGRAM_ROOT, 'docs/dev-session-loop.md'), 'utf8');
+    const doorbellHelp = help.split('## The doorbell')[1]?.split('\n## ')[0] ?? '';
+    for (const [label, instructions] of [['doorbell help', doorbellHelp], ['session loop', loop]] as const) {
+      const route = instructions.replace(/\s+/g, ' ');
+      const library = route.indexOf("Match the recipient's Library");
+      const agent = route.indexOf('`orca agent list --json`');
+      const pane = route.indexOf('`paneKey`', agent);
+      const terminal = route.indexOf('`handle`', pane);
+      check(library >= 0 && library < agent && agent < pane && pane < terminal &&
+        route.includes('Never pick a terminal by title or screen text') && route.includes('Desk pane'),
+      `1400 row 2: ${label} names the Orca agent-pane route in order`);
+    }
+
+    // Exercise the documented lookup against Orca replies without making a live ring.
+    type Agent = { title: string; kind: string; paneKey: string };
+    const { result: { agents } } = JSON.parse(`{"result":{"agents":[
+      {"title":"second","kind":"terminal","paneKey":"tab:agent"},
+      {"title":"other","kind":"terminal","paneKey":"other:agent"}
+    ]}}`) as { result: { agents: [Agent, Agent] } };
+    type Terminal = { tabId: string; leafId: string; handle: string; worktreePath: string; title: string; screen: string };
+    const { result: { terminals } } = JSON.parse(`{"result":{"terminals":[
+      {"tabId":"tab","leafId":"desk","handle":"desk-handle","worktreePath":"/library","title":"second","screen":"second"},
+      {"tabId":"tab","leafId":"agent","handle":"agent-handle","worktreePath":"/library","title":"second","screen":"second"},
+      {"tabId":"tab","leafId":"agent","handle":"foreign-handle","worktreePath":"/other","title":"second","screen":"second"}
+    ]}}`) as { result: { terminals: [Terminal, Terminal, Terminal] } };
+    function documentedHandle(agentReplies: Agent[], terminalReplies: Terminal[]): string | undefined {
+      const libraryTerminals = terminalReplies.filter(terminal => terminal.worktreePath === '/library');
+      const libraryTabs = new Set(libraryTerminals.map(terminal => terminal.tabId));
+      const matchingAgents = agentReplies.filter(agent => {
+        const [tabId] = agent.paneKey.split(':');
+        return agent.title === 'second' && agent.kind === 'terminal' && tabId !== undefined && libraryTabs.has(tabId);
+      });
+      const [matchingAgent] = matchingAgents;
+      if (matchingAgents.length !== 1 || !matchingAgent) return undefined;
+      const [tabId, leafId] = matchingAgent.paneKey.split(':');
+      const agentTerminals = libraryTerminals.filter(terminal =>
+        terminal.tabId === tabId && terminal.leafId === leafId && terminal.handle);
+      return agentTerminals.length === 1 ? agentTerminals[0]?.handle : undefined;
+    }
+    const usesPaneKey = doorbellHelp.includes('`orca agent list --json`') && doorbellHelp.includes('`paneKey`');
+    check(usesPaneKey && documentedHandle(agents, terminals) === 'agent-handle',
+      '1400 row 2: documented route picks the agent when both panes show the seat name');
+    check(usesPaneKey && documentedHandle(agents, terminals.filter(terminal => terminal.handle !== 'agent-handle')) === undefined,
+      '1400 row 2: documented route leaves a missing agent terminal unrung');
+    check(usesPaneKey && documentedHandle(agents, [...terminals, { ...terminals[1], handle: 'duplicate' }]) === undefined,
+      '1400 row 2: documented route leaves ambiguous terminals unrung');
+    check(usesPaneKey && documentedHandle([...agents, agents[0]], terminals) === undefined,
+      '1400 row 2: documented route leaves ambiguous agents unrung');
     w.activity('second', { assistant: 'codex' });
     const codex = w.capture(0, ['--for', 'second', '--title', 'Codex recipient'], 'codex');
     check(!('relay_line' in codex) && !('ring_line' in codex), '1400: Codex recipient has no ring or relay');
@@ -1611,6 +1681,51 @@ async function section1457(): Promise<void> {
     const retitled = train(['retitle', 'long', '--title', long + ' second']);
     check(retitled.exit === 0 && retitled.stdout.includes('first differ at character 102') && retitled.stdout.includes('first"') && retitled.stdout.includes('second"'),
       '1457: retitle shows a change after character 100: ' + retitled.stdout);
+    // THE MANIFEST BLOCK IS KEPT (kickoffs/s268 row 1): a plain replacement note on close and on reopen keeps exactly one
+    // byte-for-byte copy of the item's ` || m1 {...}` block, after the new prose.
+    const block = ' || m1 {"kind":"work","files":["a.ts"],"done":"Section 1 passes, \\"quoted\\" || m1 {}","after":[]}';
+    w.json(train(['add', 'manifested', '--title', 'Manifested', '--place', 'bucket:1', '--json']));
+    w.json(train(['set', 'manifested', '--note', 'First prose.' + block, '--json']));
+    const read = () => (w.json(train(['--json'])).items as { id: string; status: string; note: string }[]).find(item => item.id === 'manifested')!;
+    const copies = (note: string) => note.split(block).length - 1;
+    const closedBlock = train(['close', 'manifested', '--done', '--note', 'Closed prose.']);
+    const afterClose = read();
+    check(closedBlock.exit === 0 && closedBlock.stdout.includes('its manifest block was kept'), '1457: close says the block was kept: ' + closedBlock.stdout);
+    check(afterClose.status === 'done' && afterClose.note === 'Closed prose.' + block && copies(afterClose.note) === 1,
+      '1457: close keeps one byte-for-byte block after the new prose: ' + afterClose.note);
+    const reopenedBlock = train(['reopen', 'manifested', '--note', 'Reopened prose.']);
+    const afterReopen = read();
+    check(reopenedBlock.exit === 0 && reopenedBlock.stdout.includes('its manifest block was kept'), '1457: reopen says the block was kept: ' + reopenedBlock.stdout);
+    check(afterReopen.status === 'open' && afterReopen.note === 'Reopened prose.' + block && copies(afterReopen.note) === 1,
+      '1457: reopen keeps one byte-for-byte block after the new prose: ' + afterReopen.note);
+    // A note that brings its own block (manifest_note.py --close writes one) is taken as given, never doubled.
+    const own = ' || m1 {"kind":"work","closed_by":"abc1234"}';
+    w.json(train(['close', 'manifested', '--done', '--note', 'Own prose.' + own, '--json']));
+    equal(read().note, 'Own prose.' + own, '1457: a note with its own block is written as given');
+    // A note with no block stays as given, its trailing spaces included.
+    const noteOf = (id: string) => (w.json(train(['--json'])).items as { id: string; note: string }[]).find(item => item.id === id)?.note;
+    w.json(train(['close', 'plain', '--done', '--note', 'No block here.', '--json']));
+    equal(noteOf('plain'), 'No block here.', '1457: a note without a block is unchanged');
+    // A block JSON.parse cannot read (damaged, or Python's NaN) is kept too, never dropped; the new prose keeps its spaces.
+    for (const [id, kept] of [['damaged', ' || m1 {"kind": broken'], ['nan', ' || m1 {"kind":"work","score":NaN}']] as const) {
+      w.json(train(['add', id, '--title', 'Unreadable ' + id, '--place', 'bucket:1', '--json']));
+      w.json(train(['set', id, '--note', 'Prose || m1 is a word here' + kept, '--json']));
+      w.json(train(['close', id, '--done', '--note', 'Closed.  ', '--json']));
+      equal(noteOf(id), 'Closed.  ' + kept, `1457: an unreadable block (${id}) is kept byte for byte after the untrimmed prose`);
+    }
+    // A block is found as Python reads it, NaN included: a `|| m1 {` in the new prose is not a block of its own, and an old
+    // `|| m1 {` fragment before the block stays out of what is kept.
+    const nanBlock = ' || m1 {"kind":"work","score":NaN}';
+    w.json(train(['reopen', 'nan', '--note', 'Saw || m1 { in the log', '--json']));
+    equal(noteOf('nan'), 'Saw || m1 { in the log' + nanBlock, '1457: prose holding a marker and a brace keeps the real block');
+    w.json(train(['close', 'nan', '--done', '--note', 'Closed again.', '--json']));
+    equal(noteOf('nan'), 'Closed again.' + nanBlock, '1457: an old fragment before the block is not kept');
+    const infinity = ' || m1 {"kind":"work","score":-Infinity,"done":"NaN \\"Infinity\\""}';
+    w.json(train(['reopen', 'nan', '--note', 'Own.' + infinity, '--json']));
+    equal(noteOf('nan'), 'Own.' + infinity, '1457: a replacement with its own Infinity block is written as given');
+    // A replacement that brings its own block replaces a damaged one.
+    w.json(train(['reopen', 'damaged', '--note', 'Repaired.' + own, '--json']));
+    equal(noteOf('damaged'), 'Repaired.' + own, '1457: a note with its own block replaces a damaged block');
   } finally { await w.dispose(); }
 }
 
@@ -2120,6 +2235,181 @@ async function section1466(): Promise<void> {
     const noWiki = prepare();
     equal(noWiki.counts?.reports, null, '1466: a catalogued Reports Book with no wiki folder has no count');
     equal(noWiki.runs?.find((run: { seat: string }) => run.seat === 'second')?.late_reports, null, '1466: its late Reports are not read, never none');
+
+    // kickoffs/s269: a Kickoff `kickoff send` delivered to another office. The sender's outbox names the office; needs-you,
+    // the dashboard's run states and meanwhile say so and that its run there is unknown here. A queued copy is not sent.
+    const { readNeedsYou } = await import('../../src/needsyou.ts');
+    const { builderRunStates } = await import('../../src/dashboard.ts');
+    const { buildEnvelope } = await import('../../src/kickoffenvelope.ts');
+    const kickoffPage = path.join(hub('second'), 'kickoffs/k9.md');
+    put(kickoffPage, '# Sent away\n\nROWS:\n');
+    equal(w.cli(1, ['hub', 'edit', 'second', '--mode', 'append-section', '--section', 'Next', '--content', runPointer('second', 'k9'), '--json']).exit, 0,
+      '1466: the k9 pointer is posted');
+    const deliveryId = 'fixture-20261209t000000z-00000001';
+    const entry = { schema: 1, delivery_id: deliveryId, created_utc: '2026-12-09T00:00:00Z', letter_page: 'notes/k9', recipient_library_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      recipient_library_card: 'workshop', for_seat: 'builder', for_seat_id: '', path: 'inbox/k9', digest: '', title: 'Kickoff: k9',
+      body: buildEnvelope('k9', fs.readFileSync(kickoffPage, 'utf8')).text, metadata: { from_seat: 'second' },
+      state: 'unsent', attempts: 0, sent_utc: null as string | null, sent_path: null, refusal: null, last_error: null };
+    const outboxFile = path.join(w.ws, 'internal', 'postbox', 'outbox', `${deliveryId}.json`);
+    const outbox = (fields: Partial<typeof entry>) => put(outboxFile, JSON.stringify({ ...entry, ...fields }, null, 2));
+    const three = () => ({
+      needs: readNeedsYou(w.ws).sections.find(section => section.key === 'kickoffs')!.items.filter(item => item.seat === 'second').map(item => item.text),
+      row: builderRunStates(w.ws, 'first').find(row => row.seat === 'second')!,
+      meanwhile: prepare(),
+    });
+    const waiting = 'second: k9, waiting for you to start the seat and say yes.';
+    outbox({});
+    const queued = three();
+    same(queued.needs, [waiting], '1466: a queued, unsent copy keeps needs-you\'s start line');
+    same([queued.row.state, queued.row.current, queued.row.sent], ['posted', 'k9', null], '1466: a queued copy is a posted run state with nothing sent');
+    check(String(queued.meanwhile.request).includes('\nsecond: posted\n'), '1466: meanwhile keeps the posted line for a queued copy: ' + queued.meanwhile.request);
+    outbox({ state: 'sent', sent_utc: '2026-12-09T00:01:00Z' });
+    const sent = three();
+    same(sent.needs, ['second: k9, sent to workshop; its run state there is unknown here.'], '1466: needs-you names the office and says the state is unknown here');
+    same([sent.row.state, sent.row.sent?.office, sent.row.sent?.run_state_here, sent.row.sent?.delivery_id], ['posted', 'workshop', 'unknown', deliveryId],
+      '1466: the dashboard run state names the office and an unknown state here: ' + JSON.stringify(sent.row));
+    check(String(sent.meanwhile.request).includes('\nsecond: posted, sent to workshop; its run state there is unknown here\n')
+      && String(sent.meanwhile.request).includes('second’s Kickoff k9 is sent to workshop; its run state there is unknown here'),
+      '1466: meanwhile names the office and says the state is unknown here: ' + sent.meanwhile.request);
+    check(!String(sent.meanwhile.request).includes('waiting for you to start'), '1466: meanwhile does not ask to start a sent Kickoff');
+    // The office's card missing: its Library id. The page revised since the send: that send is not this page's.
+    outbox({ state: 'sent', sent_utc: '2026-12-09T00:01:00Z', recipient_library_card: '' });
+    same(three().needs, ['second: k9, sent to aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa; its run state there is unknown here.'], '1466: with no card the Library id names the office');
+    put(kickoffPage, '# Sent away\n\nROWS: revised\n');
+    const revised = three();
+    same([revised.needs, revised.row.sent], [[waiting], null], '1466: a page revised since the send was not sent');
+    outbox({ state: 'sent', sent_utc: '2026-12-09T00:01:00Z', metadata: { from_seat: 'first' }, body: buildEnvelope('k9', fs.readFileSync(kickoffPage, 'utf8')).text });
+    same(three().needs, [waiting], '1466: a send by another seat is not this Hub\'s');
+    const current = buildEnvelope('k9', fs.readFileSync(kickoffPage, 'utf8')).text;
+    outbox({ state: 'refused', sent_utc: null, body: current });
+    same(three().needs, [waiting], '1466: a refused record is not sent');
+    outbox({ state: 'sent', sent_utc: '2026-12-09T00:02:00Z', body: buildEnvelope('k8', fs.readFileSync(kickoffPage, 'utf8')).text });
+    same(three().needs, [waiting], '1466: a sent envelope for another Kickoff id is not this one');
+    // A matching send whose Kickoff page cannot be read: the page is named, never the Postbox.
+    outbox({ state: 'sent', sent_utc: '2026-12-09T00:02:00Z', body: current });
+    same(three().needs, ['second: k9, sent to workshop; its run state there is unknown here.'], '1466: the current page\'s send is found again');
+    const pageText = fs.readFileSync(kickoffPage, 'utf8');
+    fs.rmSync(kickoffPage);
+    fs.mkdirSync(kickoffPage);
+    const unreadable = three();
+    check(unreadable.needs.length === 1 && unreadable.needs[0]!.includes('; its delivery state is unknown here, because projects/second/kickoffs/k9 cannot be read') && !unreadable.needs[0]!.includes('which was not read') && !unreadable.needs[0]!.includes('Postbox'),
+      '1466: needs-you names the unreadable Kickoff page: ' + JSON.stringify(unreadable.needs));
+    check(String(unreadable.row.problem).includes('k9\'s delivery state is unknown here, because projects/second/kickoffs/k9 cannot be read') && !String(unreadable.row.problem).includes('Postbox'),
+      '1466: the run state names the unreadable Kickoff page: ' + unreadable.row.problem);
+    check(String(unreadable.meanwhile.request).includes('\nsecond: posted (k9\'s delivery state is unknown here, because projects/second/kickoffs/k9 cannot be read')
+      && !String(unreadable.meanwhile.request).includes('which was not read'),
+      '1466: meanwhile\'s run line says the delivery state is unknown here: ' + unreadable.meanwhile.request);
+    fs.rmdirSync(kickoffPage);
+    fs.writeFileSync(kickoffPage, pageText);
+
+    // kickoffs/s269-r2-r2: the production route. `kickoff send` keeps the Kickoff on the sender's Hub and writes no Run
+    // pointer here (only `kickoff receive`, in the other office, does), so the sender's page and its `sent` record alone
+    // must give the office and an unknown run state, in all three readers. Queued and revised sends are not sent; a
+    // handback letter from the seat it went to ends it.
+    const awayPage = path.join(hub('first'), 'kickoffs/k7.md');
+    put(awayPage, '# Sent from here\n\nROWS:\n');
+    const awayId = 'fixture-20261209t000000z-00000002';
+    const awayFile = path.join(w.ws, 'internal', 'postbox', 'outbox', `${awayId}.json`);
+    const away = (fields: Partial<typeof entry>) => put(awayFile, JSON.stringify({ ...entry, delivery_id: awayId, letter_page: 'notes/k7', title: 'Kickoff: k7',
+      body: buildEnvelope('k7', fs.readFileSync(awayPage, 'utf8')).text, metadata: { from_seat: 'first' }, ...fields }, null, 2));
+    const fromHere = () => ({
+      needs: readNeedsYou(w.ws).sections.find(section => section.key === 'kickoffs')!.items.filter(item => item.seat === 'first').map(item => item.text),
+      row: builderRunStates(w.ws, 'first').find(row => row.current === 'k7') ?? null,
+      meanwhile: prepare(),
+    });
+    check(!fs.readFileSync(path.join(hub('first'), '_project.md'), 'utf8').includes('Run k7'), '1466: the sender\'s Hub has no k7 pointer');
+    away({});
+    const awayQueued = fromHere();
+    same([awayQueued.needs, awayQueued.row], [[], null], '1466: a queued send from here shows nothing sent');
+    check(!String(awayQueued.meanwhile.request).includes('k7'), '1466: meanwhile names no queued send from here');
+    away({ state: 'sent', sent_utc: '2026-12-09T00:03:00Z' });
+    const awaySent = fromHere();
+    same(awaySent.needs, ['first: k7 for builder, sent to workshop; its run state there is unknown here.'], '1466: needs-you names a send from here with no pointer');
+    same([awaySent.row?.seat, awaySent.row?.hub, awaySent.row?.state, awaySent.row?.sent?.office, awaySent.row?.sent?.run_state_here, awaySent.row?.sent?.delivery_id, awaySent.row?.problem],
+      ['builder', 'first', 'posted', 'workshop', 'unknown', awayId, undefined], '1466: the run states name the office of a send from here: ' + JSON.stringify(awaySent.row));
+    check(String(awaySent.meanwhile.request).includes('\nbuilder: posted, sent to workshop; its run state there is unknown here\n')
+      && String(awaySent.meanwhile.request).includes('builder’s Kickoff k7 is sent to workshop; its run state there is unknown here')
+      && String(awaySent.meanwhile.request).includes('Kickoff: Sent from here [[projects/first/kickoffs/k7]]'),
+      '1466: meanwhile names the office of a send from here: ' + awaySent.meanwhile.request);
+    // The dashboard's pane, its status line and kickoff status name the office too, never a bare posted unit.
+    const { kickoffStatusText } = await import('../../src/dashboard.ts');
+    check(kickoffStatusText(builderRunStates(w.ws, 'first')).includes('builder  posted k7, sent to workshop; its run state there is unknown here'),
+      '1466: kickoff status names the office of a send from here');
+    const { dashboardReport } = await import('../../src/dashboard.ts');
+    const wide = dashboardReport(w.ws, { seat: 'first', columns: 400, now: Date.now() });
+    const text = (line: { text: string }[]) => line.map(part => part.text).join('');
+    check((wide.pane ?? []).some(line => text(line).includes('Builder builder: posted k7, sent to workshop; its run state there is unknown here')),
+      '1466: the pane names the office of a send from here: ' + JSON.stringify((wide.pane ?? []).map(text)));
+    check((wide.row ?? []).some(line => text(line).includes('builder sent k7')),
+      '1466: the status line says a send from here is sent, in no more room than posted: ' + JSON.stringify((wide.row ?? []).map(text)));
+    check(!awaySent.meanwhile.problems?.some((entry: { source: string }) => entry.source.includes('k7')), '1466: a send from here is no meanwhile problem: ' + JSON.stringify(awaySent.meanwhile.problems));
+    put(awayPage, '# Sent from here\n\nROWS: revised\n');
+    const awayRevised = fromHere();
+    same([awayRevised.needs, awayRevised.row], [[], null], '1466: a page revised since the send from here was not sent');
+    fs.writeFileSync(awayPage, '# Sent from here\n\nROWS:\n');
+    same(fromHere().needs, ['first: k7 for builder, sent to workshop; its run state there is unknown here.'], '1466: the send from here is found again');
+    // The sender's page unreadable: needs-you says so in an item (never a problem, which would blank the count); the run
+    // states name it in a problem row.
+    fs.rmSync(awayPage);
+    fs.mkdirSync(awayPage);
+    const awayUnread = readNeedsYou(w.ws);
+    check(!awayUnread.problems.some(problem => problem.includes('k7')) && awayUnread.sections.find(section => section.key === 'kickoffs')!.items.some(item => item.seat === null
+      && item.text.startsWith('Kickoffs sent from here to another office may be missing, because projects/first/kickoffs/k7 cannot be read: ')),
+      '1466: an unreadable page sent from here is said in an item: ' + JSON.stringify(awayUnread));
+    check(builderRunStates(w.ws, 'first').some(row => row.state === undefined && String(row.problem).startsWith('projects/first/kickoffs/k7 cannot be read: ')),
+      '1466: the run states name the unreadable page sent from here');
+    fs.rmdirSync(awayPage);
+    fs.writeFileSync(awayPage, '# Sent from here\n\nROWS:\n');
+    const stillSent = ['first: k7 for builder, sent to workshop; its run state there is unknown here.'];
+    const handback = (seat: string, library: string, heading = 'k7 handback: pushed', body = '', forSeat = 'first') => put(w.file('notes/k7-handback'),
+      `---\ncaptured: 2026-12-09T05:00:00Z\nreview: pending\nfrom_seat: ${seat}\nfor_seat: ${forSeat}\nfrom_library_id: ${library}\n---\n\n# ${heading}\n${body}`);
+    handback('other', entry.recipient_library_id);
+    same(fromHere().needs, stillSent, '1466: a k7 handback from another seat does not end the send');
+    handback('builder', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+    same(fromHere().needs, stillSent, '1466: a k7 handback from a seat of that name in another office does not end the send');
+    handback('builder', entry.recipient_library_id);
+    const awayBack = fromHere();
+    same([awayBack.needs, awayBack.row], [[], null], '1466: a send whose handback letter has arrived is not shown as sent and unknown');
+    check(!String(awayBack.meanwhile.request).includes('k7'), '1466: meanwhile drops a send whose handback letter has arrived');
+
+    // kickoffs/s269-r3: the production letter shape (w88's, from workshop): `# <unit> handback` with no colon and the
+    // loop's Ran line naming the sent page's hash. It ends the send only from the seat and Library it went to, addressed
+    // to the sender, and only with that Ran line; a hold request and a copy for another seat do not end it.
+    const { canonicalPayload } = await import('../../src/kickoffenvelope.ts');
+    const { sha256OfText } = await import('../../src/sha.ts');
+    const sentHash = sha256OfText(canonicalPayload(fs.readFileSync(awayPage, 'utf8'), 'k7'));
+    const ranLine = `\nOutcome: pushed\nRan: kickoffs/k7 r1, sha256 ${sentHash}; attempt notes/2026-12-09-k7-a1\nState: completed.\n`;
+    handback('other', entry.recipient_library_id, 'k7 handback', ranLine);
+    same(fromHere().needs, stillSent, '1466: a bare k7 handback from another seat does not end the send');
+    handback('builder', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', 'k7 handback', ranLine);
+    same(fromHere().needs, stillSent, '1466: a bare k7 handback from a seat of that name in another office does not end the send');
+    handback('builder', entry.recipient_library_id, 'k7 handback', '\nOutcome: pushed\nState: completed.\n');
+    same(fromHere().needs, stillSent, '1466: a bare k7 handback heading with no Ran line does not end the send');
+    handback('builder', entry.recipient_library_id, 'k7 handback', ranLine.replace('kickoffs/k7 ', 'kickoffs/k70 '));
+    same(fromHere().needs, stillSent, '1466: a bare k7 handback whose Ran line names another Kickoff does not end the send');
+    handback('builder', entry.recipient_library_id, 'k7: pull request 12 open, sensitive: hold it', ranLine);
+    same(fromHere().needs, stillSent, '1466: a k7 hold request does not end the send');
+    handback('builder', entry.recipient_library_id, 'k7 handback', ranLine, 'library-auditor');
+    same(fromHere().needs, stillSent, '1466: a bare k7 handback copy addressed to another seat does not end the send');
+    handback('builder', entry.recipient_library_id, 'k7 handback: pushed', ranLine, 'library-auditor');
+    same(fromHere().needs, stillSent, '1466: a k7 handback: copy addressed to another seat does not end the send');
+    handback('builder', entry.recipient_library_id, 'k7 handback', ranLine);
+    const awayBare = fromHere();
+    same([awayBare.needs, awayBare.row], [[], null], '1466: the production k7 handback (no colon, a Ran line) ends the send in needs-you and the run states');
+    check(!String(awayBare.meanwhile.request).includes('k7'), '1466: meanwhile drops a send whose production handback letter has arrived');
+
+    // No source-less time rule, and another seat's Hub closed here is no problem of this seat's; its own Hub still is.
+    for (const ran of [read, missing, noWiki, queued.meanwhile, sent.meanwhile]) {
+      check(!ran.problems?.some((entry: { source: string }) => entry.source === 'time rule'), '1466: no time rule problem: ' + JSON.stringify(ran.problems));
+    }
+    equal(w.cli(0, ['desk', 'close', 'project', 'second', '--seat', 'first']).exit, 0, '1466: close the other seat\'s Hub');
+    const otherClosed = prepare();
+    check(!otherClosed.problems?.some((entry: { source: string }) => entry.source === 'projects/second'), '1466: another seat\'s closed Hub is no problem: ' + JSON.stringify(otherClosed.problems));
+    check(String(otherClosed.request).includes('second: not read (closed on this Desk)'), '1466: its run line still says it was not read: ' + otherClosed.request);
+    equal(w.cli(0, ['desk', 'close', 'project', 'first', '--seat', 'first']).exit, 0, '1466: close this seat\'s own Hub');
+    const ownClosed = prepare();
+    check(ownClosed.problems?.some((entry: { source: string; problem: string }) => entry.source === 'projects/first' && entry.problem === 'closed on this Desk'),
+      '1466: this seat\'s own closed Hub stays a problem: ' + JSON.stringify(ownClosed.problems));
   } finally { await w.dispose(); }
 }
 
@@ -3974,6 +4264,8 @@ async function section1571(): Promise<void> {
     w.json(cli(0, ['collection', 'rebuild', '--json']));
     for (const [who, seat] of ['first', 'second', 'third'].entries())
       equal(cli(who, ['desk', 'open', 'book', 'demo', '--location', 'collection', '--seat', seat]).exit, 0, `1571: ${seat} opens the collection Book`);
+    equal(cli(0, ['desk', 'open', 'book', 'demo', '--location', 'collection', '--seat', 'first']).exit, 0,
+      '1571: reopening the already open collection copy succeeds');
     const args = ['shared', 'promote', 'demo', '--seat', 'first'];
     const preview = w.json(cli(0, [...args, '--preflight', '--json']));
     const promoted = w.json(cli(0, [...args, '--user-confirmed', '--plan-id', String(preview.plan_id), '--json']));
@@ -3996,6 +4288,30 @@ async function section1571(): Promise<void> {
       same(others.map(seat => fs.readFileSync(booksFile(seat), 'utf8')), before, '1571: open preserves other seats');
     }
     check(!('moved_books_still_open' in overview(0, 'first')), '1571: no old entry remains');
+    equal(cli(1, ['desk', 'close', 'book', 'demo', '--location', 'shared', '--seat', 'second']).exit, 0,
+      '1571: second closes the shared copy');
+    const archiveWiki = path.join(w.ws, 'collection/archive/demo/wiki');
+    fs.mkdirSync(archiveWiki, { recursive: true });
+    fs.writeFileSync(path.join(archiveWiki, '_book.md'), '# Demo archive\n');
+    const archiveClose = 'deskpost desk close book demo --location collection --shelf archive';
+    equal(cli(1, ['desk', 'open', 'book', 'demo', '--location', 'collection', '--shelf', 'archive', '--seat', 'second']).exit, 0,
+      '1571: second opens the archived copy only');
+    const miss = cli(1, ['desk', 'close', 'book', 'demo', '--location', 'collection', '--seat', 'second']);
+    check(miss.exit !== 0 && (miss.stdout + miss.stderr).includes(archiveClose),
+      '1571: the active collection close miss names the exact archive close command');
+    equal(cli(1, [...archiveClose.split(' ').slice(1), '--seat', 'second']).exit, 0,
+      '1571: the printed command closes the archive');
+    const transitions = (who: number, seat: string) =>
+      (overview(who, seat).book_open_history as { action: string; root: string }[])
+        .filter(event => event.root.endsWith('/demo'))
+        .map(({ action, root }) => [action, root]);
+    same(transitions(0, 'first'), [
+      ['open', 'books/demo'], ['close', 'books/demo'], ['open', 'shared/demo'],
+    ], '1571: first records the promotion swap and omits the repeated open');
+    same(transitions(1, 'second'), [
+      ['open', 'books/demo'], ['close', 'books/demo'], ['open', 'shared/demo'],
+      ['close', 'shared/demo'], ['open', 'archive/demo'], ['close', 'archive/demo'],
+    ], '1571: second records its own transitions and omits the refused close');
   } finally {
     if (server && server.exitCode === null) {
       const stopped = new Promise<void>(resolve => server!.once('exit', () => resolve()));
@@ -4182,6 +4498,29 @@ async function section1577(): Promise<void> {
     equal(edit([...newPage, '--plan-id', String(plan.plan_id)]).exit, 0, '1577: new-page applies');
     check(fs.readFileSync(path.join(w.ws, 'collection/projects/first', file + '.md'), 'utf8').includes(literal),
       '1577: new-page stores every code byte');
+    // A NEW SECTION'S HEADING (kickoffs/s268 row 2): {now} in add-section's --section, with a plain body, is named by the
+    // preview and filled with the apply's time in the written heading.
+    const { fillTimePlaceholders } = await import('../../src/hubedit.ts');
+    const heading = ['--mode', 'add-section', '--section', 'Look {now}', '--content', 'Plain body.'];
+    const look = w.json(edit([...heading, '--preflight']));
+    check(String(look.time_placeholders).includes("'## Look {now}'") && String(look.time_placeholders).includes('filled'),
+      '1577: the preview names the heading placeholder: ' + look.time_placeholders);
+    const start = new Date();
+    const added = w.json(edit([...heading, '--plan-id', String(look.plan_id)]));
+    const end = new Date();
+    const written = /^## Look (.*)$/m.exec(fixture.rootText())?.[1] ?? '';
+    check(added.time_placeholders_filled === true && [start, end].some(at => written === fillTimePlaceholders('{now}', at)),
+      '1577: the written heading holds the apply-time value: ' + written);
+    equal(added.written_section, 'Look ' + written, '1577: the result names the written heading');
+    check(fixture.rootText().includes('## Look ' + written + '\n\nPlain body.') && !written.includes('{'),
+      '1577: the plain body is written under the filled heading');
+    // A heading that would open a fence on its own line is judged as the heading line it becomes.
+    const fenceLike = ['--mode', 'add-section', '--section', '~~~ {today}', '--content', 'Plain body.'];
+    const fencePlan = w.json(edit([...fenceLike, '--preflight']));
+    check(String(fencePlan.time_placeholders).includes("'## ~~~ {today}'"), '1577: a fence-like heading is still named: ' + fencePlan.time_placeholders);
+    const fenceAdded = w.json(edit([...fenceLike, '--plan-id', String(fencePlan.plan_id)]));
+    check(/^## ~~~ \d{4}-\d{2}-\d{2}$/m.test(fixture.rootText()) && /^~~~ \d{4}-\d{2}-\d{2}$/.test(String(fenceAdded.written_section)),
+      '1577: a fence-like heading is filled: ' + fenceAdded.written_section);
   } finally { await w.dispose(); }
 }
 
@@ -4766,7 +5105,7 @@ async function section1595(): Promise<void> {
     check(typeof value.counts?.needs_you === 'number' && typeof value.counts?.hub_over_limit === 'number' && value.counts?.closeout,
       '1595: display report facts are present');
     check(value.problems?.some((entry: { problem: string }) => entry.problem.includes('names no working tree')), '1595: missing Repo tree is reported');
-    check(value.problems?.some((entry: { source: string }) => entry.source === 'time rule'), '1595: absent verbatim time rule is reported');
+    check(!value.problems?.some((entry: { source: string }) => entry.source === 'time rule'), '1595: no source-less time rule is reported (kickoffs/s269)');
 
     // THE EDGES (kickoffs/s236 row 14): no branch line, no journal, no handback letter, an unreadable Reports folder.
     const attemptFile = path.join(hub('first'), 'notes/2026-11-21-w46-a1.md');

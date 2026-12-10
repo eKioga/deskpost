@@ -589,7 +589,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
   kickoff: {
     summary: "Check a Kickoff file or which queued Kickoff opens first, send a Kickoff on this seat's Hub to a seat in another Library, byte for byte, receive one onto this seat's Hub, or show every builder's run state.",
     // kickoffs/s159 rows 2 and 3 (PLAN-cross-office-build-loop.md steps 2.1 and 2.2); `check`, kickoffs/s174 row 2.
-    usage: 'library kickoff check <file> [--json] [--posted]; library kickoff check --open <id> [--json]; library kickoff next; library kickoff send kickoffs/<id> --library <id-or-card> --for <seat> [--preflight-receipt <file>] [--json]; library kickoff receive notes/<letter page> [--json]; library kickoff status [--seat <name>] [--json]',
+    usage: 'library kickoff check <file> [--json] [--posted]; library kickoff check --open <id> [--json]; library kickoff next; library kickoff send kickoffs/<id> --library <id-or-card> --for <seat> [--supersedes <old id>] [--preflight-receipt <file>] [--json]; library kickoff receive notes/<letter page> [--json]; library kickoff status [--seat <name>] [--json]',
     details: {
       check: [
         "--posted checks a page already posted to a Hub: single-brace time placeholders are literal; without it, draft files need doubled braces.",
@@ -601,11 +601,14 @@ export const VERBS: Record<string, VerbDeclaration> = {
         "Sends the page kickoffs/<id> of this seat's own Hub as a letter titled 'Kickoff: <id>' to one seat of another Library, in an",
         'envelope that carries its SHA-256 and byte count; nothing in it is filled or trimmed. A page over the proven size is refused.',
         'Run again after an interruption, it resumes the same letter and never writes a second one.',
+        '--supersedes <old id> names the earlier Kickoff this one replaces: the receiving seat\'s kickoff receive ticks its Run <old id>:',
+        'pointer in the same write that adds the new one, and refuses when its ## Next holds no such pointer.',
       ],
       receive: [
         "Writes the Kickoff a letter carries as kickoffs/<id> on this seat's own Hub, adds its one Run pointer to ## Next, then closes",
         'the letter. A payload whose hash or size differs from its envelope is refused with nothing written. Run again after an',
         'interruption, it finishes what is left and never makes a second page or pointer.',
+        'A Kickoff sent with --supersedes ticks the earlier one\'s Run pointer once, in the write that adds its own.',
       ],
       status: [
         "Shows every builder's run state as a seat's Desk sees it, from each dev Hub's ## Next pointers and notes/ attempt pages,",
@@ -619,7 +622,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
     arguments: {
       check: { boolean: ['posted'], valued: ['open'], positionals: 1 },
       next: { boolean: ['compacted'], valued: ['context'], positionals: 0 },
-      send: { valued: ['library', 'for', 'preflight-receipt'], positionals: 1 },
+      send: { valued: ['library', 'for', 'supersedes', 'preflight-receipt'], positionals: 1 },
       receive: { positionals: 1 },
       status: { valued: ['seat'], positionals: 0 },
     },
@@ -928,10 +931,11 @@ export const VERBS: Record<string, VerbDeclaration> = {
   seat: {
     summary: 'Seat creation, the claim by verified process identity, and binding.',
     usage:
-      'library seat <cards|context|defaults|describe|dirs|enter|rename|settings|start|status|retire> [<name>] [arguments]; library seat start <name> [--project <slug>] [--command claude|codex] ' +
+      'library seat <cards|context|defaults|describe|dirs|enter|rename|sessions|settings|start|status|retire> [<name>] [arguments]; library seat start <name> [--project <slug>] [--command claude|codex] ' +
       '[--session-id <id> | --resume <id>] [--plan-id <id>] [--no-launch] [--preflight] [-- <agent arguments>]; ' +
       'library seat start <name> --project <slug> [--template performer|orchestrator] [--department <slug>] [--role performer|orchestrator] ' +
       '[--card "<one line>"] [--open-book <shelf-slug-or-root>]... [--no-default-books] [--open-project <slug>]... [--inbound accept|hold|refuse|unset] [--preflight | --plan-id <id>]; ' +
+      'library seat start --batch <seat>=<project> --batch <seat>=<project> [--batch <seat>=<project>]... (--preflight | --plan-id <id>); ' +
       'library seat dirs <name> [--list | --add <folder> | --remove <folder>] [--workspace <path>] [--json]; ' +
       'library seat settings <name> [--inbound accept|hold|refuse|unset] [--preflight | --plan-id <id>] [--workspace <path>] [--json]; ' +
       'library seat settings <name> --assistant claude|codex|none; ' +
@@ -950,15 +954,17 @@ export const VERBS: Record<string, VerbDeclaration> = {
       'library seat release <name> (--preflight | --plan-id <id>) [--workspace <path>]; ' +
       'library seat hold; ' +
       'library seat context [--json]; ' +
+      'library seat sessions <name> [--json] [--workspace <path>]; ' +
       'library seat status [<name>] [--seat <name>] [--text] [--workspace <path>]',
     // Every one answers; `start` is the one launcher the main menu uses (S55, ADR-0059), and `hold` is the claim holder
     // `enter` spawns, never run by hand. `dirs` is the seat's own added folders (1.2.5, ADR-0061), and `settings` its
     // inbound policy (1.3.1, ADR-0062), both applied by `start`. `describe` sets a seat's department, role and card under
     // the reader's gate (1.3.8, ADR-0069), and `cards` lists them as the directory, computed and read only.
-    actions: ['cards', 'context', 'defaults', 'describe', 'dirs', 'enter', 'hold', 'release', 'rename', 'retire', 'settings', 'start', 'status'],
+    actions: ['cards', 'context', 'defaults', 'describe', 'dirs', 'enter', 'hold', 'release', 'rename', 'retire', 'sessions', 'settings', 'start', 'status'],
     positional: false,
     details: {
       context: ['Read token usage for this Claude Code or Codex session.'],
+      sessions: ['List the recorded launcher sessions for a seat, newest first, with transcript paths where available.'],
       cards: [
         "--seat <name> shows the view that seat sees (its department and role decide it); without it, this seat's view.",
         '--all lists every seat and department, whatever --seat names.',
@@ -979,6 +985,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
       ],
       start: [
         'Create an active Project Hub before creating a seat. Use --project to name that Hub.',
+        'To create several seats in one operation, repeat --batch <seat>=<project> with --preflight. Apply the same list with its --plan-id after approval. No sessions are started.',
         'A new seat: --template, --department, --role, --card, --open-book, --open-project and --inbound each need the plan_id its --preflight issued.',
         '--inbound accept lets other seats\' rings reach a new Claude Code seat at once; an existing seat takes it from seat settings.',
       ],
@@ -999,6 +1006,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
         positionals: 1,
       },
       dirs: { valued: ['add', 'remove'], boolean: ['list'], positionals: 1 },
+      sessions: { positionals: 1 },
       // THE SESSION-START HOOK'S ROUTE: the five `seat start` options are read only to be refused by name here.
       enter: {
         valued: ['agent-pid', 'session-id', 'deadline-seconds', 'project', 'plan-id', 'department', 'role', 'card', 'template', 'open-book', 'open-project'],
@@ -1022,7 +1030,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
           'project', 'command', 'plan-id', 'assistant', 'resume', 'session-id', 'department', 'role', 'card', 'template', 'inbound',
           'deadline-seconds', 'restore-desk-from-archive', 'intent', 'fallback-assistant', 'record-assistant', 'transcript-root',
         ],
-        repeatable: ['open-book', 'open-project', 'decline-default-book'],
+        repeatable: ['open-book', 'open-project', 'decline-default-book', 'batch'],
         boolean: ['no-launch', 'preflight', 'no-default-books', 'retire-legacy-desk'],
         internal: ['deadline-seconds', 'restore-desk-from-archive', 'retire-legacy-desk', 'decline-default-book'],
         positionals: 1,

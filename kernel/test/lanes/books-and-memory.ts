@@ -20,6 +20,7 @@ import { McpSession, readProjectToolSurface, SessionDropped, structuredRecord } 
 import { createServerProject, listServerProjects } from '../../src/bmconnection.ts';
 import { createHash } from 'node:crypto';
 import { createNote } from '../../src/bmwrite.ts';
+import { readExportPage, readerContext } from '../../src/reader.ts';
 
 /** A child server: synchronous CLI calls must not block its event loop. */
 async function startFakeBasicMemory(folder: string, extra: string[] = []): Promise<{ url: string; stop(): void }> {
@@ -805,6 +806,31 @@ async function section1224(): Promise<void> {
       equal(section[1]?.text, 'page ' + full[1]?.text, `1224: ${tool} section names whole-page hash`);
       check(section[0]?.text.includes('First.') && !section[0]?.text.includes('Second.'), `1224: ${tool} section text only`);
     }
+
+    const small = '### Summary\n\nReviewed café.\n\n#### Details\n\nStill in Summary.\n';
+    const large = '### Logs\n\n' + 'log line\n'.repeat(15000);
+    const page = '# Attempt\n\n## Handback\n\n```text\n### Hidden\n```\n\n' +
+      small + '\n' + large + '\n## Next\n\n### Summary\n\nSeparate section.\n';
+    f.put('ws/collection/projects/alpha/attempt.md', page);
+    const args = ['mcp', 'call', 'read_open_project_page', '--slug', 'alpha', '--page', 'attempt', '--seat', 'first'];
+    const read = (name: string) => JSON.parse(f.cli([...args, '--section', name]).stdout).result;
+    const index = read('Handback');
+    equal(index.isError, false, '1224: oversized Handback returns a successful subsection listing');
+    const listing: string = index.content[0].text;
+    check(listing.includes(`### Summary (${Buffer.byteLength(small)} bytes)`), '1224: lists Summary with its UTF-8 size');
+    check(listing.includes(`### Logs (${Buffer.byteLength(large)} bytes)`), '1224: lists Logs with its UTF-8 size');
+    check(!/Hidden|Details|log line|Separate section/.test(listing), '1224: listing omits fenced and deeper headings and bodies');
+    check(listing.includes('## Handback / ### Summary'), '1224: repeated names get a qualified selector');
+    equal(read('Summary').isError, true, '1224: bare duplicated names are ambiguous');
+    const subsection = read('## Handback / ### Summary');
+    equal(subsection.isError, false, '1224: reads a named ### subsection');
+    equal(subsection.content[0].text, small, '1224: includes the deeper heading and stops before its sibling');
+    check(/^page sha256: [a-f0-9]{64}$/.test(index.content[1]?.text ?? ''), '1224: listing labels the whole-page hash');
+    equal(subsection.content[1]?.text, index.content[1]?.text, '1224: subsection has the same whole-page hash');
+    equal(read('## Next / ### Summary').content[0].text, '### Summary\n\nSeparate section.\n', '1224: qualifier selects the other parent');
+    f.put('ws/collection/projects/alpha/unique.md', '# Attempt\n\n## Handback\n\n' + small);
+    const unique = JSON.parse(f.cli(['mcp', 'call', 'read_open_project_page', '--slug', 'alpha', '--page', 'unique', '--seat', 'first', '--section', 'Summary']).stdout).result;
+    equal(unique.content[0].text, small, '1224: a unique subsection still works by bare name');
   } finally { await f.dispose(); }
 }
 
@@ -923,16 +949,30 @@ async function section1229(): Promise<void> {
   try {
     const { findBookPages, formatDiscoveryResult } = await import('../../src/discovery.ts');
     equal(f.cli(['shelf', 'new', 'inbox', '--title', 'Inbox', '--summary', 'Capture coverage.', '--capture']).exit, 0, '1229: capture Book');
-    f.put('ws/shelf/inbox/wiki/notes/private.md', '# Secret subject\n\nUnsearched body.\n');
+    f.put('ws/shelf/inbox/wiki/000-fixtures/2001.md', '# Secret subject\n\nUnsearched body.\n');
+    for (let page = 1; page <= 2000; page++) {
+      f.put(`ws/shelf/inbox/wiki/000-fixtures/${String(page).padStart(4, '0')}.md`, '# Other subject\n');
+    }
     equal(f.cli(['shelf', 'rebuild', 'inbox']).exit, 0, '1229: manifest');
     const defaults = 'shelf/holding\nshelf/letters\nshelf/reports\n';
     f.put('ws/.claude/seats/first/.open-books', defaults);
-    const search = () => formatDiscoveryResult(findBookPages({ workspace: f.workspace, query: 'Secret', deskStateDirectory: path.join(f.workspace, '.claude/seats/first') }));
-    const closed = search();
+    const search = () => findBookPages({ workspace: f.workspace, query: 'Secret', deskStateDirectory: path.join(f.workspace, '.claude/seats/first') });
+    const closed = formatDiscoveryResult(search());
     check(closed.includes('Capture notes were not searched: shelf/inbox') && closed.includes('search_open_books') && closed.includes('deskpost triage inventory'), `1229: closed coverage and remedies ${closed}`);
     check(!closed.includes('Unsearched body.'), '1229: coverage never exposes body');
     f.put('ws/.claude/seats/first/.open-books', defaults + 'shelf/inbox\n');
-    check(!search().includes('Capture notes were not searched:'), '1229: no warning when no capture notes were skipped');
+    const open = search();
+    check(!formatDiscoveryResult(open).includes('Capture notes were not searched:'), '1229: no warning when no capture notes were skipped');
+    equal(open.shelf_books_searched, open.shelf_books_total, '1229: open capture Book counted as searched');
+    equal(open.match_count, 1, '1229: only the late capture title matches');
+    equal(open.results[0]?.page, '000-fixtures/2001', '1229: finds the capture title after 2,000 earlier pages');
+
+    fs.renameSync(path.join(f.workspace, 'shelf/inbox/wiki'), path.join(f.workspace, 'shelf/inbox/wiki-saved'));
+    f.put('ws/shelf/inbox/wiki', 'A file in place of the wiki directory.');
+    const unreadable = search();
+    equal(unreadable.shelf_books_searched, open.shelf_books_searched - 1, '1229: unreadable capture Book not counted as searched');
+    check(unreadable.books_unavailable.some(book => book.book_root === 'shelf/inbox' && book.status === 'unreadable'),
+      '1229: unreadable capture Book named in coverage');
   } finally { await f.dispose(); }
 }
 
@@ -1555,6 +1595,14 @@ async function section1250(): Promise<void> {
     // THE RESTORE ROUTE: shared restore, then publish refresh of the recalled Book.
     const archived = f.gated(['shared', 'archive', 'demo']);
     check(archived.ran.exit === 0, `1250: archive: ${f.said(archived.ran).slice(0, 300)}`);
+    f.setDesk('archive/demo');
+    const blocked = f.cli(['shared', 'restore', 'demo', '--preflight']);
+    const closeArchive = 'deskpost desk close book demo --location collection --shelf archive';
+    check(blocked.exit !== 0 && blocked.stderr.includes('Seats first hold archive/demo open') && blocked.stderr.includes(closeArchive),
+      `1250: restore refusal names the holding seat and the close command: ${f.said(blocked)}`);
+    check(fs.existsSync(f.at('collection/archive/demo/wiki/_book.md')) && !fs.existsSync(f.at('collection/books/demo')),
+      '1250: refused restore leaves the archive in place');
+    f.setDesk('shelf/demo');
     runNext('shared restore', ['shared', 'restore', 'demo']);
     check(fs.existsSync(f.at('collection/books/demo/wiki/_book.md')), '1250: shared restore did not put the Book back');
     f.put('shelf/demo/wiki/alpha.md', '# Alpha\n\nEdited on the Shelf before the refresh.\n');
@@ -1617,10 +1665,16 @@ async function section1250(): Promise<void> {
     p.book('pages', '# Map\n\n- [[books/pages/wiki/one|One]]\n- [[books/pages/wiki/two|Two]]\n');
     p.put('ws/collection/books/pages/wiki/one.md', '# One\n\nThe first page.\n');
     p.put('ws/collection/books/pages/wiki/two.md', '# Two\n\nThe second page.\n');
+    const opened = ['desk', 'open', 'book', 'pages', '--location', 'collection', '--seat', 'first'];
+    const closed = ['desk', 'close', 'book', 'pages', '--location', 'collection', '--seat', 'first'];
+    equal(p.cli(opened).exit, 0, '1250: open the local Book before promotion');
+    equal(p.cli(closed).exit, 0, '1250: close the local Book before promotion');
     const promotePlan = p.json(p.cli(['shared', 'promote', 'pages', '--seat', 'first', '--preflight', '--json']));
     equal(promotePlan['estimated_write_seconds'], 100, '1250: preflight estimates four pages and Catalog');
     const promoted = p.gated(['shared', 'promote', 'pages']);
     equal(p.json(promoted)['status'], 'written', '1250: finished promotion reports written status');
+    const reopen = 'deskpost basic-memory open pages --seat first';
+    same(p.json(promoted)['reopen'], [{ seat: 'first', open: reopen }], '1250: promotion prints the reopening command for the seat that closed the Book');
     const upkeep = p.gated(['shared', 'upkeep', 'pages', '--seats', 'first']);
     equal(p.json(upkeep)['status'], 'written', '1250: upkeep grant reports written status');
     const catalog = JSON.parse(p.cli(['mcp', 'call', 'read_book_catalog', '--location', 'collection', '--seat', 'first']).stdout).result;
@@ -1632,7 +1686,8 @@ async function section1250(): Promise<void> {
       `1250: promote did not write one progress line per page in order: ${promoted.exit} ${promoted.stderr.slice(0, 600)}`);
     check(JSON.parse(promoted.stdout)['schema'] !== undefined, `1250: promote --json output is no longer one JSON document: ${promoted.stdout.slice(0, 200)}`);
 
-    equal(p.cli(['basic-memory', 'open', 'pages', '--seat', 'first']).exit, 0, '1250: open the promoted Book');
+    equal(p.cli(reopen.split(' ').slice(1)).exit, 0, '1250: the printed command opens the promoted Book');
+    equal(p.json(p.gated(['shared', 'promote', 'pages']))['reopen'], undefined, '1250: a rerun omits a seat that already reopened the Book');
     const heading = 'Reading "as printed" & keeping it whole';
     const content = p.put('shared section.md', 'A quoted heading survives.\n');
     const args = ['shared', 'replace-page', 'pages', 'one', '--add-section', heading, '--content-path', content, '--seat', 'first'];
@@ -1914,6 +1969,28 @@ async function section1397(): Promise<void> {
     const local = read('collection', 'local');
     check(!local?.isError && local?.content[0].text.includes('# Advice fixture'), '1397: read back the collection page');
 
+    const escapes = '[Outside](../../other/wiki/page.md)';
+    const stays = '[Same Book](../page.md#heading)';
+    const clean = `# Link preview\n\n${stays} and [Outside website](https://example.com).\n\n` +
+      '```md\n[Example](../../other/wiki/example.md)\n```\n';
+    const linkPage = f.put('links.md', clean + '\n' + escapes + '\n');
+    f.put('ws/collection/books/local/wiki/guide/existing.md', '# Original\n');
+    for (const [verb, target] of [['add-page', 'guide/new'], ['replace-page', 'guide/existing']]) {
+      const preview = f.cli(['collection', verb!, 'local', target!, '--content-path', linkPage, '--preflight', '--json', ...seat]);
+      const warnings = f.json(preview).link_warnings;
+      check(preview.exit === 0 && warnings?.length === 1 && warnings[0].includes(escapes) && warnings[0].includes('plain text "Outside"'),
+        `1397: ${verb} warns for the escaping Markdown link only: ${preview.stdout} ${preview.stderr}`);
+    }
+    f.put('links.md', clean);
+    for (const [verb, target] of [['add-page', 'guide/new'], ['replace-page', 'guide/existing']]) {
+      const preview = f.cli(['collection', verb!, 'local', target!, '--content-path', linkPage, '--preflight', '--json', ...seat]);
+      check(preview.exit === 0 && f.json(preview).link_warnings === undefined,
+        `1397: ${verb} preview leaves a same-Book relative link alone: ${preview.stdout} ${preview.stderr}`);
+    }
+    check(!fs.existsSync(path.join(f.workspace, 'collection/books/local/wiki/guide/new.md')) &&
+      fs.readFileSync(path.join(f.workspace, 'collection/books/local/wiki/guide/existing.md'), 'utf8') === '# Original\n',
+      '1397: link previews leave page bytes alone');
+
     const markerPath = path.join(f.workspace, '.library', 'workspace.json');
     const connected = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
     const unconnected = { ...connected };
@@ -2047,6 +2124,96 @@ async function section1398(): Promise<void> {
     }
     equal(f.cli(['desk', 'close', 'book', shared, '--location', 'shared', ...seat]).exit, 0, '1398: close shared Book');
     check(read('shared', shared)?.isError, '1398: the reader refuses a closed shared Book');
+  } finally { await f.dispose(); }
+}
+
+async function section1255(): Promise<void> {
+  const f = await fixture('1255');
+  try {
+    const parts = [
+      ['TRAIN', 'TRAIN: reader-proof'],
+      ['WHY NOW', 'WHY NOW:\n\nA reason.\n\n```text\nROWS: example inside a fence\n```'],
+      ['OWNS PATHS', 'OWNS PATHS:\n\n- kernel/src/reader.ts'],
+      ['STAY OUT OF', 'STAY OUT OF: other files'],
+      ['ROWS', 'ROWS (wrapped detail'],
+      ['CHARTER', 'CHARTER: one row'],
+      ['OPEN', 'OPEN: ready ): proof'],
+      ['CLOSE', 'CLOSE:\n\n**Stop.**'],
+    ] as const;
+    // ROWS borrows a closing line from OPEN for heading recognition, but its response ends before CHARTER.
+    const content = '# Reader proof\n\n' + parts.map(([, text]) => text).join('\n\n') + '\n';
+    const page = 'kickoffs/proof';
+    f.put('ws/collection/projects/alpha/' + page + '.md', content);
+    f.put('ws/collection/projects/alpha/notes/proof.md', content);
+    f.put('ws/.claude/seats/first/.open-projects', 'projects/alpha\n');
+
+    const requests = [
+      { page },
+      ...parts.map(([part]) => ({ page, part })),
+      { page, part: 'UNKNOWN' },
+      { page: 'notes/proof', part: 'ROWS' },
+      { page, part: 'ROWS', section: 'Example' },
+      { page, part: 'ROWS', hash_only: true },
+      { page, part: 1 },
+      { page, part: 'ROWS', slug: 'closed' },
+    ];
+    const input = requests.map((args, id) => JSON.stringify({
+      jsonrpc: '2.0', id, method: 'tools/call',
+      params: { name: 'read_open_project_page', arguments: { slug: 'alpha', ...args } },
+    })).join('\n') + '\n';
+    const served = runCli(['mcp', 'serve', '--workspace', f.workspace, '--seat', 'first'], {
+      cwd: f.root,
+      env: { LIBRARY_WORKSPACE: '', LIBRARY_WORKSPACES: path.join(f.root, 'registry'),
+        LIBRARY_SEAT: '', LIBRARY_SEAT_CLAIM: '', CLAUDE_CONFIG_DIR: path.join(f.root, 'claude-config'),
+        AI_LIBRARY_MCP_URL: '', AI_LIBRARY_PROJECT_ID: '', LIBRARY_SHARED_COLLECTION_ROOT: '' },
+      input,
+    });
+    equal(served.exit, 0, '1255: validated-reader server starts');
+    const responses = served.stdout.trim().split('\n').map(line => JSON.parse(line).result);
+    equal(responses.length, requests.length, '1255: each request has a response');
+    equal(responses[0]?.content?.[0]?.text, content, '1255: whole-page read is unchanged');
+    const hash = responses[0]?.content?.[1]?.text;
+    check(/^sha256: [a-f0-9]{64}$/.test(hash), '1255: whole-page read has a separate hash item');
+    for (const [index, [label, expected]] of parts.entries()) {
+      same(responses[index + 1]?.content, [
+        { type: 'text', text: expected + '\n' },
+        { type: 'text', text: 'page ' + hash },
+      ], '1255: exact bounded part and whole-page hash for ' + label);
+    }
+    const refusalReasons = ['was not found', 'under kickoffs/', 'cannot be combined',
+      'cannot be combined', 'exact label', "Project 'closed' is closed"];
+    for (const [index, reason] of refusalReasons.entries()) {
+      const response = responses[1 + parts.length + index];
+      check(response?.isError === true && response?.content?.length === 1 && response.content[0]?.text.includes(reason),
+        '1255: request returns only its refusal for ' + reason);
+    }
+
+    const body = '# Export proof\n\n````patch\nkeep this\n```\n\n````\n\nOutside.\n';
+    const letter = '---\nfrom_seat: first\nfor_seat: first\nfrom_source: binding\n---\n\n' + body;
+    f.put('ws/collection/projects/alpha/notes/export.md', body);
+    f.put('ws/shelf/letters/wiki/notes/export.md', letter);
+    f.put('ws/.claude/seats/first/.open-books', 'shelf/letters\n');
+    const context = readerContext(f.workspace, path.join(f.workspace, '.claude'), 'first');
+    const letterDisplay = f.json(f.cli(['mcp', 'call', 'read_open_book_page', '--slug', 'letters', '--page', 'notes/export', '--seat', 'first']));
+    check(letterDisplay['result']?.content?.[0]?.text.startsWith('A letter from seat'), '1255: ordinary letter reads have a display preface');
+    const sources = [
+      { source: { kind: 'hub', slug: 'alpha', page: 'notes/export' } as const, content: body, desk: 'projects' },
+      { source: { kind: 'letter', page: 'notes/export' } as const, content: letter, desk: 'books' },
+    ];
+    for (const { source, content, desk } of sources) {
+      const whole = await readExportPage(context, source);
+      same(whole, { text: content, sha256: createHash('sha256').update(content).digest('hex') }, '1255: raw ' + source.kind + ' page and hash');
+      same(await readExportPage(context, source, 'patch'), { text: 'keep this\n```\n\n', sha256: whole.sha256 }, '1255: fenced ' + source.kind + ' part keeps the page hash');
+      f.put(`ws/.claude/seats/first/.open-${desk}`, '');
+      for (const part of [undefined, 'patch']) {
+        try {
+          await readExportPage(context, source, part);
+          check(false, '1255: exporting a closed ' + source.kind + ' succeeded');
+        } catch (error) {
+          check(/closed|not open/i.test((error as Error).message), '1255: export refuses a closed ' + source.kind + ' at the Desk');
+        }
+      }
+    }
   } finally { await f.dispose(); }
 }
 
@@ -2231,6 +2398,7 @@ if (selected(1251) && prerequisite(1251, () => !isCompiled(), 'requires source s
 if (selected(1252) && prerequisite(1252, () => !isCompiled(), 'requires source stand-in')) await section1252();
 if (selected(1253)) await section1253();
 if (selected(1254) && prerequisite(1254, () => !isCompiled(), 'requires source stand-in')) await section1254();
+if (selected(1255)) await section1255();
 if (selected(1397) && prerequisite(1397, () => !isCompiled(), 'requires source stand-in')) await section1397();
 if (selected(1398) && prerequisite(1398, () => !isCompiled(), 'requires source stand-in')) await section1398();
 

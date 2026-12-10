@@ -71,9 +71,10 @@ route.
 Quote capture's `page` field in a ring or letter, never a name built from the title.
 
 Use capture's `ring_line` as the exact ring text and `ring_to` as the recipient's message name. When
-`ring_to` is null, `next` explains why. A Codex writer puts capture's `relay_line`, when present, in its
-reply for Eric to relay. A closed or Codex recipient, a cross-Library letter and a Postbox filing have no
-relay line. For several letters to one seat, the combined forms are defined in ADR-0094; capture writes
+`ring_to` is null, `next` explains why. A Codex writer first rings the recipient through Orca ([Messages
+between seats](messages-between-seats.md#the-doorbell), "The doorbell"). Only if the Orca ring fails or
+has no route does the writer give Eric capture's `relay_line`, if present. A closed or Codex recipient,
+a cross-Library letter and a Postbox filing have no relay line. For several letters to one seat, the combined forms are defined in ADR-0094; capture writes
 only the single-letter form.
 
 - **Answering:** `deskpost capture letters --answers notes/<page> --title "..." --content-path <file>` writes the
@@ -83,8 +84,9 @@ only the single-letter form.
   still be the same seat it was: a letter written before 1.3.8, or with no seat, or whose asker was retired
   and created again, is refused. Then write a plain letter `--for <seat>` that names the page, and close
   the original with `deskpost letters close`.
-  Then **ring the asker** with capture's `ring_line` and `ring_to`, or put its `relay_line` in the Codex
-  reply for Eric ([Messages between seats](messages-between-seats.md), "The doorbell").
+  Then **ring the asker** with capture's `ring_line` and `ring_to`. A Codex writer first rings the asker
+  through Orca ([Messages between seats](messages-between-seats.md#the-doorbell), "The doorbell").
+  Only if the Orca ring fails or has no route does the writer give Eric capture's `relay_line`, if present.
 - **Routing:** `deskpost capture letters --for <seat> --routes notes/<page> --title "..." --content-path <file>`
   hands the letter on to another seat, in any department, inside the same Book. The new letter keeps the
   department it was addressed to and the first asker, opens with a provenance line the program writes, and

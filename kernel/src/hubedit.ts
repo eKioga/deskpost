@@ -1506,9 +1506,9 @@ async function hubEditUnwarned(argv: string[], workspace: string, loadedContent:
   const batchReplacement = (block: Span, text: string): string[] => mode === 'CheckItem'
     ? [setCheckboxState(originalLines[block.start]!, !uncheck), ...originalLines.slice(block.start + 1, block.end + 1)]
     : replacementItemLines(originalLines[block.start]!, removeTrailingBlank(toLines(text)));
-  const buildBody = (text: string): string => {
+  const buildBody = (text: string, heading = section): string => {
     if (subsection !== undefined) return appendToSubsection(appendBase, section, subsection, text);
-    if (!ordered.length) return newProjectBody(appendBase, mode, section, text, matchText, uncheck, true, { occurrence });
+    if (!ordered.length) return newProjectBody(appendBase, mode, heading, text, matchText, uncheck, true, { occurrence });
     for (const block of ordered) newProjectBody(currentBody, mode, section, text, block.match, uncheck, true, { batch: true });
     if (mode === 'CheckItem') return checkBodyItems(currentBody, ordered, !uncheck);
     const lines = [...originalLines];
@@ -1573,8 +1573,18 @@ async function hubEditUnwarned(argv: string[], workspace: string, loadedContent:
   const now = new Date();
   // THE TIME OF THE WRITE (kickoffs/s121 row 6): the plan id above bound the text as given; only the new text is filled,
   // never the page's existing lines, and the readback judges what was written.
-  const filling = hasWritePlaceholders(content);
-  const fillBody = () => buildBody(fillWritePlaceholders(content, now, stateDirectory, () => seat));
+  // A NEW SECTION'S HEADING IS FILLED AS ITS BODY IS (kickoffs/s268 row 2; the Report of 2026-11-30, "the now placeholder
+  // in a hub edit --section heading"): add-section wrote `## Second stop ({now})` literally while the preflight said the
+  // text would be filled. Only add-section's heading is new text; every other mode's --section names a heading already there.
+  // The heading is judged and filled as the `## ` line it becomes, so a heading such as `~~~ {now}` is never read as a fence.
+  const headingFilling = mode === 'AddSection' && hasWritePlaceholders(`## ${section}`);
+  const filling = hasWritePlaceholders(content) || headingFilling;
+  const fill = (text: string): string => fillWritePlaceholders(text, now, stateDirectory, () => seat);
+  let writtenSection = section;
+  const fillBody = () => {
+    if (headingFilling) writtenSection = fill(`## ${section}`).slice(3);
+    return buildBody(fill(content), writtenSection);
+  };
   const filledReplacement = mode === 'ReplaceItem' && filling ? fillBody() : null;
   const needsConfirmation = isReplacing && (mode !== 'ReplaceItem'
     || !linesPreserved(currentLines, proposedLines) || !linesPreserved(currentLines, toLines(filledReplacement ?? proposedBody)));
@@ -1696,7 +1706,8 @@ async function hubEditUnwarned(argv: string[], workspace: string, loadedContent:
         };
       }
     }
-    const placeholderAdvice = writePlaceholderAdvice(content);
+    const headingAdvice = headingFilling ? `The heading '## ${section}' holds a placeholder: it is shown here as written and filled when the edit is applied, as the body's are.` : '';
+    const placeholderAdvice = [headingAdvice, writePlaceholderAdvice(content) ?? ''].filter(Boolean).join(' ');
     if (placeholderAdvice) plan['time_placeholders'] = placeholderAdvice;
     plan['page_size_warning'] = sizeWarnings[0]!;
     plan['section_size_warning'] = sizeWarnings[1]!;
@@ -1863,6 +1874,7 @@ async function hubEditUnwarned(argv: string[], workspace: string, loadedContent:
     previous_sha256: currentHash,
     written_sha256: writtenHash,
     ...(filling ? { approved_sha256: proposedHash, time_placeholders_filled: true } : {}),
+    ...(headingFilling ? { written_section: writtenSection } : {}),
     added_lines: counts.added_lines,
     removed_lines: counts.removed_lines,
     journal_path: journalPath,

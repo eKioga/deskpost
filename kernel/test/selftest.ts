@@ -5180,7 +5180,7 @@ async function section51(): Promise<void> {
     equal(runCli(['seat', 'settings', 'home-lab', '--assistant', 'none', '--workspace', library], { env }).exit, 0, 'clear wizard preference for fallback compatibility');
     const codexNew = menu(['a', 'n1'], ['--workspace', library]);
     check(codexNew.stdout.includes('New conversations now use Codex.') && codexNew.stdout.includes('This starts a new Codex conversation'), `switching to Codex was not said as a new conversation: ${codexNew.stdout.slice(-600)}`);
-    check(logLines().some((line) => /^codex\s+"?--no-daemon"?\s*$/.test(line.trim())), `a new Codex conversation lost its isolation default: ${logLines().join(' | ')}`);
+    check(logLines().some((line) => /^codex\s+"?--no-daemon"?\s+"?-c"?\s+"?check_for_update_on_startup=false"?\s*$/.test(line.trim())), `a new Codex menu launch omitted the isolation or startup update default: ${logLines().join(' | ')}`);
     const activity = fs.readFileSync(path.join(library, '.claude', 'seats', 'home-lab', 'activity.json'), 'utf8');
     check(activity.includes(codexSession) && activity.includes('"codex"'), `the Codex session's reported conversation was not recorded for the seat: ${activity}`);
     fs.rmSync(payload);
@@ -5295,8 +5295,8 @@ if (selected(51)) await section51();
 // --- 52. AN INSTALL ENDS ON A FORK: SHOW ME AROUND, OR THE MAIN MENU (PLAN-install-onboarding.md step 5) ---------------
 
 // `setup --welcome`, which install.ps1 runs once it has let go of everything. Show me around makes the Deskpost Help Hub
-// and a seat of the same name and starts the Librarian there with the tutorial prompt; run again, both are reused; the
-// tutorial seat is then an ordinary menu seat whose number lands in the same conversation. With no assistant only the
+// and a seat of the same name and starts the Librarian there with the tutorial prompt; at the tour's end the seat is
+// retired (s270), so a second run reuses the Hub and builds a fresh seat in a new conversation. With no assistant only the
 // menu and later are offered. With no terminal the fork says nothing and launches nothing.
 async function section52(): Promise<void> {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-welcome-')));
@@ -5333,25 +5333,86 @@ async function section52(): Promise<void> {
     // ONLY ENTER OR y GOES (Codex #12): "no" at the preview creates nothing.
     const refused = welcome(['', 'no']);
     check(refused.stdout.includes('Nothing was created') && !fs.existsSync(path.join(library, 'collection', 'projects', 'deskpost-help')) && !fs.existsSync(log), `"no" at Show me around created or started something: ${refused.stdout.slice(-400)}`);
-    const around = welcome(['', '']);
+    const around = welcome(['', '', '']);
     check(around.exit === 0 && around.stdout.includes('[Enter] Show me around') && around.stdout.includes('[m]     Main menu'), `the fork did not offer the tutorial and the menu: ${around.stdout.slice(0, 500)} ${around.stderr}`);
     const project = path.join(library, 'collection', 'projects', 'deskpost-help', '_project.md');
     check(fs.existsSync(project) && fs.readFileSync(project, 'utf8').includes('Deskpost Help'), 'Show me around did not create the Deskpost Help Hub');
     check(lines().some((line) => line.includes('--session-id') && line.includes('Welcome me to Deskpost and show me around.')), `the tutorial did not start with its prompt under a minted id: ${lines().join(' | ')}`);
     const tutorialId = /--session-id"? "?([0-9a-f-]{36})/.exec(lines().join('\n'))?.[1] ?? '';
 
-    const again = welcome(['', '']);
-    check(again.stdout.includes('(it exists, and is reused)') && !again.stderr.includes('already exists'), `a second Show me around did not reuse the Hub and the seat: ${again.stdout.slice(-500)} ${again.stderr}`);
+    // THE HELP SEAT IS DISPOSABLE (kickoffs/s270, help-seat-disposable): the preview says so; at the tour's end the
+    // retirement is previewed and Enter retires the seat through `seat retire` (its Desk and conversation record archived,
+    // its registry row gone; `seat retire` refuses a held seat, so a record proves the claim was let go) while the Hub
+    // stays; `h` from the main menu then builds a fresh seat, a new incarnation, in a new conversation.
+    const archiveRoot = path.join(library, 'internal', 'seat-archive');
+    const retirements = () => (fs.existsSync(archiveRoot) ? fs.readdirSync(archiveRoot).filter((name) => name.startsWith('deskpost-help-')).sort() : [])
+      .map((name) => ({ name, record: JSON.parse(fs.readFileSync(path.join(archiveRoot, name, 'seat.json'), 'utf8')) as Record<string, unknown>, conversations: fs.existsSync(path.join(archiveRoot, name, 'conversations.json')) }));
+    const helpRow = () => (JSON.parse(fs.readFileSync(path.join(library, '.claude', 'seats', '_registry.json'), 'utf8')) as { seats: Record<string, unknown>[] }).seats.find((row) => row['seat'] === 'deskpost-help');
+    const sessionIds = () => [...lines().join('\n').matchAll(/--session-id"? "?([0-9a-f-]{36})/g)].map((match) => match[1]);
+    const first = retirements();
+    check(around.stdout.includes('After the tour  you are asked to retire seat deskpost-help') && around.stdout.includes('Tour finished. Retire seat deskpost-help') && around.stdout.includes('Seat deskpost-help retired.'), `Show me around did not preview and retire the help seat at the tour's end: ${around.stdout.slice(-900)}`);
+    check(first.length === 1 && first[0]!.record['seat'] === 'deskpost-help' && typeof first[0]!.record['seat_id'] === 'string' && first[0]!.conversations && helpRow() === undefined && !fs.existsSync(path.join(library, '.claude', 'seats', 'deskpost-help')), `the tour's end did not retire the help seat: ${JSON.stringify(first)} ${JSON.stringify(helpRow())} ${around.stdout.slice(-500)}`);
 
-    // THE TUTORIAL SEAT IS AN ORDINARY MENU SEAT, AND ITS NUMBER LANDS IN THE SAME CONVERSATION.
-    const transcripts = path.join(root, 'transcripts', 'p');
-    fs.mkdirSync(transcripts, { recursive: true });
-    const lastId = [...lines().join('\n').matchAll(/--session-id"? "?([0-9a-f-]{36})/g)].map((match) => match[1]).pop() ?? tutorialId;
-    fs.writeFileSync(path.join(transcripts, `${lastId}.jsonl`), '{"type":"ai-title","aiTitle":"The Deskpost tour"}\n');
+    const againScript = path.join(root, 'again-h.txt');
+    fs.writeFileSync(againScript, 'h\n\n\n');
+    const again = runCli(['menu', '--workspace', library, '--script', againScript], { cwd: root, env });
+    const second = retirements();
+    const secondId = sessionIds().pop() ?? '';
+    check(again.exit === 0 && again.stdout.includes('[h, Enter] Show me around') && again.stdout.includes('"Deskpost Help" (it exists, and is reused)') && again.stdout.includes('Seat  deskpost-help (new)') && again.stdout.includes('Seat deskpost-help retired.'), `h from the main menu did not reuse the Hub and build a fresh seat: ${again.stdout.slice(-900)} ${again.stderr}`);
+    check(secondId !== '' && secondId !== tutorialId && lines().filter((line) => line.includes('Welcome me to Deskpost and show me around.')).length === 2, `the second tour did not start a new conversation with the tour prompt: ${lines().join(' | ')}`);
+    check(second.length === 2 && second.every((entry) => entry.record['seat'] === 'deskpost-help' && entry.conversations) && second[0]!.record['seat_id'] !== second[1]!.record['seat_id'] && helpRow() === undefined, `the second tour was not a fresh incarnation, retired in its own record: ${JSON.stringify(second)}`);
+
+    // k KEEPS THE SEAT, and its claim is let go all the same: seat status reads it free.
+    const kept = welcome(['', '', 'k']);
+    const status = runCli(['seat', 'status', 'deskpost-help', '--workspace', library, '--json'], { env });
+    const keptRow = status.exit === 0 ? (JSON.parse(status.stdout) as { seats: Record<string, unknown>[] }).seats.find((row) => row['seat'] === 'deskpost-help') : undefined;
+    check(kept.stdout.includes('Seat deskpost-help was kept. Show me around reuses it next time.') && helpRow() !== undefined && retirements().length === 2 && keptRow?.['claim'] === 'free', `k at the tour's end did not keep the seat with its claim let go: ${kept.stdout.slice(-600)} ${status.stdout} ${status.stderr}`);
+
+    // AN EXISTING HELP SEAT IS REUSED, THEN RETIRED LIKE ANY OTHER; a retirement in a second that already has a folder
+    // gets its own (s270): every second of the next minute is planted, and each planted record must survive beside it.
+    const keptId = String(helpRow()?.['seat_id'] ?? '');
+    const pad = (value: number) => String(value).padStart(2, '0');
+    const planted: string[] = [];
+    for (let offset = 0; offset < 60; offset += 1) {
+      const at = new Date(Date.now() + offset * 1000);
+      const name = `deskpost-help-${at.getUTCFullYear()}${pad(at.getUTCMonth() + 1)}${pad(at.getUTCDate())}-${pad(at.getUTCHours())}${pad(at.getUTCMinutes())}${pad(at.getUTCSeconds())}`;
+      if (fs.existsSync(path.join(archiveRoot, name))) continue; // a real retirement's folder is never overwritten
+      fs.mkdirSync(path.join(archiveRoot, name), { recursive: true });
+      fs.writeFileSync(path.join(archiveRoot, name, 'seat.json'), JSON.stringify({ seat: 'deskpost-help', seat_id: 'planted', project: 'deskpost-help' }) + '\n');
+      planted.push(name);
+    }
+    const reused = welcome(['', '', '']);
+    const after = retirements();
+    const keptRecord = after.find((entry) => entry.record['seat_id'] === keptId);
+    check(reused.stdout.includes('Seat  deskpost-help (it exists, and is reused)') && reused.stdout.includes('Seat deskpost-help retired.') && keptRecord !== undefined && helpRow() === undefined, `an existing help seat was not reused and then retired: ${reused.stdout.slice(-700)} ${reused.stderr}`);
+    check(keptRecord !== undefined && /-\d{8}-\d{6}-2$/.test(keptRecord.name) && planted.every((name) => after.some((entry) => entry.name === name && entry.record['seat_id'] === 'planted')), `a retirement in a second that already had a folder overwrote it or took no folder of its own: ${JSON.stringify(after.filter((entry) => entry.record['seat_id'] !== 'planted'))}`);
+    // A HELP SEAT RETIRED WHILE THE TOUR RAN means the seat here now is not the one the tour used: it is never offered.
+    // The fake agent plants that retirement record while it runs, as another terminal would.
+    const swapBin = path.join(root, 'swap-bin');
+    fs.mkdirSync(swapBin);
+    const swapped = path.join(archiveRoot, 'deskpost-help-swapped');
+    const swapRecord = JSON.stringify({ seat: 'deskpost-help', seat_id: 'swapped', project: 'deskpost-help' });
+    fakeAssistant(swapBin, 'claude', log, process.platform === 'win32'
+      ? `mkdir "${swapped}"\r\n> "${path.join(swapped, 'seat.json')}" echo ${swapRecord}\r\n`
+      : `mkdir -p "${swapped}"\nprintf '%s\\n' '${swapRecord}' > "${path.join(swapped, 'seat.json')}"\n`);
+    const guarded = welcome(['', ''], { PATH: swapBin + path.delimiter + (process.env['PATH'] ?? '') });
+    check(fs.existsSync(path.join(swapped, 'seat.json')) && guarded.stdout.includes('Seat deskpost-help was kept, not retired: it is no longer the seat this tour used') && !guarded.stdout.includes('Tour finished. Retire seat') && helpRow() !== undefined, `a help seat replaced while the tour ran was offered for retirement: ${guarded.stdout.slice(-700)} ${guarded.stderr}`);
+    // A RETIREMENT RECORD THAT CANNOT BE READ never ends the tour early and never lets its seat be offered.
+    const unreadable = path.join(archiveRoot, 'other-unreadable');
+    fs.mkdirSync(unreadable);
+    fs.writeFileSync(path.join(unreadable, 'seat.json'), 'null\n');
+    const agentsBefore = lines().length;
+    const unread = welcome(['', '']);
+    check(unread.exit === 0 && lines().length > agentsBefore && unread.stdout.includes('Seat deskpost-help was kept, not retired: the retirement records in internal/seat-archive/ cannot all be read') && helpRow() !== undefined, `an unreadable retirement record ended the tour early or let its seat be offered: ${unread.stdout.slice(-700)} ${unread.stderr}`);
+    fs.rmSync(unreadable, { recursive: true, force: true });
+    // A RECORD THE READER NAMES AS A FAULT (it does not parse) keeps the seat the same way.
+    fs.mkdirSync(unreadable);
+    fs.writeFileSync(path.join(unreadable, 'seat.json'), '{\n');
+    const faulted = welcome(['', '']);
+    check(faulted.exit === 0 && faulted.stdout.includes('Seat deskpost-help was kept, not retired: the retirement records in internal/seat-archive/ cannot all be read') && helpRow() !== undefined, `a retirement record that does not parse let the help seat be offered: ${faulted.stdout.slice(-700)} ${faulted.stderr}`);
+    fs.rmSync(unreadable, { recursive: true, force: true });
     const script = path.join(root, 'menu.txt');
     fs.writeFileSync(script, '1\n');
-    const fromMenu = runCli(['menu', '--script', script, '--transcript-root', path.dirname(transcripts), '--width', '200'], { cwd: library, env });
-    check(fromMenu.stdout.includes('deskpost-help: Claude Code,') && lines().some((line) => line.includes('--resume') && line.includes(lastId)), `the tutorial seat did not resume from the menu: ${fromMenu.stdout.slice(-600)} ${lines().join(' | ')}`);
 
     // NO ASSISTANT: ONLY THE MENU AND LATER.
     const bare = path.join(root, 'empty-bin');
@@ -7290,9 +7351,21 @@ async function section77(): Promise<void> {
     start('alpha', ['--command', 'claude', '--session-id', id, '--', '--x']);
     equal(lastLine('claude'), `claude --session-id ${id} --name alpha ${folders} --x`, 'a named Claude Code conversation did not get the folders between --session-id and the passthrough');
     start('alpha', ['--command', 'codex', '--resume', id]);
-    equal(lastLine('codex'), `codex resume ${id} ${folders} --no-daemon`, 'a resumed Codex conversation did not get the folders and isolation default after resume <id>');
+    equal(lastLine('codex'), `codex resume ${id} ${folders} --no-daemon -c check_for_update_on_startup=false`, 'a resumed Codex conversation did not get folders and launch defaults after resume <id>');
     start('alpha', ['--command', 'codex']);
-    equal(lastLine('codex'), `codex ${folders} --no-daemon`, 'a new Codex conversation did not get the folders and isolation default');
+    equal(lastLine('codex'), `codex ${folders} --no-daemon -c check_for_update_on_startup=false`, 'a new Codex conversation did not get folders and launch defaults');
+    const typed = start('alpha', ['--command', 'codex', '--', '-c', 'check_for_update_on_startup=true']);
+    equal(typed.ran.exit, 0, 'typed Codex update override launch: ' + typed.ran.stderr);
+    equal(lastLine('codex'), `codex ${folders} --no-daemon -c check_for_update_on_startup=false -c check_for_update_on_startup=true`, 'typed Codex update override must follow the default');
+
+    const flags = ['--flags', 'codex', '--', '-c', 'check_for_update_on_startup=true'];
+    const settings = (args: string[]) => runCli(['seat', 'settings', 'alpha', '--workspace', lib, ...args], { cwd: root, env });
+    const override = settings(['--preflight', ...flags]);
+    equal(override.exit, 0, 'stored Codex update override preview: ' + override.stderr);
+    equal(settings(['--plan-id', JSON.parse(override.stdout).plan_id, ...flags]).exit, 0, 'stored Codex update override approval');
+    const stored = start('alpha', ['--command', 'codex']);
+    equal(stored.ran.exit, 0, 'stored Codex update override launch: ' + stored.ran.stderr);
+    equal(lastLine('codex'), `codex ${folders} --no-daemon -c check_for_update_on_startup=false -c check_for_update_on_startup=true`, 'stored Codex update override must follow the default');
     const neither = start('alpha', ['--command', 'orca']);
     equal(lastLine('orca'), 'orca', 'a command that is neither assistant was handed folders');
     check(neither.result['added_dirs_applied'] === false && String(neither.result['added_dirs_reason']).includes('neither Claude Code nor Codex'), `a command that is neither assistant did not say why it got no folders: ${JSON.stringify(neither.result)}`);
@@ -8263,6 +8336,69 @@ async function section89(): Promise<void> {
     const latinIdentity = 'orchid-café';
     fs.writeFileSync(path.join(gates, 'identity-denylist.txt'), `\uFEFF# fixture\r\n ${identity} # private\r\n${latinIdentity}\n`);
     fs.writeFileSync(path.join(gates, 'identity-allowlist.txt'), `\uFEFF ${approved} # public\n`);
+    const { foldIdentity, identityHits, occurrences } = await import('../src/identityterms.ts');
+    const { hasPrivateIdentity } = await import('../src/releaseaudit.ts');
+
+    // Reference matcher from the pinned base. Keep the folding and search independent.
+    function baseOccurrences(text: string, term: string): number[] {
+      // Case folding per character preserves UTF-16 positions (a full Unicode lower-case can grow).
+      const fold = (s: string) => s.replace(/[\s\S]/g, ch => { const upper = ch.toUpperCase(); return upper.length === 1 ? upper : ch; });
+      const source = fold(text), needle = fold(term), found: number[] = [];
+      if (!needle) return found;
+      for (let start = 0; start <= source.length;) {
+        const at = source.indexOf(needle, start); if (at < 0) break;
+        found.push(at); start = at + 1;
+      }
+      return found;
+    }
+    function baseIdentityHits(sources: { source: string; text: string }[], deny: string[], allow: string[]) {
+      const hits: import('../src/identityterms.ts').IdentityHit[] = [];
+      for (const entry of sources) {
+        const spans = allow.filter(t => t.trim()).flatMap(term => baseOccurrences(entry.text, term).map(start => ({ start, end: start + term.length })));
+        for (const term of deny.filter(t => t.trim())) for (const at of baseOccurrences(entry.text, term)) {
+          if (!spans.some(span => span.start <= at && span.end >= at + term.length)) hits.push({ source: entry.source, line: 1 + (entry.text.slice(0, at).match(/\n/g) ?? []).length, kind: 'identity', match: term });
+        }
+      }
+      return hits;
+    }
+
+    const sources = [
+      { source: 'overlaps', text: 'ababa\nABABA' },
+      { source: 'approval', text: 'preababa\npreABAba' },
+      { source: 'unicode', text: 'ßSS ŉʼN éÉ 𐐨𐐀\n𐐨ß' },
+    ];
+    const denyTerms = ['aba', 'baba', 'ß', 'ss', 'ŉ', 'ʼn', 'é', '𐐨', '𐐀', '𐐨ß', '', ' '];
+    const allowTerms = ['preaba', '𐐨ß', ' '];
+    for (const { source, text } of sources) {
+      for (const term of [...denyTerms, ...allowTerms]) {
+        equal(JSON.stringify(occurrences(text, term)), JSON.stringify(baseOccurrences(text, term)),
+          `base occurrence parity for ${source} / ${JSON.stringify(term)}`);
+      }
+    }
+    equal(JSON.stringify(identityHits(sources, denyTerms, allowTerms)),
+      JSON.stringify(baseIdentityHits(sources, denyTerms, allowTerms)), 'ordered identity records match the base');
+
+    const windowSize = 256 * 1024;
+    const cleanPayload = Buffer.alloc(3 * windowSize + 2, 0x58);
+    const deniedPayload = Buffer.from(cleanPayload);
+    // The first window sees the term in its right margin. The second window owns it.
+    deniedPayload.write(identity, windowSize + 2);
+    const fullDecodingVisits = 2 * Math.ceil(cleanPayload.length / windowSize)
+      + 2 * Math.ceil(Math.floor(cleanPayload.length / 2) / windowSize)
+      + 2 * Math.ceil(Math.floor((cleanPayload.length - 1) / 2) / windowSize);
+    for (const [label, bytes, denied, visits] of [
+      ['six clean decodings', cleanPayload, false, fullDecodingVisits],
+      ['denial in second UTF-8 window', deniedPayload, true, 2],
+    ] as const) {
+      let folds = 0;
+      const found = hasPrivateIdentity(bytes, [identity, latinIdentity], [approved], text => {
+        folds += 1;
+        return foldIdentity(text);
+      });
+      equal(found, denied, `source fold fixture verdict: ${label}`);
+      equal(folds, visits, `one source fold for each of ${visits} window visits: ${label}`);
+    }
+
     const plants: Record<string, Buffer> = {
       'utf8.txt': Buffer.from(`${approved}\n${identity.toUpperCase()}\n`),
     };
@@ -13328,7 +13464,7 @@ async function section143(): Promise<void> {
   // stale record, the menu and the lifecycle say so and name the release, and `seat release` frees it only through its
   // own preview's plan id. A pid the process list still names, an unreadable list, and a live held seat stay protected.
   {
-    const { agentProcessAbsent, processListed, setProcessProbeForSelfTest } = await import('../src/procstart.ts');
+    const { agentProcessAbsence, processListed, setProcessProbeForSelfTest } = await import('../src/procstart.ts');
     const { nativeProcessCalls } = await import('../src/win32proc.ts');
     const { getSeatClaimState } = await import('../src/seatclaim.ts');
     const { seatConversationRecord } = await import('../src/conversation.ts');
@@ -13369,9 +13505,14 @@ async function section143(): Promise<void> {
       // As on a reader's machine, both agents' start times are unreadable; `listed` is what the process list says.
       let listed: boolean | null = false;
       let goneIdentity = 'unreadable';
+      let bootTimeMs: number | null = null;
+      let bootEvents: string | null = null;
+      const bootEvent = (time: number): string => `<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><EventID>12</EventID></System><EventData><Data Name='StartTime'>${new Date(time).toISOString().replace('Z', '0000Z')}</Data></EventData></Event>`;
       setProcessProbeForSelfTest({
         identity: (pid) => (pid === gone ? goneIdentity : pid === live ? 'unreadable' : undefined),
         listed: (pid) => (pid === gone ? listed : pid === live ? false : undefined),
+        windowsBootTimeMs: () => bootTimeMs,
+        windowsBootEvents: () => bootEvents,
       });
       const stale = getSeatClaimState(state, 'first');
       check(stale.state === 'orphaned' && stale.agentAbsent, `an absent agent answering unreadable did not read as orphaned on a stale record: ${JSON.stringify(stale)}`);
@@ -13571,19 +13712,36 @@ async function section143(): Promise<void> {
         check(refused.error.includes('stays protected') && fs.existsSync(bindingFile), `a release went ahead while the process list ${value === null ? 'was unreadable' : 'named the agent'}: ${refused.error} ${JSON.stringify(refused.result)}`);
         check(release(['first', '--preflight']).error.includes('stays protected'), 'an indeterminate agent was previewed for release');
       }
-      // A readable identity is the ordinary rules' to judge, even with the pid missing from the list: here it matches the
-      // binding, so the agent is running and the approved id does nothing.
-      listed = false;
+      // An estimate that crosses a listed agent's start time after a clock adjustment cannot prove it gone.
+      listed = true;
+      const agentStartMs = Date.parse(stale.agentStartUtc);
+      bootTimeMs = agentStartMs + 2_000;
+      bootEvents = bootEvent(agentStartMs - 2_000);
+      check(release(['first', '--preflight']).error.includes('stays protected'), 'a forward clock adjustment exposed a live, unreadable binding');
+      bootEvents = `<Event><System><EventID>1</EventID></System><EventData><Data Name="NewTime">${new Date(agentStartMs - 2_000).toISOString()}</Data></EventData></Event>` + bootEvent(bootTimeMs);
+      check(release(['first', '--preflight']).error.includes('stays protected'), 'a backwards clock adjustment exposed a live, unreadable binding');
+      bootEvents = null;
+      check(release(['first', '--preflight']).error.includes('stays protected'), 'a missing boot event exposed a live, unreadable binding');
+      bootEvents = bootEvent(bootTimeMs + 10_000);
+      check(release(['first', '--preflight']).error.includes('stays protected'), 'a boot record that disagrees with uptime exposed a live, unreadable binding');
+
+      // A readable, matching identity keeps the binding even when the apparent boot evidence says it predates reboot.
+      bootEvents = bootEvent(bootTimeMs);
       goneIdentity = stale.agentStartUtc;
       check(getSeatClaimState(state, 'first').state === 'orphaned' && !getSeatClaimState(state, 'first').agentAbsent, 'a readable, matching identity read as absent');
+      check(release(['first', '--preflight']).error.includes('stays protected'), 'a matching live binding was previewed for release');
       check(release(['first', '--plan-id', planId]).error.includes('stays protected') && fs.existsSync(bindingFile), 'a release went ahead for an agent whose identity reads as running');
       goneIdentity = 'unreadable';
       // A live session stays protected, even when its agent's own reads answer as an absent one's.
       const held = release(['second', '--preflight']);
       check(held.error.includes('has a live session') && getSeatClaimState(state, 'second').state === 'held', `a held seat was offered for release: ${held.error} ${JSON.stringify(held.result)}`);
 
-      listed = false;
-      const applied = release(['first', '--plan-id', planId]);
+      // Windows reused the old process number at boot, so a listed process with an unreadable
+      // identity cannot be this binding's original agent.
+      const afterRestart = release(['first', '--preflight']);
+      const restartPlanId = String(afterRestart.result?.['plan_id'] ?? '');
+      check(restartPlanId.startsWith('seat-release-') && afterRestart.result?.['agent_running'] === false && fs.existsSync(bindingFile), `the pre-boot binding was not previewed for release: ${afterRestart.error}`);
+      const applied = release(['first', '--plan-id', restartPlanId]);
       const archived = String(applied.result?.['archived_to'] ?? '');
       check(applied.result?.['released'] === true && applied.result?.['state_after'] === 'free' && !fs.existsSync(bindingFile), `the approved release did not free the seat: ${applied.error} ${JSON.stringify(applied.result)}`);
       check(archived.startsWith(path.join(w.workspace, 'internal', 'seat-bindings-released')) && fs.existsSync(archived) && fs.readFileSync(archived).equals(bindingBytes), `the released binding was not kept whole: ${archived}`);
@@ -13595,7 +13753,7 @@ async function section143(): Promise<void> {
       check(release(['first', '--plan-id', planId]).error.includes('Nothing to release'), 'a second release of a free seat was not refused');
       // The real reads, probe gone: this process is never absent; the list may be unreadable here (no installed program on PATH), never wrong.
       setProcessProbeForSelfTest(null);
-      check(processListed(process.pid) !== false && !agentProcessAbsent(process.pid), 'the real process list called this running process absent');
+      check(processListed(process.pid) !== false && agentProcessAbsence(process.pid, '') === null, 'the real process list called this running process absent');
       // THE COMPILED PROGRAM, which a reader runs, must read the list for real, or no stale seat could ever be released.
       if (nativeProcessCalls() !== null) check(processListed(process.pid) === true, 'the compiled program could not read a complete process list');
     } catch (error) {
@@ -19214,7 +19372,7 @@ async function section199(): Promise<void> {
     }));
     const said = (id: number) => answers.get(id) ?? { isError: false, text: `no answer: ${(served.stderr ?? '').slice(0, 300)}` };
     const refusedWith = (id: number, text: string, label: string) => check(said(id).isError && said(id).text.includes(text), `${label}: ${said(id).text.slice(0, 300)}`);
-    refusedWith(1, "read_open_project_page takes slug, page, section and hash_only; it does not take 'x'. Nothing was read.", 'an undeclared argument');
+    refusedWith(1, "read_open_project_page takes slug, page, section, part and hash_only; it does not take 'x'. Nothing was read.", 'an undeclared argument');
     refusedWith(2, "read_book_catalog takes location shared, shelf, all, archive, collection or shared-archive; it does not take 'nowhere'.", 'a location outside its list');
     refusedWith(3, "read_project_catalog takes shelf active or archive; it does not take 'attic'.", 'a shelf outside its list');
     refusedWith(4, 'is bound to the workspace', 'another workspace');
@@ -21950,10 +22108,11 @@ async function section221(): Promise<void> {
       mintedId: uuid, dirs: ['D:/fixture'], inbound: ['--settings', 'fixture'], letters: 0, passthrough: ['--color=never'] };
     const plan = planSeatLaunch(input);
     equal(plan.command, 'codex', 'stored assistant selects executable');
-    equal(JSON.stringify(plan.args), JSON.stringify(['--add-dir', 'D:/fixture', '--no-daemon', ...record.args.codex, '--color=never']), 'Codex argument order');
+    equal(JSON.stringify(plan.args), JSON.stringify(['--add-dir', 'D:/fixture', '--no-daemon', '-c', 'check_for_update_on_startup=false', ...record.args.codex, '--color=never']), 'Codex argument order');
     equal(planSeatLaunch({ ...input, resume: uuid }).args[0], 'resume', 'explicit Codex resume');
     equal(planSeatLaunch({ ...input, command: 'claude' }).assistant, 'claude', 'explicit command wins');
-    check(!planSeatLaunch({ ...input, command: 'claude' }).args.includes('-a'), 'Codex flags reached Claude');
+    const claude = planSeatLaunch({ ...input, command: 'claude' });
+    check(!claude.args.includes('-a') && !claude.args.includes('check_for_update_on_startup=false'), 'Codex flags reached Claude');
     for (const change of [{ command: 'claude', assistant: 'codex' }, { sessionId: uuid }, { passthrough: ['--sandbox=read-only'] },
       { passthrough: ['--no-daemon'] }, { passthrough: ['--remote=host'] }, { passthrough: ['-c', 'daemon_auto_start=true'] }]) {
       let refused = false; try { planSeatLaunch({ ...input, ...change }); } catch { refused = true; }
@@ -21977,9 +22136,11 @@ async function section221(): Promise<void> {
     equal(started.exit, 0, 'Codex CLI preview: ' + started.stderr);
     const result = JSON.parse(started.stdout) as { command_args: string[]; launch_line: string };
     check(result.command_args.includes('--no-daemon'), 'Codex CLI omitted isolation default');
-    equal(escapedArgv(['codex', ...result.command_args]), escapedArgv(['codex', '--no-daemon']), 'CLI argv differs from default planner');
+    equal(escapedArgv(['codex', ...result.command_args]), escapedArgv(['codex', '--no-daemon', '-c', 'check_for_update_on_startup=false']), 'CLI argv differs from default planner');
     const resumed = cli(['seat', 'start', 'first', '--command', 'codex', '--resume', uuid, '--no-launch']);
-    check(resumed.exit === 0 && (JSON.parse(resumed.stdout) as { command_args: string[] }).command_args.includes('--no-daemon'), 'resumed Codex lost isolation default');
+    equal(resumed.exit, 0, 'resumed Codex CLI preview: ' + resumed.stderr);
+    equal(escapedArgv((JSON.parse(resumed.stdout) as { command_args: string[] }).command_args),
+      escapedArgv(['resume', uuid, '--no-daemon', '-c', 'check_for_update_on_startup=false']), 'resumed Codex CLI arguments');
     const conflicting = cli(['seat', 'start', 'first', '--command', 'codex', '--assistant', 'claude', '--no-launch']);
     check(conflicting.exit !== 0 && conflicting.stderr.includes('conflicts'), 'CLI command classification conflict');
     const registry = JSON.parse(fs.readFileSync(path.join(lib, '.claude', 'seats', '_registry.json'), 'utf8')) as { seats: { seat_id: string }[] };
@@ -22127,7 +22288,7 @@ async function section223(): Promise<void> {
     equal(record('first').assistant, 'codex', 'menu did not save assistant');
     // The fake logs argv as cmd.exe echoes it on Windows, quoted, and as sh's $* elsewhere (kickoffs/s155 row 5).
     const argv = (...words: string[]) => (process.platform === 'win32' ? words.map((word) => `"${word}"`) : words).join(' ');
-    check(fs.readFileSync(log, 'utf8').includes(argv('--no-daemon', '-a', 'never', '-s', 'danger-full-access')), 'menu flags did not reach Codex argv');
+    check(fs.readFileSync(log, 'utf8').includes(argv('--no-daemon', '-c', 'check_for_update_on_startup=false', '-a', 'never', '-s', 'danger-full-access')), 'menu flags did not reach Codex argv');
     const oldApproval = record('first').approved.codex.plan_id;
     const cancelled = menu(['s1', 'x', 'q', 'q', 'q']);
     check(cancelled.exit === 0 && record('first').approved.codex.plan_id === oldApproval, 'cancelled preview changed flags');
@@ -22136,8 +22297,9 @@ async function section223(): Promise<void> {
     check(record('second').approved.codex.plan_id !== oldApproval, 'copy inherited source approval instead of approving destination');
     const uuid = '00000000-0000-4000-8000-000000000223';
     fs.writeFileSync(path.join(lib, '.claude', 'seats', 'first', 'activity.json'), JSON.stringify({ session_id: uuid, assistant: 'codex', conversation_recorded_utc: new Date().toISOString() }));
+    equal(cli(['seat', 'dirs', 'first', '--add', bin]).exit, 0, 'menu launch added folder');
     const resumeWithFlags = menu(['1']);
-    check(resumeWithFlags.exit === 0 && resumeWithFlags.stdout.includes('Stored flags for codex:') && fs.readFileSync(log, 'utf8').includes(argv('resume', uuid, '--no-daemon', '-a', 'never')), 'resumed menu launch lost flags');
+    check(resumeWithFlags.exit === 0 && resumeWithFlags.stdout.includes('Stored flags for codex:') && fs.readFileSync(log, 'utf8').includes(argv('resume', uuid, '--add-dir', bin, '--no-daemon', '-c', 'check_for_update_on_startup=false', '-a', 'never', '-s', 'danger-full-access')), 'resumed menu launch lost flags');
     fs.writeFileSync(path.join(lib, '.claude', 'seats', 'first', 'activity.json'), JSON.stringify({ session_id: uuid, assistant: 'claude', conversation_recorded_utc: new Date().toISOString() }));
     const cross = menu(['1']);
     check(cross.exit === 0 && cross.stdout.includes("its last conversation was Claude Code's") && cross.stdout.includes('stays resumable there'), 'cross-owner row or launch explanation missing: ' + cross.stdout.slice(-600));
@@ -22183,9 +22345,15 @@ async function section223(): Promise<void> {
     fs.writeFileSync(recordFile('first'), saved);
 
     // Help creates its assistant under the wrapped creation gate; its later menu launch carries its stored flags.
-    const help = menu(['a', 'h', '']);
-    check(help.exit === 0 && record('deskpost-help').assistant === 'codex', 'help seat assistant was not recorded: ' + help.stdout.slice(-500) + help.stderr);
-    const helpFlags = menu(['s1', 'c', 'first', '', 'q', 'a', 'h', '']);
+    // The help seat is retired at the tour's end (s270), so its launch record is read from its archive, and the flags case
+    // uses a help seat made beforehand, which the tour reuses.
+    const help = menu(['a', 'h', '', '']);
+    const helpArchive = path.join(lib, 'internal', 'seat-archive');
+    const archived = fs.existsSync(helpArchive) ? fs.readdirSync(helpArchive).filter((name) => name.startsWith('deskpost-help-')) : [];
+    check(help.exit === 0 && archived.length === 1 && (JSON.parse(fs.readFileSync(path.join(helpArchive, archived[0]!, 'launch.json'), 'utf8')) as { assistant: string }).assistant === 'codex', 'help seat assistant was not recorded: ' + help.stdout.slice(-500) + help.stderr);
+    const helpPlan = cli(['seat', 'start', 'deskpost-help', '--project', 'deskpost-help', '--record-assistant', 'codex', '--command', 'codex', '--no-launch', '--preflight']);
+    equal(cli(['seat', 'start', 'deskpost-help', '--project', 'deskpost-help', '--record-assistant', 'codex', '--command', 'codex', '--no-launch', '--plan-id', (JSON.parse(helpPlan.stdout) as { plan_id: string }).plan_id]).exit, 0, 'help seat made before the flags case');
+    const helpFlags = menu(['s1', 'c', 'first', '', 'q', 'a', 'h', '', 'k']);
     check(helpFlags.exit === 0 && helpFlags.stdout.includes('Stored flags for codex:'), 'help launch did not carry flags: ' + helpFlags.stdout.slice(-500));
     // A creation preview is bound to its assistant as well as its prior choices.
     equal(cli(['hub', 'new', 'wizard', '--title', 'Wizard']).exit, 0, 'wizard Hub');
@@ -23401,6 +23569,11 @@ async function section245(): Promise<void> {
   }
   for (const detail of ["nothing new: written with Eric's yes", 'nothing new: what waits for Eric', 'nothing new: waits for your upgrade'])
     equal(run(answer.replace('nothing new: no project work', detail)).waits.length, 0, 'past/descriptive approval became wait');
+  const noWait = run(answer.replace('no project work', 'nothing waits on Eric'));
+  equal(noWait.closeout, 'done', 'a verdict saying nothing waits on Eric closes cleanly');
+  same(noWait.waits, [], 'a verdict saying nothing waits on Eric records no wait');
+  const mixedWait = run(answer.replace('no project work', 'nothing waits on Eric for the review; publishing waits on your yes'));
+  equal(mixedWait.closeout, 'waits', 'a real wait beside a negated wait still stops closeout');
   const stale = observeCheckpoint(run(updated, wrote), [{kind:'hub',name:'alpha',page:'_project',at:300}]);
   equal(stale.closeout, 'stale', 'later write did not stale closeout');
   equal(observeCheckpoint(done, []).closeout, 'done', 'read-only observation staled closeout');
@@ -23750,6 +23923,22 @@ async function section249(): Promise<void> {
     check(triage.includes('triage batch'),'triage batch missing');
     check(!/[A-Za-z]:[\\/]/.test(triage),'triage holds a drive path');
     check(!triage.includes('deskpost-lead'),'triage holds a site seat');
+    // s265: Deskpost Reports go to report-triage, whose round owns their intake; the shipped skill keeps the generic route.
+    check(triage.includes('`/report-triage`')&&triage.includes('Deskpost Reports go to `report-triage`'),'triage does not send Deskpost Reports to report-triage');
+    for(const duplicate of ["report-triage`'s intake",'For a Deskpost Report','placed on the map','candidate for the train'])
+      check(!triage.includes(duplicate),'triage repeats report-triage intake: '+duplicate);
+    check(/without\s+`report-triage` every Report,\s+follows the steps below/.test(triage)&&/follows its\s+project's intake rules/.test(triage)
+      &&/has no `report-triage` skill\):\s+then step 5 below is the route/.test(triage),'triage lost its generic route');
+    // s265-r2: with report-triage installed, route by the configured triager (`triager.state`), never by the skill file alone.
+    const route=(state:string)=>(triage.match(new RegExp('^- \\*\\*`'+state+'`[^\\n]*(?:\\n  [^\\n]*)*','m'))??[''])[0];
+    check(/run `deskpost triage prepare --json`\s+and read `triager\.state`\. When this Library has the `report-triage` skill:/.test(triage),'triage does not route by the configured triager');
+    const here=route('this-seat');
+    check(here.startsWith('- **`this-seat` or `other-seat`**')&&/this Library is the configured triager/.test(here)&&here.includes('`/report-triage`')&&/in the triager seat's\s+session/.test(here)&&/use none of the steps below for those Reports/.test(here),'triager Library: Deskpost Reports not sent to /report-triage');
+    const elsewhere=route('other-library');
+    check(/configured triager is another Library/.test(elsewhere)&&/start no\s+round here/.test(elsewhere)&&elsewhere.includes('`deskpost reports send-pending --preflight`')
+      &&/preview/.test(elsewhere)&&/Use none of\s+the steps below/.test(elsewhere)&&!elsewhere.includes('`/report-triage`'),'other triager Library: send-pending route missing or a round started');
+    const unset=route('none');
+    check(/no triager is configured/.test(unset)&&/the steps below\s+apply/.test(unset)&&!unset.includes('report-triage'),'no triager: the skill\'s own steps do not apply');
     const meanwhile=fs.readFileSync(path.join(ws,'.agents/skills/meanwhile/SKILL.md'),'utf8');
     check(/^name: meanwhile$/m.test(meanwhile),'meanwhile skill name missing');
     check(meanwhile.includes('deskpost meanwhile prepare --json'),'meanwhile preparation missing');
@@ -23759,6 +23948,19 @@ async function section249(): Promise<void> {
     check(!meanwhile.includes('deskpost-lead'),'meanwhile holds a site seat');
     runLibraryInit(options);
     check(skillPlans(ws,PROGRAM_ROOT).plans.every(p=>p.action==='unchanged'),'repeat init changed skills');
+    // s265 upgrade: a Library holding an earlier Deskpost-written triage copy (its hash in the manifest) gets the pointer in both harnesses.
+    const earlier='---\nname: triage\n---\n\n5. For a Deskpost Report, take it through `report-triage`\'s intake.\n';
+    for(const location of SKILL_LOCATIONS) {
+      const folder=path.join(ws,location,'triage'), manifestPath=path.join(folder,SKILL_MANIFEST);
+      const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
+      manifest.files['SKILL.md']=[...manifest.files['SKILL.md'],createHash('sha256').update(earlier,'utf8').digest('hex')];
+      fs.writeFileSync(manifestPath,JSON.stringify(manifest,null,2)+'\n');fs.writeFileSync(path.join(folder,'SKILL.md'),earlier);
+    }
+    check(skillPlans(ws,PROGRAM_ROOT).plans.filter(p=>p.action==='updated'&&p.name.endsWith('/triage/SKILL.md')).length===SKILL_LOCATIONS.length,'upgrade does not plan both triage copies');
+    runLibraryInit(options);
+    for(const location of SKILL_LOCATIONS)
+      equal(fs.readFileSync(path.join(ws,location,'triage/SKILL.md'),'utf8'),fs.readFileSync(path.join(PROGRAM_ROOT,'.agents/skills/triage/SKILL.md'),'utf8'),'upgrade left the earlier triage copy: '+location);
+    check(skillPlans(ws,PROGRAM_ROOT).plans.every(p=>p.action==='unchanged'),'init after upgrade changed skills');
     const collision=path.join(root,'collision'), user=path.join(collision,'.agents/skills/save/SKILL.md');
     fs.mkdirSync(path.dirname(user),{recursive:true});fs.writeFileSync(user,'reader-owned save\n');
     runLibraryInit({...options,workspacePath:collision});
@@ -33206,6 +33408,33 @@ async function section446(): Promise<void> {
       try { parseEnvelope(text); } catch (error) { refusal = (error as Error).message; }
       check(refusal.length > 0, `446: ${what} was not refused`);
     }
+
+    // A FOLLOW-UP NAMES THE KICKOFF IT SUPERSEDES (kickoffs/s272 row 1): version 2, one more header line, the payload and
+    // its hash unchanged; version 1 is unchanged without it.
+    const follow = buildEnvelope('k-test-r2', cases[1]![1], 'k-test');
+    const plain = buildEnvelope('k-test-r2', cases[1]![1]);
+    equal(follow.payload, plain.payload, '446 (supersedes): the payload changed with --supersedes');
+    equal(follow.sha256, plain.sha256, '446 (supersedes): the hash changed with --supersedes');
+    check(follow.text.startsWith(`# Kickoff: k-test-r2\nkickoff-envelope: 2\nsha256 ${plain.sha256}\nbytes ${plain.bytes}\nsupersedes k-test\n\n`), `446 (supersedes): the version 2 header is not as written: ${JSON.stringify(follow.text.slice(0, 200))}`);
+    check(plain.text.startsWith('# Kickoff: k-test-r2\nkickoff-envelope: 1\n') && !plain.text.includes('supersedes') && plain.supersedes === undefined, '446 (supersedes): an envelope without it is not version 1 as before');
+    const back = parseEnvelope(transit(follow.text));
+    check(back.supersedes === 'k-test' && back.payload === plain.payload && back.id === 'k-test-r2', `446 (supersedes): the supersedes id did not round-trip: ${JSON.stringify(back).slice(0, 200)}`);
+    equal(parseEnvelope(transit(plain.text)).supersedes, undefined, '446 (supersedes): a version 1 envelope reads as superseding something');
+    for (const [what, make] of [['itself', () => buildEnvelope('k-test', 'x\n', 'k-test')], ['a bad id', () => buildEnvelope('k-test', 'x\n', 'K_Old')]] as const) {
+      let refusal = '';
+      try { make(); } catch (error) { refusal = (error as Error).message; }
+      check(refusal.length > 0, `446 (supersedes): superseding ${what} was not refused`);
+    }
+    for (const [what, text] of [
+      ['version 1 with a supersedes line', follow.text.replace('kickoff-envelope: 2', 'kickoff-envelope: 1')],
+      ['version 3', follow.text.replace('kickoff-envelope: 2', 'kickoff-envelope: 3')],
+      ['itself', follow.text.replace('supersedes k-test\n', 'supersedes k-test-r2\n')],
+      ['a bad supersedes id', follow.text.replace('supersedes k-test\n', 'supersedes K_Old\n')],
+    ] as const) {
+      let refusal = '';
+      try { parseEnvelope(transit(text)); } catch (error) { refusal = (error as Error).message; }
+      check(refusal.length > 0, `446 (supersedes): ${what} was not refused`);
+    }
   } catch (error) {
     failures.push(`section 446 stopped early: ${(error as Error).message}`);
   }
@@ -33271,6 +33500,24 @@ async function section447(): Promise<void> {
     equal(t.withDelivery(t.home.lib, heldId).length, 1, '447: the resumed send wrote a second letter');
     equal(fs.readdirSync(t.notesOf(t.home.lib)).filter((name) => fs.readFileSync(path.join(t.notesOf(t.home.lib), name), 'utf8').includes('# Kickoff: k2')).length, 1, '447: two letters carry the Kickoff k2');
     equal(writes(`postbox/inbox/${t.far.id}/${heldId}.md`), 1, '447: the resumed send wrote the server twice');
+
+    // --supersedes (kickoffs/s272 row 1): the envelope names the earlier Kickoff, version 2, and the answer says so.
+    page('k3', '# k3 kickoff\n\nOne row, again.\n');
+    const follow = t.cli(t.home.lib, ['kickoff', 'send', 'kickoffs/k3', '--library', 'Far Office', '--for', 'clerk', '--supersedes', 'k2', '--json'], 'asker');
+    check(follow.exit === 0, `447 (supersedes): kickoff send --supersedes refused: ${follow.stderr.slice(0, 400)}`);
+    const followed = t.json(follow);
+    equal(followed['supersedes'], 'k2', '447 (supersedes): the answer does not name the Kickoff it supersedes');
+    const followEntry = JSON.parse(fs.readFileSync(t.outbox(t.home.lib, String(followed['delivery_id'] ?? '')), 'utf8')) as { body: string };
+    equal(followEntry.body, buildEnvelope('k3', '# k3 kickoff\n\nOne row, again.\n', 'k2').text, "447 (supersedes): the outbox entry's body is not the version 2 envelope");
+    equal((followed['postbox'] as Record<string, unknown> | undefined)?.['state'], 'sent', '447 (supersedes): the letter was not sent');
+    // A bad or self-naming id is refused before anything is captured.
+    for (const bad of ['k3', 'K_2', '']) {
+      const [notes, outbox] = [count(t.notesOf(t.home.lib)), count(path.join(t.home.lib, 'internal', 'postbox', 'outbox'))];
+      const refused = t.cli(t.home.lib, ['kickoff', 'send', 'kickoffs/k3', '--library', 'Far Office', '--for', 'clerk', '--supersedes', bad, '--json'], 'asker');
+      check(refused.exit !== 0 && /Nothing was sent/.test(refused.stderr), `447 (supersedes '${bad}'): not refused: ${refused.exit} ${refused.stderr.slice(0, 300)}`);
+      equal(count(t.notesOf(t.home.lib)), notes, `447 (supersedes '${bad}'): a refused send captured a letter`);
+      equal(count(path.join(t.home.lib, 'internal', 'postbox', 'outbox')), outbox, `447 (supersedes '${bad}'): a refused send queued an outbox entry`);
+    }
   } catch (error) {
     failures.push(`section 447 stopped early: ${(error as Error).message}`);
   } finally {
@@ -33295,12 +33542,12 @@ async function section448(): Promise<void> {
     const pointers = (id: string) => fs.readFileSync(hubFile, 'utf8').split('\n').filter((line) => line.includes(`[[projects/work-clerk/kickoffs/${id}]]`));
     const review = (letter: string) => /^review: (\S+)/m.exec(fs.readFileSync(t.letterFile(t.far.lib, letter), 'utf8'))?.[1];
     // A Kickoff on the sender's Hub, sent, and filed on the far side: the letter page it was filed as.
-    const deliver = (id: string): { letter: string; text: string } => {
+    const deliver = (id: string, extra: string[] = []): { letter: string; text: string } => {
       // A complete Kickoff (kickoffs/s174 row 2: hub edit checks a kickoffs/ page it writes, a received one included).
       const text = `# ${id} kickoff\n\nWrite {now} on the attempt page.\nRow 1.\n\nTRAIN: filled\nWHY NOW: filled\nSIZE: filled\nOWNS: filled\nOWNS PATHS:\n- \`a.ts\`\nSTAY OUT OF: filled\nWHERE THINGS STAND: filled\nMERGE: filled\nROWS:\n1. **A row**: change a.\n   Done when: section 1 passes.\nCOMMANDS: filled\nCHARTER: filled\nNOT CHARTERED: filled\nRULES: filled\nSTANDING ANSWERS: filled\nOPEN: filled\nCLOSE:\n- **Stop.**\n`;
       const file = path.join(t.home.lib, 'collection', 'projects', 'work-asker', 'kickoffs', `${id}.md`);
       fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text);
-      const sent = t.json(t.cli(t.home.lib, ['kickoff', 'send', `kickoffs/${id}`, '--library', 'Far Office', '--for', 'clerk', '--json'], 'asker'));
+      const sent = t.json(t.cli(t.home.lib, ['kickoff', 'send', `kickoffs/${id}`, '--library', 'Far Office', '--for', 'clerk', ...extra, '--json'], 'asker'));
       equal(t.cli(t.far.lib, ['postbox', 'check']).exit, 0, `448: ${id} was not filed`);
       const name = t.withDelivery(t.far.lib, String(sent['delivery_id']))[0] ?? '';
       check(name !== '', `448: no filed letter for ${id}: ${JSON.stringify(sent).slice(0, 300)}`);
@@ -33375,6 +33622,107 @@ async function section448(): Promise<void> {
     check(otherRun.exit !== 0 && otherRun.stderr.includes('Something else'), `448: a pointer with other text was not refused naming it: ${otherRun.stderr.slice(0, 300)}`);
     equal(pointers('k9').length, 1, '448: a second pointer was added beside the other one');
     equal(review(other.letter), 'pending', '448: the letter was closed after a refused pointer');
+
+    // 6. A FOLLOW-UP SENT WITH --supersedes (kickoffs/s272 row 1, kickoff-send-supersedes): the far Hub holds one pending
+    // pointer, so the follow-up's pointer fits only once the earlier one is ticked. Interrupted after each stage and
+    // retried, the earlier pointer is ticked exactly once, in the write that adds the new one, and kickoff check --open
+    // accepts the follow-up.
+    const ticks = (id: string) => fs.readFileSync(hubFile, 'utf8').split('\n').filter((line) => line.startsWith(`- [x] Run ${id}: `)).length;
+    const opens = (id: string) => t.cli(t.far.lib, ['kickoff', 'check', '--open', id], 'clerk');
+    const blocked = deliver('o0');
+    equal(receive(blocked.letter).exit, 0, '448 (supersedes): the first Kickoff was not received');
+    const without = deliver('o0b');
+    const refusedQueue = receive(without.letter);
+    check(refusedQueue.exit !== 0 && refusedQueue.stderr.includes('Run o0:'), `448 (supersedes): a follow-up sent without --supersedes was not refused by the pending pointer: ${refusedQueue.stderr.slice(0, 300)}`);
+    check(!fs.existsSync(pageFile('o0b')) && pointers('o0b').length === 0 && review(without.letter) === 'pending', '448 (supersedes): the refused follow-up wrote something');
+    let earlier = 'o0';
+    for (const [id, point] of [['o1', 'page'], ['o2', 'pointer-write'], ['o3', 'pointer'], ['o4', 'close']] as const) {
+      const sent = deliver(id, ['--supersedes', earlier]);
+      const stopped = receive(sent.letter, { LIBRARY_KICKOFF_FAULT: `after:${point}` });
+      check(stopped.exit !== 0 && stopped.stderr.includes(`after ${point}`), `448 (supersedes ${id}): the fault after ${point} did not stop the receive: ${stopped.exit} ${stopped.stderr.slice(0, 200)}`);
+      const hubStopped = fs.readFileSync(hubFile, 'utf8');
+      const hubStoppedTime = fs.statSync(hubFile).mtimeMs;
+      const retry = receive(sent.letter);
+      check(retry.exit === 0, `448 (supersedes ${id}): the retry after ${point} refused: ${retry.stderr.slice(0, 400)}`);
+      settled(id, sent.letter, sent.text, `supersedes, after ${point}`);
+      equal(pointers(earlier).length, 1, `448 (supersedes ${id}): the earlier pointer ${earlier} is not one line`);
+      equal(ticks(earlier), 1, `448 (supersedes ${id}): the earlier pointer ${earlier} is not ticked exactly once after ${point}`);
+      check((pointers(id)[0] ?? '').startsWith('- [ ] '), `448 (supersedes ${id}): the follow-up's pointer is not pending`);
+      if (point !== 'page') {
+        equal(fs.readFileSync(hubFile, 'utf8'), hubStopped, `448 (supersedes ${id}): the retry after ${point} changed the Hub`);
+        equal(fs.statSync(hubFile).mtimeMs, hubStoppedTime, `448 (supersedes ${id}): the retry after ${point} wrote the Hub again`);
+      }
+      equal(t.json(retry)['supersedes'], earlier, `448 (supersedes ${id}): the answer does not name the superseded Kickoff`);
+      const open = opens(id);
+      check(open.exit === 0, `448 (supersedes ${id}): kickoff check --open did not accept the follow-up: ${open.stdout.slice(0, 300)} ${open.stderr.slice(0, 300)}`);
+      equal(t.json(receive(sent.letter))['status'], 'already-received', `448 (supersedes ${id}): a retry after success did not answer already-received`);
+      equal(ticks(earlier), 1, `448 (supersedes ${id}): a retry after success ticked the earlier pointer again`);
+      earlier = id;
+    }
+
+    // An earlier pointer already ticked is left as it is; the follow-up still lands, and check --open accepts it.
+    tickRun(earlier);
+    const after = deliver('o5', ['--supersedes', earlier]);
+    const late = receive(after.letter);
+    check(late.exit === 0, `448 (supersedes, already ticked): refused: ${late.stderr.slice(0, 400)}`);
+    settled('o5', after.letter, after.text, 'supersedes, already ticked');
+    equal(ticks(earlier), 1, '448 (supersedes, already ticked): the earlier pointer is not ticked exactly once');
+    equal(opens('o5').exit, 0, '448 (supersedes, already ticked): kickoff check --open did not accept the follow-up');
+    tickRun('o5');
+
+    // A follow-up naming a Kickoff whose pointer is not on the far Hub is refused before the page, naming the pointer.
+    const missing = deliver('o6', ['--supersedes', 'nope']);
+    const hubBeforeMissing = fs.readFileSync(hubFile, 'utf8');
+    const refusedMissing = receive(missing.letter);
+    check(refusedMissing.exit !== 0 && refusedMissing.stderr.includes('Run nope:'), `448 (supersedes, missing): not refused naming the pointer: ${refusedMissing.stderr.slice(0, 300)}`);
+    check(!fs.existsSync(pageFile('o6')) && !fs.existsSync(recordFile('o6')) && review(missing.letter) === 'pending' && fs.readFileSync(hubFile, 'utf8') === hubBeforeMissing, '448 (supersedes, missing): the refused receive wrote something');
+    // Sent again with the right id, as the refusal says, the follow-up lands: no record of the refused letter is in its way.
+    const corrected = deliver('o6', ['--supersedes', 'o5']);
+    check(corrected.letter !== missing.letter, '448 (supersedes, corrected): the corrected send reused the refused letter');
+    const correctedRun = receive(corrected.letter);
+    check(correctedRun.exit === 0, `448 (supersedes, corrected): refused: ${correctedRun.stderr.slice(0, 400)}`);
+    settled('o6', corrected.letter, corrected.text, 'supersedes, corrected');
+
+    // A doubled earlier pointer is refused before anything is written, naming it.
+    const nextAt = (text: string) => text.indexOf('\n', text.search(/^## Next[ \t]*$/m)) + 1;
+    const hubClean = fs.readFileSync(hubFile, 'utf8');
+    const twice = '- [x] Run d0: [[projects/work-clerk/kickoffs/d0]] (r1)\n';
+    fs.writeFileSync(hubFile, hubClean.slice(0, nextAt(hubClean)) + twice + twice + hubClean.slice(nextAt(hubClean)));
+    const doubledOld = deliver('o7', ['--supersedes', 'd0']);
+    const hubDoubled = fs.readFileSync(hubFile, 'utf8');
+    const refusedDoubled = receive(doubledOld.letter);
+    check(refusedDoubled.exit !== 0 && refusedDoubled.stderr.includes('Run d0: 2 times'), `448 (supersedes, doubled): not refused naming the pointer twice: ${refusedDoubled.stderr.slice(0, 300)}`);
+    check(!fs.existsSync(pageFile('o7')) && !fs.existsSync(recordFile('o7')) && review(doubledOld.letter) === 'pending' && fs.readFileSync(hubFile, 'utf8') === hubDoubled, '448 (supersedes, doubled): the refused receive wrote something');
+    fs.writeFileSync(hubFile, hubClean);
+    // A Run line that links no Kickoff page is not the pointer it supersedes.
+    fs.writeFileSync(hubFile, hubClean.slice(0, nextAt(hubClean)) + '- [x] Run d1: [[projects/work-clerk/_project]]\n' + hubClean.slice(nextAt(hubClean)));
+    const notKickoff = deliver('o7b', ['--supersedes', 'd1']);
+    const refusedNotKickoff = receive(notKickoff.letter);
+    check(refusedNotKickoff.exit !== 0 && refusedNotKickoff.stderr.includes('no Run d1: pointer'), `448 (supersedes, not a Kickoff link): not refused: ${refusedNotKickoff.stderr.slice(0, 300)}`);
+    check(!fs.existsSync(pageFile('o7b')) && !fs.existsSync(recordFile('o7b')) && review(notKickoff.letter) === 'pending', '448 (supersedes, not a Kickoff link): the refused receive wrote something');
+    fs.writeFileSync(hubFile, hubClean);
+    // Nor is a Run d2: line whose link names another Kickoff.
+    fs.writeFileSync(hubFile, hubClean.slice(0, nextAt(hubClean)) + '- [x] Run d2: [[projects/work-clerk/kickoffs/o5]]\n' + hubClean.slice(nextAt(hubClean)));
+    const otherKickoff = deliver('o7c', ['--supersedes', 'd2']);
+    const refusedOther = receive(otherKickoff.letter);
+    check(refusedOther.exit !== 0 && refusedOther.stderr.includes('no Run d2: pointer'), `448 (supersedes, another Kickoff's link): not refused: ${refusedOther.stderr.slice(0, 300)}`);
+    check(!fs.existsSync(pageFile('o7c')) && !fs.existsSync(recordFile('o7c')) && review(otherKickoff.letter) === 'pending', "448 (supersedes, another Kickoff's link): the refused receive wrote something");
+    fs.writeFileSync(hubFile, hubClean);
+
+    // The follow-up's exact pointer already there beside the unticked earlier one (another writer added it): the receive
+    // ticks the earlier one by itself, once, and finishes; a nested item that mentions it is left as it is.
+    const ahead = deliver('o8', ['--supersedes', 'o6']);
+    const aheadPointer = `- [ ] Run o8: [[projects/work-clerk/kickoffs/o8]] (r1, sha256 \`${sha256OfText(canonicalPayload(ahead.text, 'o8'))}\`, from Home Office)\n`;
+    const audit = '  - [ ] Audit Run o6: after lunch';
+    const hubAhead = fs.readFileSync(hubFile, 'utf8').split('\n').flatMap((line) => line.startsWith('- [ ] Run o6: ') ? [line, audit] : [line]).join('\n');
+    check(hubAhead.includes(audit), '448 (supersedes, pointer already there): the nested item was not planted');
+    fs.writeFileSync(hubFile, hubAhead.slice(0, nextAt(hubAhead)) + aheadPointer + hubAhead.slice(nextAt(hubAhead)));
+    const aheadRun = receive(ahead.letter);
+    check(aheadRun.exit === 0, `448 (supersedes, pointer already there): refused: ${aheadRun.stderr.slice(0, 400)}`);
+    settled('o8', ahead.letter, ahead.text, 'supersedes, pointer already there');
+    equal(ticks('o6'), 1, '448 (supersedes, pointer already there): the earlier pointer is not ticked exactly once');
+    check(fs.readFileSync(hubFile, 'utf8').includes(audit), '448 (supersedes, pointer already there): the nested item that mentions the earlier pointer was ticked');
+    equal(opens('o8').exit, 0, '448 (supersedes, pointer already there): kickoff check --open did not accept the follow-up');
   } catch (error) {
     failures.push(`section 448 stopped early: ${(error as Error).message}`);
   } finally {
@@ -34628,10 +34976,28 @@ async function section477(): Promise<void> {
     got = reading('save gap');
     same([got.stopped, got.gaps], [[], ['Ace (alpha): its save stopped on a gap: This seat\'s Hub is not open, so Now and Next were not saved.']], '477: a save stopped on a gap names it as the save\'s');
     check(!got.text.includes('## Stopped saves') && got.text.includes(gapHeading), `477: with only a gap, the text form lists no stopped save of Eric's and shows the gap under its own heading: ${got.text.slice(0, 600)}`);
-    // The waits state still lists its waits as Eric's, and the dashboard counts them.
-    newest('waits-again', { closeout: 'waits', waits: ['Hub work-alpha: approve the tidy of Now'] });
+    // Read the record produced by the closeout check for both verdicts.
+    const { emptyCheckpoint, observeCheckpoint, beginCheckpoint, checkCheckpoint } = await import('../src/checkpoint.ts');
+    const open = [{ kind: 'hub' as const, name: 'work-alpha' }];
+    const runCloseout = (conversation: string, detail: string) => {
+      const now = Date.now();
+      const state = observeCheckpoint(emptyCheckpoint(conversation, f.seatId('alpha')), []);
+      const request = { id: 'one', kind: 'closeout' as const, at: now, since: null, open, hub: 'work-alpha', trouble: [] };
+      const answer = '```closeout\nreports: none: fixture only\nhub work-alpha: nothing new: ' + detail + '\n```';
+      const checked = checkCheckpoint(beginCheckpoint(state, request), request.id, answer, open, now);
+      newest(conversation, checked);
+      return checked;
+    };
+    const noWait = runCloseout('false-wait', 'nothing waits on Eric');
+    equal(noWait.closeout, 'done', '477: a negative wait verdict finishes closeout');
+    same(noWait.waits, [], '477: a negative wait verdict records no wait');
+    got = reading('negative wait');
+    same([got.stopped, got.gaps, got.dashGaps], [[], [], []], '477: the checked negative verdict lists nothing stopped');
+
+    const realWait = runCloseout('waits-again', 'waits on your yes');
+    equal(realWait.closeout, 'waits', '477: a real wait stops closeout');
     got = reading('waits');
-    same([got.stopped, got.gaps, got.dashGaps], [['Ace (alpha): Hub work-alpha: approve the tidy of Now'], [], []], '477: a close-out that waits lists its waits as Eric\'s, and no gap');
+    same([got.stopped, got.gaps, got.dashGaps], [['Ace (alpha): Hub work-alpha: waits on your yes'], [], []], '477: a close-out that waits lists its waits as Eric\'s, and no gap');
     equal(got.count, clean.count + 1, '477: and the dashboard counts that wait');
   } catch (error) {
     failures.push(`section 477 stopped early: ${(error as Error).message}`);
@@ -45586,6 +45952,15 @@ async function section683(): Promise<void> {
     const second = f.w.startAgent();
     f.w.seatMade('second', 'beta', second, '683: the second seat was not made');
     equal(f.w.as(second, ['desk', 'open', 'book', 'demo', '--location', 'collection', '--seat', 'second', '--workspace', f.lib]).exit, 0, '683: the second seat could not open demo');
+    const closingSeats = ['third', 'fourth'].map(seat => ({ seat, agent: f.w.startAgent() }));
+    for (const { seat, agent } of closingSeats) {
+      equal(f.cli(['hub', 'new', seat, '--title', seat]).exit, 0, `683: Project Hub ${seat} could not be made`);
+      f.w.seatMade(seat, seat, agent, `683: seat ${seat} could not be made`);
+      for (const action of ['open', 'close']) {
+        equal(f.w.as(agent, ['desk', action, 'book', 'demo', '--location', 'collection', '--seat', seat, '--workspace', f.lib]).exit,
+          0, `683: ${seat} could not ${action} demo`);
+      }
+    }
     const seatsFolder = f.at('.claude/seats');
     const deskFiles = () => new Map(fs.readdirSync(seatsFolder).filter((name) => fs.existsSync(path.join(seatsFolder, name, '.open-books'))).map((name) => [name, fs.readFileSync(path.join(seatsFolder, name, '.open-books')).toString('base64')]));
     const before = deskFiles();
@@ -45596,6 +45971,17 @@ async function section683(): Promise<void> {
     const after = deskFiles();
     for (const [seat, bytes] of before) if (seat !== 'first') equal(after.get(seat), bytes, `683: the promote changed seat ${seat}'s Desk file`);
     check(after.get('first') !== before.get('first'), "683: the promoting seat's Desk file was not changed");
+    const reopen = (promoted.result['reopen'] ?? []) as { seat: string; open: string }[];
+    same([...reopen].sort((a, b) => a.seat.localeCompare(b.seat)), [
+      { seat: 'fourth', open: 'deskpost basic-memory open demo --seat fourth' },
+      { seat: 'third', open: 'deskpost basic-memory open demo --seat third' },
+    ], '683: only both seats that closed demo get reopening commands');
+    const openThird = reopen.find(row => row.seat === 'third')?.open;
+    if (openThird) {
+      const opened = f.w.as(closingSeats[0]!.agent, [...openThird.split(' ').slice(1), '--workspace', f.lib]);
+      check(opened.exit === 0 && deskFiles().get('third') !== after.get('third'), `683: the command did not open shared/demo for third: ${f.said(opened)}`);
+    }
+    const beforeOverviews = deskFiles();
 
     // 1. The second seat's overview names the move, quotes _moved.md, and gives both commands.
     const overview = (agent: number, seat: string) => f.json(f.w.as(agent, ['desk', '--seat', seat, '--workspace', f.lib, '--json']));
@@ -45612,7 +45998,7 @@ async function section683(): Promise<void> {
     check(still !== undefined && JSON.stringify(still['seats']) === JSON.stringify(['second']) && still['shared'] === 'shared/demo',
       `683: the promoting seat's overview does not list the second seat as still holding books/demo: ${JSON.stringify(firstView['moved_books_still_open'] ?? null)}`);
     check(still?.['seat'] === 'second' && still['open'] === 'deskpost basic-memory open demo --seat second' && still['close'] === 'deskpost desk close book demo --location collection --seat second', '683: another holding seat needs its own open and close commands');
-    for (const [seat, bytes] of after) equal(deskFiles().get(seat), bytes, `683: reading the overviews changed seat ${seat}'s Desk file`);
+    for (const [seat, bytes] of beforeOverviews) equal(deskFiles().get(seat), bytes, `683: reading the overviews changed seat ${seat}'s Desk file`);
 
     // 3. The close command given, run by the second seat, closes the old entry.
     const closed = f.w.as(second, [...String(entry?.['moved']?.['close'] ?? '').split(' ').slice(1), '--seat', 'second', '--workspace', f.lib]);
@@ -47023,25 +47409,18 @@ async function section713(): Promise<void> {
     equal(ran.status, 0, '713: the warning never fails the run: ' + ran.stderr);
     check(/^section 4 took [\d.]+ s of its 20 s limit$/m.test(ran.stdout ?? ''), '713: slow passing section warns');
     check(!/^section 5 took /m.test(ran.stdout ?? '') && /^section 5: PASS/m.test(ran.stdout ?? ''), '713: fast passing section is silent');
-    // Exercise the real private commit-summary caller with the actual runner's output at its child-process boundary.
-    const gate = fs.readFileSync(path.join(PROGRAM_ROOT, 'tools/gate.ts'), 'utf8').replace(/\r\n/g, '\n');
-    const begin = gate.indexOf('async function selftestSections(');
-    const end = gate.indexOf('\n/**', begin);
-    check(begin >= 0 && end > begin, '713: the commit-summary caller can be isolated');
     const probe = path.join(folder, 'commit-summary.mts');
+    const gateUrl = pathToFileURL(path.join(PROGRAM_ROOT, 'tools/gate.ts')).href;
     fs.writeFileSync(probe, [
-      "import path from 'node:path';",
-      'const RUNNER_LIMIT = 2700000;',
-      'const readPlatformSkips = () => new Map();',
-      'const requireShortNamesForSections = () => {};',
-      'const lastLines = (text, count) => text.trim().split(/\\r?\\n/).slice(-count).join(" | ");',
-      `const runChild = async () => (${JSON.stringify({ status: 0, output: ran.stdout ?? '', seconds: 0 })});`,
-      gate.slice(begin, end),
-      'await selftestSections("fixture", "commit", { all: false, sections: [4, 5] });',
+      `import { selftestSections } from ${JSON.stringify(gateUrl)};`,
+      `const run = async () => (${JSON.stringify({ status: ran.status, output: ran.stdout ?? '', seconds: 0 })});`,
+      `const { outcome } = await selftestSections(${JSON.stringify(PROGRAM_ROOT)}, 'commit', { all: false, sections: [4, 5] }, undefined, undefined, undefined, run);`,
+      "if (outcome.status !== 'pass') { console.error(outcome.detail); process.exitCode = 1; }",
     ].join('\n'));
     const forwarded = spawnSync(process.execPath, [probe], { encoding: 'utf8', timeout: 30000, windowsHide: true });
     const warning = (ran.stdout ?? '').split(/\r?\n/).find(line => /^section 4 took /.test(line));
-    check(forwarded.status === 0 && !!warning && (forwarded.stderr ?? '').includes(warning), '713: the commit gate forwards the runner warning to diagnostics: ' + (forwarded.stderr ?? ''));
+    equal(forwarded.status, 0, '713: the production commit summary passes: ' + forwarded.stderr);
+    check(!!warning && (forwarded.stderr ?? '').split(/\r?\n/).includes(warning), '713: the commit gate forwards the runner warning to standard error');
 
   } catch (error) { failures.push('section 713 stopped early: ' + (error as Error).message); }
   finally { fs.rmSync(folder, { recursive: true, force: true }); }
@@ -47600,11 +47979,11 @@ async function section728(): Promise<void> {
     const second = f.w.startAgent();
     f.w.seatMade('second', 'beta', second, '728: second seat');
     equal(f.w.as(second, ['desk', 'open', 'book', 'demo', '--shelf', 'archive', '--seat', 'second', '--workspace', f.lib]).exit, 0, '728: second seat opens archive');
-    refused(['second', 'archive/demo', 'close it there first']);
-    equal(f.w.as(second, ['desk', 'close', 'book', 'demo', '--shelf', 'archive', '--seat', 'second', '--workspace', f.lib]).exit, 0, '728: close second archive entry');
+    refused(['second', 'archive/demo', 'deskpost desk close book demo --location collection --shelf archive']);
+    equal(f.w.as(second, ['desk', 'close', 'book', 'demo', '--location', 'collection', '--shelf', 'archive', '--seat', 'second', '--workspace', f.lib]).exit, 0, '728: close second archive entry');
     equal(f.cli(['desk', 'open', 'book', 'demo', '--shelf', 'archive', '--seat', 'first']).exit, 0, '728: acting seat opens archive');
-    refused(['first', 'archive/demo', 'close it there first']);
-    equal(f.cli(['desk', 'close', 'book', 'demo', '--shelf', 'archive', '--seat', 'first']).exit, 0, '728: acting seat closes archive');
+    refused(['first', 'archive/demo', 'deskpost desk close book demo --location collection --shelf archive']);
+    equal(f.cli(['desk', 'close', 'book', 'demo', '--location', 'collection', '--shelf', 'archive', '--seat', 'first']).exit, 0, '728: acting seat closes archive');
     const noRecall = preview();
     check(noRecall.exit === 0 && f.json(noRecall).recall === 'none', '728: restore without recall allowed');
     const missing = f.cli(['shared', 'restore', 'absent', '--preflight', '--json']);
@@ -47937,25 +48316,120 @@ async function section735(): Promise<void> {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-receive-pending-')));
   const storage = path.join(root, 'server'); fs.mkdirSync(storage, { recursive: true });
   const server = await startFakeBasicMemory(storage);
+  const { enterSeatClaim, exitSeatClaim } = await import('../src/seatclaim.ts');
+  let claim: ReturnType<typeof enterSeatClaim> | undefined;
   try {
     const r = await kickoffReceiveFixture(root, server.url, '735');
-    // (a) Another unticked Run line on the receiving Hub: refused, with no page and no stage done.
-    const letter = r.deliver('k1');
-    r.addToNext(['- [ ] Run other: [[projects/work-clerk/kickoffs/other]] (still pending)', '']);
-    const refusedRun = r.receive(letter);
-    check(refusedRun.exit !== 0 && refusedRun.stderr.includes('one pending Run pointer'), `735: (a) receive beside a pending pointer was not refused by the one-pointer rule: ${refusedRun.exit} ${refusedRun.stderr.slice(0, 400)}`);
-    check(!fs.existsSync(r.pageFile('k1')), '735: (a) the refused receive wrote the Kickoff page');
-    check(!r.stages('k1').includes(':done'), `735: (a) the refused receive marked a stage done: ${r.stages('k1')}`);
-    equal(r.pointers('k1').length, 0, '735: (a) the refused receive added a pointer');
-    equal(r.review(letter), 'pending', '735: (a) the refused receive closed the letter');
-    // (b) Without it, the same receive works as before.
-    equal(r.t.cli(r.t.far.lib, ['hub', 'edit', 'work-clerk', '--mode', 'check-item', '--section', 'Next', '--match-text', 'Run other:'], 'clerk').exit, 0, '735: (b) the other pointer was not ticked');
-    const ran = r.receive(letter);
-    check(ran.exit === 0 && r.t.json(ran)['status'] === 'received', `735: (b) receive after the tick refused: ${ran.stderr.slice(0, 400)}`);
-    equal(r.stages('k1'), 'page:done,pointer:done,close:done', '735: (b) the receive did not finish every stage');
-    check(fs.existsSync(r.pageFile('k1')) && r.pointers('k1').length === 1 && r.review(letter) === 'done', '735: (b) page, pointer or letter not settled');
+    const stateDirectory = path.join(r.t.far.lib, '.claude');
+    claim = enterSeatClaim(stateDirectory, 'clerk');
+    const claimEnv = { LIBRARY_SEAT_CLAIM: claim.token, CLAUDE_PID: String(process.pid) };
+    const closeout = (conversation: string, id?: string, letter?: string) => {
+      const env = { ...r.t.env, ...claimEnv, LIBRARY_SEAT: 'clerk', CODEX_THREAD_ID: conversation, CLAUDE_CODE_SESSION_ID: '' };
+      const request = r.t.cli(r.t.far.lib, ['checkpoint', 'request', 'closeout', '--harness', 'codex', '--conversation', conversation], 'clerk', env);
+      equal(request.exit, 0, '735: request closeout ' + conversation + ': ' + request.stderr);
+      const lines = ['reports: none: fixture only',
+        letter ? `book letters: updated ${letter}` : 'book letters: nothing new: fixture only',
+        id ? `hub work-clerk: updated _project and kickoffs/${id}` : 'hub work-clerk: nothing new: fixture only'];
+      const checked = runCli(['checkpoint', 'check', 'closeout', '--conversation', conversation, '--workspace', r.t.far.lib],
+        { cwd: root, env, input: '```closeout\n' + lines.join('\n') + '\n```' });
+      equal(checked.exit, 0, '735: check closeout ' + conversation + ': ' + checked.stderr);
+      return r.t.json(checked);
+    };
+    const expectDone = (conversation: string, id?: string, letter?: string) => {
+      const actual = closeout(conversation, id, letter);
+      equal(actual['closeout'], 'done', '735: closeout done: ' + JSON.stringify(actual));
+      equal(JSON.stringify(actual['gaps']), '[]', '735: closeout has no gaps');
+    };
+    const receive = (letter: string, env: Record<string, string>) =>
+      r.t.cli(r.t.far.lib, ['kickoff', 'receive', letter, '--json'], 'clerk', env);
+    const earlyLetter = r.deliver('early');
+    const senderKickoffs = path.join(r.t.home.lib, 'collection', 'projects', 'work-asker', 'kickoffs');
+    const fixturePage = fs.readFileSync(path.join(senderKickoffs, 'early.md'), 'utf8');
+    fs.writeFileSync(path.join(senderKickoffs, 'unfiled.md'), fixturePage.replace('# early kickoff', '# unfiled kickoff'));
+    const sent = r.t.json(r.t.cli(r.t.home.lib,
+      ['kickoff', 'send', 'kickoffs/unfiled', '--library', 'Far Office', '--for', 'clerk', '--json'], 'asker'));
+    const unfiled = String(sent['letter']);
+    const refusedUnfiled = receive(unfiled, { ...claimEnv, CODEX_THREAD_ID: 'w85-unfiled', CLAUDE_CODE_SESSION_ID: '' });
+    equal(refusedUnfiled.exit, 1, '735: unfiled receive exits 1');
+    equal(refusedUnfiled.stderr.trim(), `There is no letter ${unfiled} in the letters Book. Nothing was written.`, '735: unfiled receive refusal');
+    equal(r.stages('unfiled'), 'no record', '735: unfiled receive has no record');
+    check(!fs.existsSync(r.pageFile('unfiled')) && r.pointers('unfiled').length === 0, '735: unfiled receive has no page or pointer');
+    expectDone('w85-unfiled');
+    equal(r.t.cli(r.t.far.lib, ['postbox', 'check']).exit, 0, '735: later Postbox check succeeds');
+    equal(r.t.withDelivery(r.t.far.lib, String(sent['delivery_id']))[0], unfiled.slice('notes/'.length) + '.md',
+      '735: later filing proves this was the waiting delivery');
+
+    const blocker = '- [ ] Run other: [[projects/work-clerk/kickoffs/other]] (still pending)';
+    const seam = path.join(root, 'fill-queue.cjs');
+    fs.writeFileSync(seam, `
+      const fs = require('node:fs');
+      const { syncBuiltinESMExports } = require('node:module');
+      const rename = fs.renameSync;
+      fs.renameSync = (from, to) => {
+        rename(from, to);
+        if (to !== ${JSON.stringify(r.recordFile('late'))}) return;
+        const { stages } = JSON.parse(fs.readFileSync(to, 'utf8'));
+        if (stages[0].state !== 'done' || stages[1].state !== 'pending') return;
+        const hub = ${JSON.stringify(r.hubFile)};
+        fs.writeFileSync(hub, fs.readFileSync(hub, 'utf8').replace(/^## Next\\s*$/m, '## Next\\n' + ${JSON.stringify(blocker)} + '\\n'));
+      };
+      syncBuiltinESMExports();
+    `);
+    const { pageComparisonSha256 } = await import('../src/sha.ts');
+    const ledger = await import('../src/checkpoint.ts');
+    for (const [id, stages] of [
+      ['early', 'page:pending,pointer:pending,close:pending'],
+      ['late', 'page:done,pointer:pending,close:pending'],
+      ['close', 'page:done,pointer:done,close:pending'],
+      ['completed-elsewhere', 'page:pending,pointer:pending,close:pending'],
+    ] as const) {
+      const letter = id === 'early' ? earlyLetter : r.deliver(id);
+      const conversation = 'w85-' + id;
+      const env: Record<string, string> = { ...claimEnv, CODEX_THREAD_ID: conversation, CLAUDE_CODE_SESSION_ID: '' };
+      const hubBefore = fs.readFileSync(r.hubFile, 'utf8');
+      if (id === 'late') env['NODE_OPTIONS'] = '--require=' + JSON.stringify(seam);
+      else if (id === 'close') env['LIBRARY_WRITE_FAULT_PATH'] = r.t.letterFile(r.t.far.lib, letter);
+      else r.addToNext([blocker, '']);
+      const refused = receive(letter, env);
+      equal(refused.exit, 1, '735: receive refusal exits 1: ' + refused.stderr);
+      check(refused.stderr.includes(id === 'close' ? 'The letter was not closed.' : 'one pending Run pointer'), '735: real refusal: ' + refused.stderr);
+      equal(r.stages(id), stages, '735: stages at refusal for ' + id);
+      equal(fs.existsSync(r.pageFile(id)), stages.startsWith('page:done'), '735: page at refusal for ' + id);
+      equal(r.pointers(id).length, id === 'close' ? 1 : 0, '735: pointers at refusal for ' + id);
+      equal(r.review(letter), 'pending', '735: refused receive leaves letter open');
+      const entry = ledger.readWriteLedger(r.t.far.lib, conversation).entries.at(-1)?.entry;
+      const expectGap = () => {
+        const actual = closeout(conversation);
+        equal(actual['closeout'], 'gaps', '735: refused receive gives closeout gaps');
+        check(!!entry && Array.isArray(actual['gaps']) && actual['gaps'].some(gap => String(gap).includes(entry)),
+          '735: closeout names the refused invocation: ' + JSON.stringify(actual));
+      };
+      expectGap();
+      if (id === 'close') delete env['LIBRARY_WRITE_FAULT_PATH'];
+      else {
+        fs.writeFileSync(r.hubFile, hubBefore);
+        delete env['NODE_OPTIONS'];
+      }
+      const ran = receive(letter, id === 'completed-elsewhere' ? { ...env, CODEX_THREAD_ID: 'w85-other-conversation' } : env);
+      const received = r.t.json(ran);
+      check(ran.exit === 0 && received['status'] === 'received', '735: retry: ' + ran.stderr);
+      equal(r.stages(id), 'page:done,pointer:done,close:done', '735: all stages complete for ' + id);
+      equal(pageComparisonSha256(fs.readFileSync(r.pageFile(id), 'utf8')), received['sha256'], '735: received payload hash');
+      equal(r.pointers(id).length, 1, '735: exactly one Run pointer');
+      equal(r.review(letter), 'done', '735: retry closes the letter');
+      if (id === 'completed-elsewhere') {
+        expectGap();
+        equal(r.t.json(receive(letter, env))['status'], 'already-received', '735: completed record alone is already-received');
+        expectGap();
+      } else expectDone(conversation, id, letter);
+      equal(r.t.cli(r.t.far.lib, ['hub', 'edit', 'work-clerk', '--mode', 'check-item', '--section', 'Next', '--match-text', `Run ${id}:`], 'clerk', claimEnv).exit, 0, '735: tick fixture pointer');
+    }
   } catch (error) { failures.push(`section 735 stopped early: ${(error as Error).message}`); }
-  finally { server.stop(); fs.rmSync(root, { recursive: true, force: true }); }
+  finally {
+    if (claim) exitSeatClaim(claim);
+    server.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 }
 if (selected(735) && prerequisite(735, () => !isCompiled(), 'requires the source CLI')) await section735();
 
@@ -49963,17 +50437,19 @@ if (selected(786) && prerequisite(786, () => !isCompiled(), 'requires source gat
 // --- 787. Landing chooses the interpreter and isolates the reader (c136). ---
 async function section787(): Promise<void> {
   const landing = await import(pathToFileURL(path.join(PROGRAM_ROOT, 'tools/land.mts')).href);
+  const head = 'a'.repeat(40);
   for (const platform of ['linux', 'darwin', 'win32'])
     equal(landing.pythonCommand?.(platform), platform === 'win32' ? 'python' : 'python3', '787: interpreter for ' + platform);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-reader-private-')));
   try {
     const secrets = path.join(root, 'reader'); fs.mkdirSync(secrets);
-    const record = path.join(root, 'read.json');
     const env: NodeJS.ProcessEnv = { ...repositoryNeutralEnv(), DESKPOST_SECRETS_DIR: secrets, TEMP: root, TMP: root, LOCALAPPDATA: root };
     for (const platform of ['darwin', 'win32'] as const) for (const failed of [false, true]) {
+      const record = path.join(root, `read-${platform}-${failed}.json`);
       fs.writeFileSync(path.join(secrets, 'deskpost_secrets.py'), `import os,json\nclass SecretError(Exception): pass\ndef get_field(item,field):\n    with open(${JSON.stringify(record)},'w') as f: json.dump([os.getcwd(),dict(os.environ)],f)\n    ${failed ? "raise SecretError('fixture failure')" : "return 'fixture-value'"}\n`);
       const children: NodeJS.ProcessEnv[] = [], lines: string[] = [];
-      await landing.land('int/fixture', { cwd: root, env, platform, tokenItem: 'fixture',
+      // Close reaches a Git child after a successful read, before contacting Forgejo.
+      await landing.land('int/fixture', { cwd: root, env, platform, tokenItem: 'fixture', close: true, landedAt: head,
         runner: async (command: string, args: string[], cwd: string, child: NodeJS.ProcessEnv) => {
           if (command === 'python' || command === 'python3') {
             equal(command, platform === 'win32' ? 'python' : 'python3', '787: landing invokes the platform interpreter');
@@ -49981,7 +50457,16 @@ async function section787(): Promise<void> {
             if (r.status !== 0) throw Error(r.stderr.split(/\r?\n/).find(line=>line.startsWith('error:')) ?? 'fixture reader failed');
             return r.stdout;
           }
-          children.push(child); throw Error('fixture stops after reader');
+          if (command === 'git') {
+            if (args[0] === 'check-ref-format') return '';
+            if (args[0] === 'rev-parse') return head;
+            if (args[0] === 'remote') return 'https://fixture.invalid/owner/repo.git';
+            if (args[0] === 'fetch') {
+              children.push(child);
+              throw Error('fixture stops after reader');
+            }
+          }
+          throw Error('unexpected command in reader fixture');
         }, say: (line: string) => lines.push(line) });
       check(fs.existsSync(record), '787: stand-in reader ran');
       if (!fs.existsSync(record)) continue;
@@ -49990,12 +50475,13 @@ async function section787(): Promise<void> {
       check(!fs.existsSync(cwd), '787: reader folder removed after success or failure');
       equal(child.NoDefaultCurrentDirectoryInExePath ?? child.NODEFAULTCURRENTDIRECTORYINEXEPATH, '1', '787: current folder executable search disabled');
       for (const key of ['TEMP', 'TMP', 'LOCALAPPDATA']) equal(child[key], env[key], '787: preserves ' + key);
+      equal(children.length, failed ? 0 : 1, '787: only a successful read reaches the later Git child');
       check(children.every(child => child.NoDefaultCurrentDirectoryInExePath === env.NoDefaultCurrentDirectoryInExePath), '787: reader environment does not escape to other children');
       if (failed) check(lines.join(' ').includes('error: fixture failure'), '787: reader failure retained');
     }
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
   const http = await import('node:http');
-  const head = 'a'.repeat(40), token = 'fixture-step-credential'; // gitleaks:allow (a value this test plants)
+  const token = 'fixture-step-credential'; // gitleaks:allow (a value this test plants)
   let merges = 0;
   const server = http.createServer((req, res) => {
     const route = req.url!;
@@ -50120,18 +50606,28 @@ if (selected(788) && prerequisite(788, () => !isCompiled(), 'requires source gat
 
 // --- 789. Production reader diagnostics and nonempty reader cleanup (c137). ---
 async function section789(): Promise<void> {
-  const {land} = await import(pathToFileURL(path.join(PROGRAM_ROOT,'tools/land.mts')).href);
+  const {land, execute} = await import(pathToFileURL(path.join(PROGRAM_ROOT,'tools/land.mts')).href);
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'kernel-reader-boundary-')));
   const secret='fixture-reader-traceback-value'; // gitleaks:allow (a value this test plants)
-  const record=path.join(root,'reader.json');
   try {
     for(const dirty of [false,true]) for(const failed of [false,true]) {
       if(!dirty&&!failed)continue;
+      const record = path.join(root, `reader-${dirty}-${failed}.json`);
       fs.writeFileSync(path.join(root,'deskpost_secrets.py'),`import os,json,sys\nclass SecretError(Exception): pass\ndef get_field(item,field):\n    with open(${JSON.stringify(record)},'w') as f: json.dump(os.getcwd(),f)\n    ${dirty ? "open('left-behind.txt','w').write('inspection evidence')" : 'pass'}\n    ${failed ? `print('Traceback: ${secret}',file=sys.stderr)\n    raise SecretError('fixture reader failure')` : `return '${secret}'`}\n`);
       const lines:string[]=[];
-      // No injected runner: the real execute boundary launches the stand-in interpreter.
+      // The real execute boundary still launches the stand-in interpreter and filters its diagnostics.
       const code=await land('int/fixture',{cwd:root,platform:process.platform==='linux'?'darwin':process.platform,
-        tokenItem:'fixture',env:{...repositoryNeutralEnv(),DESKPOST_SECRETS_DIR:root},say:(line:string)=>lines.push(line)});
+        tokenItem:'fixture',env:{...repositoryNeutralEnv(),DESKPOST_SECRETS_DIR:root},say:(line:string)=>lines.push(line),
+        runner: async (command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) => {
+          if (command === 'git') {
+            if (args[0] === 'check-ref-format') return '';
+            if (args[0] === 'rev-parse') return 'a'.repeat(40);
+            if (args[0] === 'remote') return 'https://fixture.invalid/owner/repo.git';
+          } else if (command === 'python' || command === 'python3') {
+            return execute(command, args, cwd, env);
+          }
+          throw Error('unexpected command in reader fixture');
+        }});
       const output=lines.join('\n');
       equal(code,1,'789: unsafe continuation refused');
       check(!output.includes(secret)&&!output.includes('Traceback'),'789: production boundary discards traceback and credential');
@@ -50985,7 +51481,10 @@ async function section806(): Promise<void> {
     for (const code of [409, 503]) {
       fresh(); pulls.push({ number: 2, sha: B, labels: [] }); ahead = true; updateCode = code;
       await start(); let advanced = false; try { advanced = await lander!.pass(); } catch { /* base throws instead of holding */ }
-      check(advanced && has(LABELS.held) && said().includes(`lander: held ${A}: update refused (HTTP ${code})`), `806: update HTTP ${code} holds only its pull and advances`);
+      const reason = code === 409
+        ? 'cannot rebase onto master (HTTP 409): the branch contains a merge commit or conflicts; replay the changes as plain commits on a fresh branch from origin/master'
+        : `update refused (HTTP ${code})`;
+      check(advanced && has(LABELS.held) && said().includes(`lander: held ${A}: ${reason}`), `806: update HTTP ${code} holds only its pull and advances with a reason`);
       ahead = false; await lander!.pass();
       check(has(LABELS.checking, 2) && !has(LABELS.checking), `806: next pull starts after update HTTP ${code}`);
       await lander!.wake('held update stays held'); check(has(LABELS.held), '806: refused update remains held without reset');
@@ -51179,15 +51678,20 @@ async function section808(): Promise<void> {
   });
   const port = await listenFetchable(server);
   let pushes: string[][] = [];
-  const attempt = async (options: { platform: string; open: boolean; remote?: string; diverged?: boolean; failWindows?: boolean }) => {
-    const lines: string[] = []; requests = []; pushes = [];
+  const attempt = async (options: { platform: string; open: boolean; remote?: string; diverged?: boolean; failWindows?: boolean; merge?: string; failHistory?: boolean }) => {
+    const lines: string[] = [], gitCalls: string[] = []; requests = []; pushes = [];
     const code = await land('int/fixture', { platform: options.platform, open: options.open, tokenItem: 'fixture', sections: [888, 889], pollMs: 1, waitMinutes: 1,
       env: { ...repositoryNeutralEnv(), DESKPOST_SECRETS_DIR: 'fixture' }, say: (line: string) => lines.push(line),
       runner: async (command: string, args: string[]) => {
         if (command === 'python' || command === 'python3') return token;
+        if (command === 'git') gitCalls.push(args.join(' '));
         if (args.join(' ') === 'config core.hooksPath') return '.githooks';
         if (args[0] === 'rev-parse') return H;
         if (args[0] === 'remote') return `http://127.0.0.1:${port}/owner/repo.git`;
+        if (args[0] === 'rev-list') {
+          if (options.failHistory) throw Error('git failed (exit 128)');
+          return options.merge ?? '';
+        }
         if (args[0] === 'ls-remote') return options.remote ? `${options.remote}\trefs/heads/int/fixture` : '';
         if (args[0] === 'merge-base') { if (options.diverged) throw Error('git failed (exit 1)'); return ''; }
         if (args[0] === 'push') { pushes.push(args); return ''; }
@@ -51195,14 +51699,14 @@ async function section808(): Promise<void> {
         if (args[0] === 'test/run-parallel.ts' && options.failWindows) throw Error('node failed (exit 1); section 888');
         return '';
       } });
-    return { code, output: lines.join('\n') };
+    return { code, output: lines.join('\n'), gitCalls };
   };
   try {
     // A new branch: the windows sections pass, the branch is pushed, the pull request opened, a comment names the head.
     exists = false; head = H; labels = [];
     let r = await attempt({ platform: 'win32', open: true });
     equal(r.code, 0, `808: --open succeeds: ${r.output}`);
-    same(pushes, [['push', 'origin', 'refs/heads/int/fixture:refs/heads/int/fixture']], '808: the branch is pushed once when the remote lacks it');
+    same(pushes, [['push', 'origin', `${H}:refs/heads/int/fixture`]], '808: the checked head is pushed once when the remote lacks it');
     equal(requests.find(r => r.method === 'POST' && r.route === '/pulls')?.body.title, 'First branch subject', '808: the pull request is opened with the first subject');
     const comment = requests.find(r => r.route === '/issues/7/comments')?.body.body ?? '';
     check(comment.includes(`head ${H}`) && comment.includes('Windows sections passed: 888,889'), `808: the comment names the head and the windows result: ${comment}`);
@@ -51215,6 +51719,15 @@ async function section808(): Promise<void> {
     equal(r.code, 0, `808: --open with an open pull request succeeds: ${r.output}`);
     equal(pushes.length, 0, '808: no push when the remote is at the local head');
     check(!requests.some(q => q.method === 'POST' && q.route === '/pulls'), '808: the open pull request is reused');
+    // A correction has a linear tip, but has merged master at an earlier commit.
+    r = await attempt({ platform: 'win32', open: true, remote: R, merge: B });
+    equal(r.code, 1, '808: a merge anywhere on the branch refuses the correction');
+    check(r.output.includes(B) && r.output.includes('replay the changes as plain commits on a fresh branch from origin/master'), '808: the refusal names the merge commit and how to replay');
+    const fetched = r.gitCalls.indexOf('fetch origin');
+    check(fetched >= 0 && r.gitCalls.indexOf(`rev-list --max-count=1 --merges refs/remotes/origin/master..${H}`) > fetched, '808: checks only branch commits after refreshing master');
+    check(!r.gitCalls.some(args => args.startsWith('worktree add ')) && pushes.length === 0 && requests.length === 0, '808: merge refuses before testing, pushing or contacting the Forgejo API');
+    r = await attempt({ platform: 'win32', open: true, remote: R, failHistory: true });
+    check(r.code === 1 && r.output.includes('could not check branch history') && pushes.length === 0 && requests.length === 0, '808: unreadable history fails closed');
     // Elsewhere than Windows the windows sections are skipped with the named line.
     r = await attempt({ platform: 'darwin', open: true, remote: H });
     check(r.code === 0 && (requests.find(q => q.route === '/issues/7/comments')?.body.body ?? '').includes('windows sections: skipped on Linux (2)'), '808: off Windows the comment carries the skip line');

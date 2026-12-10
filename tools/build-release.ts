@@ -472,7 +472,9 @@ function build({ source, sourceSpelling, destination, bun, targets }: ReturnType
     .concat(archives.map(row => row.sha256 + '  deskpost-' + row.platform + '.zip'));
   fs.writeFileSync(path.join(destination, 'SHA256SUMS'), lines.join('\n') + '\n', { flag: 'wx' });
   if (commit) {
-    const result = auditRelease(destination, source);
+    const result = auditRelease(destination, source, (label, position, total) => {
+      process.stderr.write(`identity audit ${position} of ${total}: ${label}\n`);
+    });
     if (!result.clean) throw new Error('release bytes do not equal the commit: ' + JSON.stringify(result));
   }
   return {

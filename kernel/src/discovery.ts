@@ -49,7 +49,6 @@ import {
 
 const DISCOVERY_SCHEMA = 1;
 const DEFAULT_MAX_RESULTS = 50;
-const MAX_PAGES_PER_BOOK = 2000;
 
 // ADVICE NAMES ONLY WHAT SHIPS (S85 row 1): the manifest rebuilders these named are PowerShell helpers a release does
 // not carry. The attached route keeps this advice; a connected local Library rebuilds shared manifests itself.
@@ -253,8 +252,7 @@ interface LivePage {
 /** The one live read, and it happens only for an OPEN capture Book. Nothing is written. */
 function discoveryLivePages(wikiRoot: string): LivePage[] {
   if (!fs.existsSync(wikiRoot)) return [];
-  let files = listFilesRecursive(wikiRoot).filter((file) => file.toLowerCase().endsWith('.md'));
-  if (files.length > MAX_PAGES_PER_BOOK) files = files.slice(0, MAX_PAGES_PER_BOOK);
+  const files = listFilesRecursive(wikiRoot, { required: true }).filter((file) => file.toLowerCase().endsWith('.md'));
   return files.map((file) => {
     const headings = getMarkdownHeadings(readUtf8(file));
     const firstH1 = headings.filter((heading) => heading.level === 1);
@@ -559,7 +557,6 @@ export function findBookPages(options: {
         });
         continue;
       }
-      searchedByCollection[manifestCollection] = (searchedByCollection[manifestCollection] ?? 0) + 1;
       const manifest = stored.manifest!;
       if (rebuildEntry?.pages_withheld?.length) partlyRead.push({ book: slug, book_root: bookRoot, book_shelf: parts.shelf,
         pages_withheld_count: rebuildEntry.pages_withheld.length,
@@ -584,7 +581,19 @@ export function findBookPages(options: {
       const kind = manifest['kind'] === 'capture' || (book !== null && book.isCapture) ? 'capture' : 'curated';
       if (kind === 'capture' && !isOpen) captureNotesUnsearched.push(bookRoot);
 
-      const livePages = kind === 'capture' && isOpen && book !== null ? discoveryLivePages(book.wikiPath) : [];
+      let livePages: LivePage[] = [];
+      if (kind === 'capture' && isOpen && book !== null) {
+        try {
+          livePages = discoveryLivePages(book.wikiPath);
+        } catch (error) {
+          if (!(error instanceof Error) || !('code' in error)) throw error;
+          unavailable.push({ book: slug, book_root: bookRoot, book_title: book.title, collection: parts.collection,
+            book_shelf: parts.shelf, book_open: isOpen, status: 'unreadable',
+            reason: 'Capture pages could not all be read.', repair: 'Check the Book files and permissions, then retry.' });
+          continue;
+        }
+      }
+      searchedByCollection[manifestCollection] = (searchedByCollection[manifestCollection] ?? 0) + 1;
 
       for (const hit of bookHits({ slug, bookRoot, manifest, kind, isOpen, needle, overlap, livePages, place: parts.collection })) {
         hits.push({ order, rank: FIELD_RANK[hit.match_field] ?? 99, hit });

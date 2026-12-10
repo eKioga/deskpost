@@ -51,6 +51,12 @@ export function registryFileDigest(file: string): string {
   return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
+/** A receipt for exactly these creation plans in this workspace, against one registry snapshot. */
+export function batchSeatStartPlanId(workspace: string, plans: readonly SeatStartPlan[]): string {
+  const receipt = JSON.stringify({ workspace, seats: plans.map(plan => plan.planId) });
+  return 'seat-start-batch-' + crypto.createHash('sha256').update(receipt).digest('hex');
+}
+
 /** Whether a plan id is the wrapped form rather than the plain creation id. */
 export function isWrappedPlanId(planId: string): boolean {
   return planId.startsWith(WRAPPED_PLAN_PREFIX);

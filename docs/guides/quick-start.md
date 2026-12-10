@@ -26,8 +26,10 @@ Type it in any terminal. Inside a Library it opens that Library; anywhere else i
 **Show me around**, or **Quit**. Use arrows to move and Enter to choose. Esc goes back; on a search
 screen it clears your search first. A single click highlights a choice; a double-click chooses it.
 
-**Show me around** starts the Librarian in a seat called `deskpost-help`, as your guide; it is an
-ordinary seat you can come back to. Once seats exist, find it under **Help and more**.
+**Show me around** starts the Librarian in a seat called `deskpost-help`, as your guide. From
+1.7.9, when the tour ends it offers to retire that seat, archiving its Desk and conversation
+record: Enter retires it, so the next tour starts fresh, and `k` keeps it as an ordinary seat you
+can come back to. Once seats exist, find it under **Help and more**.
 
 **Make your first seat** asks for three things: a name such as `home-lab`, an installed assistant
 (Claude Code or Codex), and how much access it should have. The access choices use plain names,
@@ -151,9 +153,10 @@ Ask "what needs me?" for the work waiting across the seats: ready Kickoffs, lett
 addressed to you, stopped saves and Reports to triage. `deskpost needs-you [--json]` reads local
 records and changes nothing. From 1.7.8, its text form lists a seat whose save or close-out
 stopped on a gap of its own apart, under "Stopped on a gap the seat fixes (nothing for you to
-do)": the seat fixes it, and it is not counted as yours. With the connection's `needs-you`
-feature on, `deskpost needs-you --write` puts that view in `Librarian/needs-you.md`, leaving an
-unchanged page alone.
+do)": the seat fixes it, and it is not counted as yours. From 1.7.9, a Kickoff sent to a seat
+in another office names that office and says its run state there is unknown here. With the
+connection's `needs-you` feature on, `deskpost needs-you --write` puts that view in
+`Librarian/needs-you.md`, leaving an unchanged page alone.
 
 To remove the connection, preview `deskpost vault disconnect --preflight`, then approve it with
 `deskpost vault disconnect --user-confirmed --plan-id <id>`. This removes the connection record
@@ -166,6 +169,7 @@ Books and Hubs and how long inbox items have waited. It only reads; it opens and
 From 1.7.7 it shows only that seat's own Desk; an orchestrator's view adds one line for what needs
 you, one per builder and one for the train's front car. From 1.7.8 that view also adds one
 `Gap for <seat> to fix:` line when a seat's save or close-out stopped on a gap of its own.
+From 1.7.9 a builder line for a Kickoff sent to another office names that office.
 
 ```text
 deskpost dashboard [--seat <name>] [--width <n>] [--json]

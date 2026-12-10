@@ -4,7 +4,7 @@ import { deskOverview, readSeatRegistry } from './desk.ts';
 import { isDevHubBody, nextShownLines, removeFrontmatter, toLines } from './hubedit.ts';
 import { deskEntriesForSeat } from './seatdesk.ts';
 import { daysBetween, frontCar, localDate, readTrain } from './train.ts';
-import { attemptPages, attemptReader, hubNotesNames, pageCreationTimes, readNeedsYou, unitState, type AttemptReader } from './needsyou.ts';
+import { attemptPages, attemptReader, hubNotesNames, pageCreationTimes, readNeedsYou, sentElsewhere, sentKickoffReader, sentWords, unitState, type AttemptReader, type SentKickoff, type SentReader } from './needsyou.ts';
 import { readUpdateRecord } from './upgrade.ts';
 import { installRootOf } from './machine.ts';
 import { programRoot } from './programroot.ts';
@@ -12,6 +12,7 @@ import { compareVersions } from './versions.ts';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { validateCheckpoint } from './checkpointverb.ts';
+import { KICKOFF_ID } from './kickoffenvelope.ts';
 import { checkpointView } from './checkpoint.ts';
 
 type ObjectValue = Record<string, PsJsonValue>;
@@ -443,10 +444,19 @@ export type BuilderRunState = {
   queue?: string[]; current?: string | null;
   state?: 'posted' | 'running' | 'handed back' | 'reviewed' | null;
   outcome?: string | null; attempt_page?: string | null; minutes_running?: number | null;
+  /** A posted unit `kickoff send` delivered to another office (kickoffs/s269): where it went; its run there is unknown here. */
+  sent?: SentKickoff | null;
+  /**
+   * True on a row for a Kickoff this Library sent to another office with no Run pointer here (kickoffs/s269-r2-r2): its
+   * seat is the one it went to, its Hub the sender's, and it has no working tree, branch or queue here.
+   */
+  sent_only?: boolean;
   problem?: string; source: string; read_at: string;
 };
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** A note named like an attempt page with `-attempt` (or `-attempt-<n>`) where `-a<n>` belongs (kickoffs/s271). */
+const MISNAMED_ATTEMPT = /^(\d{4}-\d{2}-\d{2})-([A-Za-z0-9._-]+?)-attempt(?:-?\d{1,3})?$/i;
 
 /** The first path in backticks on the `## Repo` line naming the `Working tree:`, or null. */
 function repoWorkingTree(body: string): string | null {
@@ -465,7 +475,8 @@ function repoWorkingTree(body: string): string | null {
  * meanwhile-tree-exists). The queue uses the same reading as `hub status` (`nextShownLines`). A unit's state comes from
  * needs-you's reading of its attempt pages (`attemptState`, `unitState`; kickoffs/s250). A Hub closed on the caller's Desk is a problem row, never a guessed state.
  */
-export function builderRunStates(workspace: string, seat: string, now: number = Date.now(), read: AttemptReader = attemptReader(workspace)): BuilderRunState[] {
+export function builderRunStates(workspace: string, seat: string, now: number = Date.now(), read: AttemptReader = attemptReader(workspace),
+  sent: SentReader = sentKickoffReader(workspace)): BuilderRunState[] {
   const stateDirectory = path.join(workspace, '.claude');
   const read_at = new Date(now).toISOString();
   const openHubs = deskEntriesForSeat(stateDirectory, seat, 'projects').map(entry => entry.replace(/^projects\//, ''));
@@ -493,7 +504,7 @@ export function builderRunStates(workspace: string, seat: string, now: number = 
       const match = /^\s*- \[ \] Run ([A-Za-z0-9._-]+):/.exec(line.text);
       if (match) queue.push(match[1]!);
     }
-    const row: BuilderRunState = { seat: entry.seat, hub, queue, current: null, state: null, outcome: null, attempt_page: null, minutes_running: null, source, read_at };
+    const row: BuilderRunState = { seat: entry.seat, hub, queue, current: null, state: null, outcome: null, attempt_page: null, minutes_running: null, sent: null, source, read_at };
     const problems: string[] = [];
     const tree = repoWorkingTree(body);
     if (tree !== null && !fs.existsSync(tree)) problems.push(`the working tree ${label(tree)} named in ## Repo does not exist`);
@@ -513,6 +524,16 @@ export function builderRunStates(workspace: string, seat: string, now: number = 
       : queue.length ? unitState(attempts, queue[0]!, attempt => read(hub, attempt))
       : fileState;
     for (const other of attempts) if (notFiles.has(other.page) && other.page !== chosen?.page) problems.push(label(read(hub, other).problem ?? ''));
+    // A MISNAMED ATTEMPT PAGE (kickoffs/s271): `<date>-<unit>-attempt` is never read as an attempt, so the state above can be
+    // an older unit's. Each such regular file whose unit is a Kickoff id, dated on or after the newest well-named attempt
+    // page that is a regular file (a folder named like one never hides it), is named with the form it needs.
+    const newestDate = newestFile?.date ?? '';
+    for (const { name, file } of notes) {
+      const misnamed = MISNAMED_ATTEMPT.exec(name);
+      if (file && misnamed && KICKOFF_ID.test(misnamed[2]!) && misnamed[1]! >= newestDate) {
+        problems.push(label(`projects/${hub}/notes/${name} is not read as an attempt page: name it notes/<date>-<unit>-a<number>, here notes/${misnamed[1]}-${misnamed[2]}-a<number>`));
+      }
+    }
     if (chosen !== null) {
       if (chosen.problem !== null) problems.push(label(chosen.problem));
       row.current = chosen.unit;
@@ -528,11 +549,22 @@ export function builderRunStates(workspace: string, seat: string, now: number = 
         const review = new RegExp(`^\\d{4}-\\d{2}-\\d{2}-${escapeRegExp(chosen.unit)}-review`, 'i');
         const reviewed = openHubs.some(open => { try { return notesOf(open).some(entry => entry.file && review.test(entry.name)); } catch { return false; } });
         row.state = reviewed ? 'reviewed' : 'handed back';
+      } else if (chosen.state === 'posted') {
+        // A posted unit with no attempt page here may have gone to another office (needs-you's reading, `sentKickoffReader`).
+        try { row.sent = sent(hub, entry.seat, chosen.unit); }
+        catch (error) { problems.push(`${chosen.unit}'s delivery state is unknown here, because ${label((error as Error).message.split(/\r?\n/)[0])}`); }
       }
     }
     if (problems.length) row.problem = problems.join('; ');
     rows.push(row);
   }
+  // A KICKOFF SENT FROM AN OPEN HUB WITH NO RUN POINTER HERE (kickoffs/s269-r2-r2): one posted row each, naming the office.
+  const away = sentElsewhere(workspace, openHubs);
+  for (const send of away.sends) {
+    rows.push({ seat: send.for_seat, hub: send.hub, queue: [], current: send.unit, state: 'posted', outcome: null, attempt_page: null,
+      minutes_running: null, sent: send.sent, sent_only: true, source: `projects/${send.hub}/kickoffs/${send.unit}; the Postbox outbox`, read_at });
+  }
+  if (away.problems.length) rows.push({ seat: 'Kickoffs sent to another office', hub: '', problem: away.problems.map(label).join('; '), source: 'the Postbox outbox', read_at });
   return rows;
 }
 
@@ -546,7 +578,7 @@ export function kickoffStatusText(rows: BuilderRunState[]): string {
     const problem = row.problem ? label(row.problem) : '';
     if (row.state === undefined) return `${row.seat}  ${problem || 'no state could be read'}`;
     const words = row.state === null ? 'no unit posted'
-      : `${row.state} ${row.current}${row.state === 'running' && typeof row.minutes_running === 'number' ? `, ${plural(row.minutes_running, 'minute')}` : ''}`;
+      : `${row.state} ${row.current}${row.sent ? `, ${label(sentWords(row.sent))}` : ''}${row.state === 'running' && typeof row.minutes_running === 'number' ? `, ${plural(row.minutes_running, 'minute')}` : ''}`;
     return `${row.seat}  ${words}${problem ? `; ${problem}` : ''}`;
   }).join('\n') + '\n';
 }
@@ -770,7 +802,7 @@ function paneGroups(report: DisplayReport, short: boolean): { key: string; lines
   add('seat-gaps', gaps.length ? [[seg('Stopped on a gap the seat fixes (nothing for you to do):', 'normal')], ...gaps.map(item => [seg('  '), seg(item.text, 'normal')])] : []);
   add('builders', (report.builders ?? []).map(row => {
     if (row.state === undefined) return [seg(`Builder ${row.seat}: `, 'normal'), seg(label(row.problem), 'quiet')];
-    const words = row.state === null ? 'no unit posted' : `${row.state} ${row.current}${row.outcome ? ` (${label(row.outcome)})` : ''}`;
+    const words = row.state === null ? 'no unit posted' : `${row.state} ${row.current}${row.outcome ? ` (${label(row.outcome)})` : ''}${row.sent ? `, ${label(sentWords(row.sent))}` : ''}`;
     const minutes = row.state === 'running' && typeof row.minutes_running === 'number' ? `, ${span(row.minutes_running, 'minute', short)}` : '';
     const queued = row.queue && row.queue.length > (row.state === 'posted' ? 1 : 0) ? `; queued: ${row.queue.slice(row.state === 'posted' ? 1 : 0).join(', ')}` : '';
     return [seg(`Builder ${row.seat}: `, 'normal'), seg(words + minutes, builderTone(row.state)), seg(queued, 'quiet'), ...(row.problem ? [seg(`; ${label(row.problem)}`, 'attention')] : [])];
@@ -897,7 +929,7 @@ function statusRow(report: DisplayReport, width: number, short: boolean): Report
     const slots: ReportLine[] = [];
     if (builders.length) {
       if (fold.count) slots.push([seg(plural(builders.length, 'builder'))]);
-      else builders.forEach(row => slots.push([seg(`${row.seat} `), seg(`${row.state} ${row.current}${!fold.minutes && row.state === 'running' && typeof row.minutes_running === 'number' ? `, ${span(row.minutes_running, 'minute', short)}` : ''}`, builderTone(row.state))]));
+      else builders.forEach(row => slots.push([seg(`${row.seat} `), seg(`${row.sent ? 'sent' : row.state} ${row.current}${!fold.minutes && row.state === 'running' && typeof row.minutes_running === 'number' ? `, ${span(row.minutes_running, 'minute', short)}` : ''}`, builderTone(row.state))]));
     }
     if (front) {
       if (front.place === null) slots.push([seg('Train: no car open', 'quiet')]);

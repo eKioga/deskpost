@@ -203,7 +203,7 @@ export function planSeatLaunch(input: LaunchInput): {
   const conversation = resume ? (assistant === 'codex' ? ['resume', resume] : ['--resume', resume]) : sessionId ? ['--session-id', sessionId] : [];
   const args = [...conversation, ...nameArguments(assistant, input.seat, typed), ...lettersPromptArguments(assistant, input.letters, typed, input.lettersWithGo),
     ...(assistant ? addedDirArguments(input.dirs) : []), ...(assistant === 'claude' ? input.inbound : []),
-    ...(assistant === 'codex' ? ['--no-daemon'] : []), ...stored, ...typed];
+    ...(assistant === 'codex' ? ['--no-daemon', '-c', 'check_for_update_on_startup=false'] : []), ...stored, ...typed];
   return { command: chosen, assistant, args, resume, sessionId, action, notice, stored, approval: assistant ? record?.approved[assistant] ?? null : null };
 }
 

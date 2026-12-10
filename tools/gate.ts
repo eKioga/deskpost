@@ -338,7 +338,12 @@ export function requireShortNamesForSections(
   if (!supported) throw new GateError(`${prefix}: the volume did not create a short name. Set TEMP and TMP to a directory on a volume that creates short names.`);
 }
 
-async function selftestSections(root: string, tier: Tier, chosen: Selection, workers?: number, platform: string = process.platform, note: (line: string) => void = line => { process.stdout.write(line + '\n'); }): Promise<{ outcome: Outcome; sections: number[] }> {
+export async function selftestSections(
+  root: string, tier: Tier, chosen: Selection, workers?: number,
+  platform: string = process.platform,
+  note: (line: string) => void = line => { process.stdout.write(line + '\n'); },
+  run: typeof runChild = runChild,
+): Promise<{ outcome: Outcome; sections: number[] }> {
   const check = 'kernel.selftest (selected sections)';
   const caught = 'every defect the kernel self-test catches, for the sections a commit touches';
   if (!chosen.all && chosen.sections.length === 0) return { outcome: { check, tier, status: 'skip', seconds: 0, caught, detail: 'no change selects a section' }, sections: [] };
@@ -350,7 +355,7 @@ async function selftestSections(root: string, tier: Tier, chosen: Selection, wor
   const sections = policy?.sections ?? (chosen.all ? sectionNumbers(suiteText(path.join(root, SELFTEST_PATH)), '') : chosen.sections);
   requireShortNamesForSections(sections, platform);
   const env = { LIBRARY_SELFTEST_SECTIONS: policy ? policy.sections.join(',') : chosen.all ? '' : chosen.sections.join(',') };
-  const ran = await runChild(process.execPath, [path.join(root, 'kernel', 'test', 'run-parallel.ts'), ...(workers === undefined ? [] : ['--workers', String(workers)])], path.join(root, 'kernel'), RUNNER_LIMIT, env);
+  const ran = await run(process.execPath, [path.join(root, 'kernel', 'test', 'run-parallel.ts'), ...(workers === undefined ? [] : ['--workers', String(workers)])], path.join(root, 'kernel'), RUNNER_LIMIT, env);
   for (const line of ran.output.split(/\r?\n/)) if (/^section (?:\d+|whole) took [\d.]+ s of its [\d.]+ s limit$/.test(line)) process.stderr.write(line + '\n');
   const what = chosen.all ? 'every section' : `sections ${chosen.sections.join(', ')}`;
   const outcome: Outcome = ran.status === 0 ? { check, tier, status: 'pass', seconds: ran.seconds, caught, detail: `${what}: ${lastLines(ran.output, 1)}` }

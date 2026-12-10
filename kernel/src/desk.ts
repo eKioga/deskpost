@@ -716,6 +716,7 @@ export function deskOverview(options: DeskOptions): Record<string, PsJsonValue> 
     })(),
   };
 
+  const bookHistory = readBookHistory(path.join(deskDirectory, '.book-history.json'));
   const stillOpen = movedBooksStillOpen(workspace, stateDirectory, overviewLocal);
   return {
     schema: LIBRARY_OUTPUT_SCHEMA,
@@ -747,6 +748,7 @@ export function deskOverview(options: DeskOptions): Record<string, PsJsonValue> 
     seat_consistency: seatRegistryConsistency(workspace, stateDirectory),
     ...(absentDefaults.length ? { default_books_not_open: defaultBooksLine(absentDefaults) } : {}),
     open_books: auditFacts === null ? openBooks : openBooks.map((book) => (auditFacts!.dueTargets.has(auditTargetOf(book) ?? '') ? { ...book, audit_due: true } : book)),
+    ...(bookHistory.length ? { book_open_history: bookHistory } : {}),
     ...(stillOpen.length ? { moved_books_still_open: stillOpen } : {}),
     open_projects: openProjects,
     ...(dueProjects.length ? { audit_due_projects: dueProjects } : {}),
@@ -1246,6 +1248,21 @@ export interface SharedCatalogRead {
   storage: string;
 }
 
+type BookTransition = { action: 'open' | 'close'; root: string; utc: string };
+
+function readBookHistory(file: string): BookTransition[] {
+  let text: string;
+  try {
+    text = readUtf8(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  const history: unknown = JSON.parse(text);
+  if (!Array.isArray(history)) throw new Error(`Invalid Desk Book history at ${file}.`);
+  return history;
+}
+
 /** One seat's open Book roots as its Desk file lists them, written by nobody; empty when it has none. */
 export function seatOpenBooks(workspace: string, seat: string): string[] {
   return readStateLines(deskFilePath(path.join(workspace, '.claude'), seat, 'books'), BOOK_ROOT_ACCEPT_PATTERN, 'open-book', true).map(convertToBookRoot);
@@ -1311,6 +1328,7 @@ export function deskWrite(options: DeskWriteOptions): Record<string, PsJsonValue
     openBooks = readStateLines(openBooksPath, BOOK_ROOT_ACCEPT_PATTERN, 'open-book').map(convertToBookRoot);
     if (new Set(openBooks).size !== openBooks.length) refuse('Virtual Desk open-book state contains duplicates.');
     openProjects = readStateLines(openProjectsPath, PROJECT_ROOT_PATTERN, 'open-project');
+    const previousBooks = openBooks;
 
     if (options.action === 'open' || options.action === 'close') {
       // The slug rule, and the two refusals it separates: "that is a root, pass its slug" is a
@@ -1337,13 +1355,12 @@ export function deskWrite(options: DeskWriteOptions): Record<string, PsJsonValue
         options.location === 'shelf' ? 'shelf' : options.location === 'shared' && (!local || connected) ? 'shared' : 'collection';
       const bookRoot = rootForPlace(place, options.shelf, options.slug, local);
       bookPlace = placeOfRoot(parseBookRoot(bookRoot)!, local);
-      const before = openBooks.slice();
       if (options.action === 'open') {
         reopened = bookRoot;
         assertDeskBookExists(workspace, bookRoot, localCollection?.root, options.replacing !== undefined, options.sharedCatalog);
         const at = options.replacing === undefined ? -1 : openBooks.indexOf(options.replacing);
         if (at >= 0) openBooks = openBooks.includes(bookRoot) ? openBooks.filter((entry) => entry !== options.replacing) : openBooks.map((entry, index) => (index === at ? bookRoot : entry));
-        else if (!openBooks.includes(bookRoot)) openBooks.push(bookRoot);
+        else if (!openBooks.includes(bookRoot)) openBooks = [...openBooks, bookRoot];
       } else if (options.location === undefined) {
         // NO --location CLOSES THE ONE OPEN BOOK OF THAT SLUG, WHEREVER IT IS OPEN (S85 row 4, ruling 4). It meant the
         // collection, so closing a Shelf Book without `--location shelf` closed nothing, exited 0, and left the seat
@@ -1373,14 +1390,18 @@ export function deskWrite(options: DeskWriteOptions): Record<string, PsJsonValue
         const kept = openBooks.filter((entry) => entry !== bookRoot && entry !== sharedForm);
         // A CLOSE THAT MATCHES NOTHING REFUSES (S85 row 4, ruling 4), with a non-zero exit, rather than reporting a close.
         if (kept.length === openBooks.length) {
-          refuse(`Book '${options.slug}' is not open on this seat's Desk at --location ${options.location}, so there is nothing to close. Nothing was changed.`);
+          const archiveHint = options.location === 'collection' && options.shelf === 'active' &&
+            openBooks.includes(rootForPlace('collection', 'archive', options.slug, local))
+            ? ` Close the archived copy with: deskpost desk close book ${options.slug} --location collection --shelf archive`
+            : '';
+          refuse(`Book '${options.slug}' is not open on this seat's Desk at --location ${options.location}, so there is nothing to close. Nothing was changed.` + archiveHint);
         }
         openBooks = kept;
       }
       if (options.action === 'close') {
         const metadata = metadataFor(readSeatMetadata(stateDirectory), seat);
         const defaults = new Set(matchingDefaultBooks(workspace, metadata).map(book => book.root));
-        const closed = before.filter(root => defaults.has(root) && !openBooks.includes(root));
+        const closed = previousBooks.filter(root => defaults.has(root) && !openBooks.includes(root));
         if (closed.length) {
           writeDeskFile(declinedBooksPath(workspace, seat), [...new Set([...seatDeclinedBooks(workspace, seat), ...closed])]);
         }
@@ -1399,6 +1420,17 @@ export function deskWrite(options: DeskWriteOptions): Record<string, PsJsonValue
       }
     }
 
+    // Compare roots so a promotion records both sides of its swap, and a repeated open records nothing.
+    const closedBooks = previousBooks.filter(root => !openBooks.includes(root));
+    const openedBooks = openBooks.filter(root => !previousBooks.includes(root));
+    const historyFile = path.join(deskDirectory, '.book-history.json');
+    let history: BookTransition[] | undefined;
+    if (closedBooks.length || openedBooks.length) {
+      history = readBookHistory(historyFile);
+      const utc = new Date().toISOString();
+      history.push(...closedBooks.map(root => ({ action: 'close' as const, root, utc })));
+      history.push(...openedBooks.map(root => ({ action: 'open' as const, root, utc })));
+    }
     writeDeskFile(openBooksPath, openBooks);
     writeDeskFile(openProjectsPath, openProjects);
     if (reopened) {
@@ -1407,11 +1439,11 @@ export function deskWrite(options: DeskWriteOptions): Record<string, PsJsonValue
         writeDeskFile(declinedBooksPath(workspace, seat), declined.filter(root => root !== reopened));
       }
     }
+    if (history) writeAtomicText(historyFile, JSON.stringify(history) + '\n');
   } finally {
     exitBookLock(deskLock);
   }
 
-  void deskDirectory;
   // `keepConversation`, BECAUSE A DESK WRITE IS NOT AN ENTRY. It starts nothing and displaces
   // nothing, so clearing here would erase the only record of which conversation is sitting at a
   // launcher-started seat.

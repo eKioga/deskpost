@@ -43,7 +43,7 @@ import { psConvertToJson, type PsJsonValue } from './psjson.ts';
 import { utcRoundTrip } from './journal.ts';
 import { assertNoCollectionExport } from './locks.ts';
 import { deskStateDirectory } from './seatdesk.ts';
-import { agentProcessAbsent, agentProcessIdentity, currentAgentProcessId, launcherAgentProof, launcherChildAgent, testSeatAgentAlive } from './procstart.ts';
+import { agentProcessAbsence, agentProcessIdentity, currentAgentProcessId, launcherAgentProof, launcherChildAgent, testSeatAgentAlive } from './procstart.ts';
 
 export type ClaimState = 'free' | 'held' | 'orphaned';
 export type SeatOperation = 'enter' | 'mutate' | 'retire' | 'sweep';
@@ -441,11 +441,11 @@ export interface SeatClaimStatus {
   thisAgent: boolean;
   bindingStale: boolean;
   /**
-   * ORPHANED ON A STALE RECORD (kickoffs/s233): the bound agent's identity cannot be read AND no process list contains
-   * its pid. The state stays `orphaned` -- nothing frees it on its own -- and `deskpost seat release` is its previewed
-   * way out. False in every other state, and whenever the process list cannot be read.
+   * An orphaned binding with an unreadable process identity is stale when its process number is absent from the
+   * process list or its original agent started before Windows booted. The seat stays orphaned until previewed release.
    */
   agentAbsent: boolean;
+  agentStartedBeforeBoot?: boolean;
 }
 
 /** Quote the workspace as one literal argument in the platform's shell. */
@@ -460,9 +460,11 @@ export function quoteReleaseWorkspace(workspace: string, platform: NodeJS.Platfo
  * HOW AN ORPHANED SEAT IS DESCRIBED, one phrase for every surface (kickoffs/s233): after "Seat '<seat>' ". A stale
  * record names the release command; a live agent keeps the words it always had.
  */
-export function orphanedSeatPhrase(claim: { seat: string; agentPid: number; agentAbsent: boolean }): string {
+export function orphanedSeatPhrase(claim: { seat: string; agentPid: number; agentAbsent: boolean; agentStartedBeforeBoot?: boolean }): string {
   return claim.agentAbsent
-    ? `is bound to agent process ${claim.agentPid}, which is not running: no process list contains it, so the seat's record is stale. ` +
+    ? `is bound to agent process ${claim.agentPid}, which is not running: ` +
+      (claim.agentStartedBeforeBoot ? 'the agent started before Windows last booted' : 'no process list contains it') +
+      ", so the seat's record is stale. " +
         `Release it with deskpost seat release ${claim.seat} --preflight, then its --plan-id`
     : `is bound to agent process ${claim.agentPid}, which is still running though its claim holder is gone`;
 }
@@ -545,8 +547,7 @@ export function getSeatClaimState(stateDirectory: string, seat: string, agentPid
   let state: ClaimState = 'free';
   if (handleLive) state = 'held';
   else if (agentAlive) state = 'orphaned';
-  // ONLY AN ORPHANED SEAT IS CROSS-CHECKED, so the process list is read only when the sentinel rule kept a seat.
-  const agentAbsent = state === 'orphaned' && agentProcessAbsent(bindingPid);
+  const absence = state === 'orphaned' ? agentProcessAbsence(bindingPid, bindingStart) : null;
   // This process's agent is only looked up when the binding could name it.
   const self = committed && agentAlive ? (agentPid < 0 ? currentAgentProcessId() : agentPid) : 0;
   return {
@@ -562,7 +563,8 @@ export function getSeatClaimState(stateDirectory: string, seat: string, agentPid
     // at that pid, so a reused pid reports false here instead of inheriting the binding.
     thisAgent: committed && agentAlive && self > 0 && bindingPid === self,
     bindingStale: committed && !agentAlive,
-    agentAbsent,
+    agentAbsent: absence !== null,
+    ...(absence === 'before-boot' ? { agentStartedBeforeBoot: true } : {}),
   };
 }
 

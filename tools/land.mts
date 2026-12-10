@@ -237,6 +237,22 @@ export async function land(branch: string, options: Options = {}): Promise<numbe
       if (hooksPath.trim() !== '.githooks')
         throw Error('Commit checks are disabled: run git config core.hooksPath .githooks; nothing pushed or opened');
     }
+    const git = (...args: string[]) => runner('git', args, cwd, env);
+    await git('check-ref-format', '--branch', branch);
+    const localHead = await git('rev-parse', '--verify', `refs/heads/${branch}^{commit}`);
+    if (!SHA.test(localHead)) throw Error('Local branch did not resolve to a commit');
+    const { repository, api } = repositoryApi(await git('remote', 'get-url', 'origin'));
+    if (options.open) {
+      let merge: string;
+      try {
+        await git('fetch', 'origin');
+        merge = await git('rev-list', '--max-count=1', '--merges', `refs/remotes/origin/master..${localHead}`);
+      } catch {
+        throw Error(`Git could not check branch history for ${branch} against origin/master; nothing pushed or opened`);
+      }
+      if (merge)
+        throw Error(`${branch} contains merge commit ${merge}; replay the changes as plain commits on a fresh branch from origin/master; nothing pushed or opened`);
+    }
     const readerFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'deskpost-reader-'));
     let readerFailure = '';
     try {
@@ -254,11 +270,6 @@ export async function land(branch: string, options: Options = {}): Promise<numbe
     }
     if (readerFailure) throw Error(readerFailure);
     if (!token || /\s/.test(token)) throw Error('1Password credential must be nonempty and contain no whitespace; nothing sent');
-    const git = (...args: string[]) => runner('git', args, cwd, env);
-    await git('check-ref-format', '--branch', branch);
-    const localHead = await git('rev-parse', '--verify', `refs/heads/${branch}^{commit}`);
-    if (!SHA.test(localHead)) throw Error('Local branch did not resolve to a commit');
-    const { repository, api } = repositoryApi(await git('remote', 'get-url', 'origin'));
     const deadline = Date.now() + minutes * 60_000;
     const remaining = () => { const left = deadline - Date.now(); if (left <= 0) throw Error('Landing time limit reached'); return left; };
     const pause = async () => { await new Promise(resolve => setTimeout(resolve, Math.min(poll, remaining()))); remaining(); };
@@ -345,7 +356,8 @@ export async function land(branch: string, options: Options = {}): Promise<numbe
           try { await git('merge-base', '--is-ancestor', remoteHead, localHead); }
           catch { throw Error(`Remote ${branch} has commits the local branch lacks; fetch and reconcile; nothing pushed`); }
         }
-        await git('push', 'origin', `refs/heads/${branch}:refs/heads/${branch}`);
+        // Push the commit that passed the history and Windows checks even if the local branch moved.
+        await git('push', 'origin', `${localHead}:refs/heads/${branch}`);
         say(`Pushed ${branch} at ${localHead}`);
       } else say(`Remote ${branch} already at ${localHead}`);
     }
@@ -417,7 +429,7 @@ export async function land(branch: string, options: Options = {}): Promise<numbe
     }
     if (!pull) {
       await git('fetch', 'origin');
-      const title = (await git('log', '--reverse', '--format=%s', `origin/master..refs/heads/${branch}`)).split(/\r?\n/)[0];
+      const title = (await git('log', '--reverse', '--format=%s', `origin/master..${localHead}`)).split(/\r?\n/)[0];
       if (!title) throw Error('Branch has no commits after origin/master; nothing sent');
       const opened = await request('/pulls', 'POST', { head: branch, base: 'master', title });
       if (!opened.ok) throw Error(`Opening pull request refused (HTTP ${opened.code})`);

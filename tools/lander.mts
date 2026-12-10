@@ -12,7 +12,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { CHECKING_LABEL, SHA, forgejoClient, repositoryApi, type Label, type Pull, type Reply } from './land.mts';
 
-export const LANDER_VERSION = '1.2.0';
+export const LANDER_VERSION = '1.2.1';
 /** The one status context the master rule requires. */
 export const CONTEXT = 'ci / linux (pull_request)';
 /** `freeze` marks a release freeze issue and `release` the release pull request (PLAN-lander-release-freeze r6, D1 and D3). */
@@ -231,6 +231,19 @@ export function createLander(options: LanderOptions) {
     if (has(pull, LABELS.checking)) await removeLabel(pull.number, LABELS.checking);
   }
   const hold = (pull: Pull, why: string) => stop(pull, 'held', why);
+  // Return whether this pull was held so the caller can advance the queue.
+  async function updateByRebase(pull: Pull): Promise<boolean> {
+    const updated = await request(`/pulls/${pull.number}/update?style=rebase`, 'POST');
+    if (updated.ok) {
+      await comment(pull.number, `lander: updated ${pull.head.sha} onto master by rebase`);
+      return false;
+    }
+    const reason = updated.code === 409
+      ? 'cannot rebase onto master (HTTP 409): the branch contains a merge commit or conflicts; replay the changes as plain commits on a fresh branch from origin/master'
+      : `update refused (HTTP ${updated.code})`;
+    await hold(pull, reason);
+    return true;
+  }
   const allRuns = () => readAllRuns(get);
   const highest = (runs: Run[]) => Math.max(0, ...runs.map(r => r.index_in_repo));
   /** Judge logs by the chosen run's id. Unreadable logs fail closed as a test result. */
@@ -435,10 +448,7 @@ export function createLander(options: LanderOptions) {
       if (withhold) return false;
       if (await masterAhead(H)) {
         if (requireSoleRelease) await requireSoleRelease(n);
-        const updated = await request(`/pulls/${n}/update?style=rebase`, 'POST');
-        if (!updated.ok) { await hold(head, `update refused (HTTP ${updated.code})`); return true; }
-        await comment(n, `lander: updated ${H} onto master by rebase`);
-        return false;
+        return updateByRebase(head);
       }
       if (checking) {
         await removeLabel(n, LABELS.checking);
@@ -472,10 +482,7 @@ export function createLander(options: LanderOptions) {
         // A green run that waited out a freeze is rebased for a fresh run on its new head, never held (D5).
         if (!mine.includes(green)) { await hold(head, `master moved ahead of the checked head; run ${row!.index_in_repo}`); return true; }
         if (requireSoleRelease) await requireSoleRelease(n);
-        const updated = await request(`/pulls/${n}/update?style=rebase`, 'POST');
-        if (!updated.ok) { await hold(head, `update refused (HTTP ${updated.code})`); return true; }
-        await comment(n, `lander: updated ${H} onto master by rebase`);
-        return false;
+        return updateByRebase(head);
       }
       if (requireSoleRelease) await requireSoleRelease(n);
       const merged = await request(`/pulls/${n}/merge`, 'POST', { Do: 'merge', head_commit_id: H });

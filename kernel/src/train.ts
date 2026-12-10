@@ -27,6 +27,51 @@ export const daysBetween = (from: string, to: string): number => Math.round((Dat
 /** The car opened and not arrived, or null. */
 export const frontCar = (record: TrainRecord): Car | null => record.cars?.find(car => car.arrived === null) ?? null;
 
+/**
+ * THE MANIFEST BLOCK RIDES THROUGH A CLOSE OR A REOPEN (kickoffs/s268 row 1; the Report of 2026-12-02, "train close replaces
+ * the whole note and silently drops an item's manifest block"). A note's block is found as the train-health skill's
+ * `manifest_note.py` `split` finds it: the first ` || m1 ` marker (or `|| m1 ` opening the note) whose whole remainder is one
+ * JSON object, as Python's `json` reads one (its NaN, Infinity and -Infinity included). -1 when there is none; `unread` is
+ * then the first marker followed by `{` (a block no reader can parse), or -1.
+ */
+const MANIFEST_MARK = ' || m1 ';
+const KEPT = '; its manifest block was kept';
+function pythonJsonObject(text: string): boolean {
+  // Python's json writes and reads NaN and Infinity; outside strings they stand for numbers, so null stands in for them.
+  for (const candidate of [text, text.replace(/"(?:[^"\\]|\\.)*"|-?Infinity|NaN/g, token => token.startsWith('"') ? token : 'null')]) {
+    try {
+      const value: unknown = JSON.parse(candidate);
+      return value !== null && typeof value === 'object' && !Array.isArray(value);
+    } catch { /* the next candidate */ }
+  }
+  return false;
+}
+function manifestBlock(note: string): { at: number; unread: number } {
+  const starts: [number, number][] = note.startsWith(MANIFEST_MARK.trimStart()) ? [[0, MANIFEST_MARK.length - 1]] : [];
+  for (let at = note.indexOf(MANIFEST_MARK); at >= 0; at = note.indexOf(MANIFEST_MARK, at + 1)) starts.push([at, MANIFEST_MARK.length]);
+  let unread = -1;
+  for (const [at, size] of starts) {
+    const rest = note.slice(at + size);
+    if (!rest.trimStart().startsWith('{')) continue;
+    if (pythonJsonObject(rest)) return { at, unread: -1 };
+    if (unread < 0) unread = at;
+  }
+  return { at: -1, unread };
+}
+
+/**
+ * The note a close or reopen writes: a replacement that brings no block of its own keeps the old note's block byte for
+ * byte after its own text, also kept byte for byte; one that brings its own (as `manifest_note.py --close` and `--reopen`
+ * write) is taken as given. An old block no reader can parse is kept too, from its first marker followed by `{`: dropping
+ * it would lose what a person needs to repair it.
+ */
+function keepManifestBlock(old: string, note: string): { note: string; kept: boolean } {
+  const found = manifestBlock(old);
+  const at = found.at >= 0 ? found.at : found.unread;
+  if (at < 0 || manifestBlock(note).at >= 0) return { note, kept: false };
+  return { note: note + (at === 0 ? ' ' : '') + old.slice(at), kept: true };
+}
+
 /** Missing is distinct from malformed: a damaged register must never be silently replaced. */
 export function readTrain(workspace: string): TrainRecord | null {
   let text: string;
@@ -202,6 +247,7 @@ export function changeTrain(workspace: string, action: string, id: string, optio
     if (action === 'add' && item) throw new Error(`The train already has id '${id}'.`);
     if (action !== 'add' && !item) throw new Error(`The train has no id '${id}'.`);
     const fields: Partial<Pick<Item, 'lane' | 'group' | 'note'>> = {};
+    let closeNote: string | undefined;
     if (action === 'add' || action === 'set') {
       for (const key of ['lane', 'group', 'note'] as const) {
         const value = options.get(key);
@@ -255,16 +301,19 @@ export function changeTrain(workspace: string, action: string, id: string, optio
     } else if (action === 'close') {
       const note = options.get('note') ?? '';
       if (flags.has('done') === flags.has('dropped') || !line(note) || !note.trim()) throw new Error('Train close needs exactly one of --done or --dropped and a one-line --note.');
+      const written = keepManifestBlock(item!.note, note);
       item!.status = flags.has('done') ? 'done' : 'dropped';
-      item!.note = note;
+      item!.note = written.note;
+      closeNote = note + (written.kept ? KEPT : '');
     } else if (action === 'reopen') {
       const note = options.get('note') ?? '';
       if (item!.status === 'open') throw new Error(`Train item ${id} is already open.`);
       if (!line(note) || !note.trim()) throw new Error('Train reopen needs a one-line, non-empty --note.');
+      const written = keepManifestBlock(item!.note, note);
       const before = { status: item!.status, note: item!.note };
-      item!.status = 'open'; item!.note = note;
+      item!.status = 'open'; item!.note = written.note;
       const committed = commit(workspace, record, at, by, action, id, before, 'open');
-      onChange?.(`Reopened ${id}: ${before.status} -> open; ${readerText(note)}`);
+      onChange?.(`Reopened ${id}: ${before.status} -> open; ${readerText(note)}${written.kept ? KEPT : ''}`);
       return committed;
     } else if (action === 'retitle') {
       // s201 row 2: a title that has gone stale is corrected in place; nothing else about the item changes.
@@ -290,7 +339,7 @@ export function changeTrain(workspace: string, action: string, id: string, optio
     const committed = commit(workspace, record, at, by, action, id, from, action === 'close' ? item!.status : item!.place);
     const transition = action === 'close' ? oldStatus + ' -> ' + item!.status : (from ?? 'absent') + ' -> ' + item!.place;
     const summary = (action === 'add' ? 'Added' : action === 'move' ? 'Moved' : 'Closed') + ' ' + id + ': ' +
-      readerText(JSON.stringify(item!.title)) + ' (' + transition + ')' + (item!.note ? ' note: ' + readerText(item!.note) : '') +
+      readerText(JSON.stringify(item!.title)) + ' (' + transition + ')' + (item!.note ? ' note: ' + readerText(closeNote ?? item!.note) : '') +
       // THE LANE FIELD, NAMED AS SUCH (kickoffs/s236 row 12): a place that is itself a lane needs no hint.
       (action === 'add' && !item!.lane && !item!.place.startsWith('lane:') ? '; the lane field is unset; no lane: set one with deskpost train set ' + id + ' --lane <lane>' : '');
     const car = action === 'close' && oldStatus === 'open' && !record.items.some(open => open.place === item!.place && open.status === 'open')

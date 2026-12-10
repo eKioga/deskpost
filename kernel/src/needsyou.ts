@@ -14,7 +14,9 @@ import { validateCheckpoint } from './checkpointverb.ts';
 import { openCollection } from './collection.ts';
 import { captureBookRows } from './desk.ts';
 import { handbackOutcome } from './kickoff.ts';
-import { postboxCache } from './postbox.ts';
+import { canonicalPayload, parseEnvelope } from './kickoffenvelope.ts';
+import { postboxCache, readOutbox, type OutboxEntry } from './postbox.ts';
+import { sha256OfText } from './sha.ts';
 import { readSeatMetadata } from './seatmeta.ts';
 import { readSeatIdentityView, incarnationOf } from './seatincarnation.ts';
 import { readRegistryRows, registryFilePath } from './seatregistry.ts';
@@ -177,6 +179,156 @@ function isAttemptOf(name: string, unit: string): boolean {
   return ATTEMPT_PAGE.exec(name)?.[2]!.toLowerCase() === unit.toLowerCase();
 }
 
+// --- a Kickoff sent to another office (kickoffs/s269) ---------------------------------------------------------------
+
+/** A posted Kickoff that `kickoff send` delivered to another office, whose run there this Library cannot see. */
+export type SentKickoff = { office: string; library_id: string; delivery_id: string; sent_utc: string | null; run_state_here: 'unknown' };
+/**
+ * A unit's sent record, by the Hub, its owning seat and the unit; null when none matches. Throws, naming what was not read,
+ * when the outbox cannot be listed or the Kickoff page cannot be read.
+ */
+export type SentReader = (hub: string, seat: string, unit: string) => SentKickoff | null;
+
+/**
+ * WHERE A KICKOFF WAS SENT (kickoffs/s269): the sender's Postbox outbox (`readOutbox`), listed once per command. A record
+ * counts only when its state is `sent` (a queued or refused copy is not sent), its envelope names the unit, its sender
+ * is the Hub's seat, and its hash is the Kickoff page's as `kickoff send` measures it now (a page revised since was not
+ * sent). The office is the record's `recipient_library_card`, else its Library id. A Kickoff page that is not there
+ * matches nothing; one that cannot be read throws.
+ */
+export function sentKickoffReader(workspace: string): SentReader {
+  let sent: { seat: string; id: string; sha256: string; entry: OutboxEntry }[] | null = null;
+  return (hub, seat, unit) => {
+    let entries: OutboxEntry[];
+    try { entries = sent === null ? readOutbox(workspace) : []; }
+    catch (error) { throw new Error(`the Postbox outbox cannot be read: ${String((error as Error).message).split(/\r?\n/)[0]}`); }
+    sent ??= entries.flatMap(entry => {
+      if (entry.state !== 'sent' || entry.book === 'reports') return [];
+      try {
+        const envelope = parseEnvelope(entry.body);
+        return [{ seat: String(entry.metadata?.['from_seat'] ?? ''), id: envelope.id, sha256: envelope.sha256, entry }];
+      } catch { return []; }
+    });
+    const id = unit.toLowerCase();
+    const mine = sent.filter(row => row.seat === seat && row.id === id);
+    if (!mine.length) return null;
+    let page: string;
+    try { page = fs.readFileSync(path.join(workspace, 'collection', 'projects', hub, 'kickoffs', `${id}.md`), 'utf8'); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw new Error(`projects/${hub}/kickoffs/${id} cannot be read: ${String((error as Error).message).split(/\r?\n/)[0]}`);
+    }
+    const hash = sha256OfText(canonicalPayload(page, id));
+    const newest = mine.filter(row => row.sha256 === hash).map(row => row.entry)
+      .sort((a, b) => String(a.sent_utc ?? '').localeCompare(String(b.sent_utc ?? ''))).at(-1);
+    return newest === undefined ? null : sentRecord(newest);
+  };
+}
+
+const cleanText = (text: unknown) => String(text ?? '').replace(/[\x00-\x1f\x7f-\x9f]/g, '').trim();
+const firstLine = (error: unknown) => String((error as Error).message ?? error).split(/\r?\n/)[0]!.replace(/[\x00-\x1f\x7f-\x9f]/g, '');
+
+/** The sent record every reader gives: the office by its card, else its Library id. */
+function sentRecord(entry: OutboxEntry): SentKickoff {
+  const library_id = cleanText(entry.recipient_library_id);
+  return { office: cleanText(entry.recipient_library_card) || library_id || 'another Library', library_id, delivery_id: entry.delivery_id,
+    sent_utc: entry.sent_utc, run_state_here: 'unknown' };
+}
+
+/** A Kickoff this Library sent to another office that no Run pointer here names (kickoffs/s269-r2-r2). */
+export type SentElsewhere = { hub: string; seat: string; for_seat: string; unit: string; sent: SentKickoff };
+
+/**
+ * THE SENDER'S OWN SENDS (kickoffs/s269-r2-r2): `kickoff send` keeps the Kickoff on the sender's Hub and writes no Run
+ * pointer (only `kickoff receive`, in the receiving office, writes one), so the pointer route above never sees it. A
+ * `sent` Kickoff record of the outbox counts here when its sender's registered Hub (one of `hubs`) holds the page as
+ * sent (the hash rule of `sentKickoffReader`, the newest such send), that Hub's `## Next` has no Run pointer for it (the
+ * pointer route reads those), and no handback letter from the seat and Library it went to, addressed to its sender, has
+ * arrived (the letters Book's notes and its reviewed folders): one headed `<unit> handback:`, or headed `<unit> handback`
+ * with a `Ran: kickoffs/<unit>` line (kickoffs/s269-r3). What could not be read is named in `problems`, never taken as
+ * nothing sent.
+ */
+export function sentElsewhere(workspace: string, hubs: readonly string[]): { sends: SentElsewhere[]; problems: string[] } {
+  const problems: string[] = [];
+  let entries: OutboxEntry[];
+  try { entries = readOutbox(workspace); }
+  catch (error) { return { sends: [], problems: [`the Postbox outbox cannot be read: ${firstLine(error)}`] }; }
+  const records = entries.flatMap(entry => {
+    if (entry.state !== 'sent' || entry.book === 'reports') return [];
+    try {
+      const envelope = parseEnvelope(entry.body);
+      return [{ seat: String(entry.metadata?.['from_seat'] ?? ''), id: envelope.id, sha256: envelope.sha256, entry }];
+    } catch { return []; }
+  });
+  if (!records.length) return { sends: [], problems };
+  let rows: Record<string, unknown>[];
+  try { rows = readRegistryRows(registryFilePath(path.join(workspace, '.claude'))); }
+  catch (error) { return { sends: [], problems: [`the seat registry: ${firstLine(error)}`] }; }
+  let handbacks: { title: string; fullPath: string; fromSeat: string | null; forSeat: string | null; fromLibraryId: string | null }[] | null = null;
+  const handedBack = (unit: string, sender: string, seat: string, library: string): boolean => {
+    if (handbacks === null) {
+      try {
+        handbacks = captureBookRows(workspace).filter(book => book.slug === 'letters').flatMap(book => {
+          const reviewed = path.join(path.dirname(book.notesPath), 'reviewed');
+          const folders = fs.existsSync(reviewed) ? [reviewed, ...fs.readdirSync(reviewed, { recursive: true, encoding: 'utf8' })
+            .map(name => path.join(reviewed, name)).filter(folder => fs.statSync(folder).isDirectory())] : [];
+          return [book.notesPath, ...folders].flatMap(notesPath => shelfNotes({ ...book, notesPath }));
+        });
+      } catch (error) {
+        problems.push(`the letters Book cannot be read, so a handback letter for a sent Kickoff may be missed: ${firstLine(error)}`);
+        handbacks = [];
+      }
+    }
+    const escaped = unit.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const colon = new RegExp(`^${escaped} handback:`, 'i');
+    // kickoffs/s269-r3: a workshop builder heads its letter `# <unit> handback`, with no colon. That bare heading counts
+    // only beside the loop's `Ran: kickoffs/<unit> r<N>, sha256 ...` line, so no other letter about the unit ends it.
+    const bare = new RegExp(`^${escaped} handback$`, 'i');
+    const ran = new RegExp(`^Ran:[ \\t]*kickoffs/${escaped}(?=[\\s,;]|$)`, 'im');
+    const ranLine = (file: string): boolean => {
+      try { return ran.test(fs.readFileSync(file, 'utf8')); }
+      catch (error) {
+        problems.push(`a handback letter for a sent Kickoff cannot be read, so it may be missed: ${firstLine(error)}`);
+        return false;
+      }
+    };
+    // From the seat it went to, in the Library it went to (a seat of the same name in another office is not it), and
+    // addressed to the seat that sent it (a copy for another seat is not the handback).
+    return handbacks.some(note => note.fromSeat === seat && (note.fromLibraryId ?? '').toLowerCase() === library && note.forSeat === sender
+      && (colon.test(note.title) || (bare.test(note.title) && ranLine(note.fullPath))));
+  };
+  const sends: SentElsewhere[] = [];
+  for (const key of [...new Set(records.map(row => `${row.seat}\n${row.id}`))]) {
+    const [seat, id] = key.split('\n') as [string, string];
+    const hub = String(rows.find(row => String(row['seat'] ?? '') === seat)?.['project'] ?? '');
+    if (!hub || !hubs.includes(hub)) continue;
+    const folder = path.join(workspace, 'collection', 'projects', hub);
+    let page: string, root: string;
+    try { page = fs.readFileSync(path.join(folder, 'kickoffs', `${id}.md`), 'utf8'); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') problems.push(`projects/${hub}/kickoffs/${id} cannot be read: ${firstLine(error)}`);
+      continue;
+    }
+    const hash = sha256OfText(canonicalPayload(page, id));
+    const newest = records.filter(row => row.seat === seat && row.id === id && row.sha256 === hash).map(row => row.entry)
+      .sort((a, b) => String(a.sent_utc ?? '').localeCompare(String(b.sent_utc ?? ''))).at(-1);
+    if (newest === undefined) continue;
+    try { root = fs.readFileSync(path.join(folder, '_project.md'), 'utf8'); }
+    catch (error) { problems.push(`projects/${hub}/_project cannot be read, so ${id}'s Run pointer was not looked for: ${firstLine(error)}`); continue; }
+    const pointer = new RegExp(`^- \\[[ xX]\\] Run ${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:`, 'i');
+    if (items(sectionLines(root, 'Next')).some(item => pointer.test(item))) continue;
+    const forSeat = cleanText(newest.for_seat);
+    if (handedBack(id, seat, forSeat, cleanText(newest.recipient_library_id).toLowerCase())) continue;
+    sends.push({ hub, seat, for_seat: forSeat || 'a seat', unit: id, sent: sentRecord(newest) });
+  }
+  return { sends, problems };
+}
+
+/** The words every reader gives a sent Kickoff: where it went, and that its run there is not seen here. */
+export function sentWords(sent: SentKickoff): string {
+  return `sent to ${sent.office}; its run state there is unknown here`;
+}
+
 /**
  * The Reports line's last sentence: who triages them, as this Library's Postbox cache records it (`triagePrepare`'s
  * reading). A cache that cannot be read is said in the sentence and is no problem of the reading: the base read no cache,
@@ -205,7 +357,7 @@ function reportsSorter(workspace: string, label: (seat: string) => string): stri
 }
 
 /** The five sections, from the Library's files only. A reader that cannot read a part names it in `problems`. */
-export function readNeedsYou(workspace: string, read: AttemptReader = attemptReader(workspace)): NeedsYou {
+export function readNeedsYou(workspace: string, read: AttemptReader = attemptReader(workspace), sent: SentReader = sentKickoffReader(workspace)): NeedsYou {
   const stateDirectory = path.join(workspace, '.claude');
   const problems: string[] = [];
   let rows: Record<string, unknown>[] = [];
@@ -253,7 +405,19 @@ export function readNeedsYou(workspace: string, read: AttemptReader = attemptRea
       } catch (error) {
         found = { unit, state: 'unknown', page: 'notes', outcome: null, problem: `projects/${hub}/notes is unreadable: ${String((error as Error).message).split(/\r?\n/)[0]}` };
       }
-      const said = found.state === 'posted' ? 'waiting for you to start the seat and say yes.'
+      // A KICKOFF SENT TO ANOTHER OFFICE IS NOT WAITING HERE (kickoffs/s269): with no attempt page on this Hub, the
+      // sender's outbox says where it went; its run there is not read, so its state is said to be unknown here.
+      let posted = 'waiting for you to start the seat and say yes.';
+      const owner = rows.find((row) => String(row['project'] ?? '') === hub);
+      if (found.state === 'posted' && owner) {
+        try {
+          const went = sent(hub, String(owner['seat']), unit);
+          if (went !== null) posted = `${sentWords(went)}.`;
+        } catch (error) {
+          posted = `waiting for you to start the seat and say yes, unless it was sent to another office; its delivery state is unknown here, because ${String((error as Error).message).split(/\r?\n/)[0]!.replace(/[\x00-\x1f\x7f-\x9f]/g, '')}.`;
+        }
+      }
+      const said = found.state === 'posted' ? posted
         : found.state === 'running' ? `running now (its attempt page projects/${hub}/${found.page}); there is nothing to start.`
         : found.state === 'handed back' ? `handed back (Outcome: ${found.outcome}); its handback waits for its orchestrator, not for a start.`
         : `state unknown, because ${found.problem}.`;
@@ -270,6 +434,14 @@ export function readNeedsYou(workspace: string, read: AttemptReader = attemptRea
       const said = (stop ? plain.substring(0, stop.index + 1) : plain).trim();
       answers.push({ seat: hubSeat(hub), text: `${hubSeat(hub)}: ${said.length > 200 ? said.substring(0, 199).trimEnd() + '…' : said}` });
     }
+  }
+  // A KICKOFF SENT FROM HERE WITH NO RUN POINTER HERE (kickoffs/s269-r2-r2): where it went, and that its run is unknown here.
+  // What was not read is an item, as the pointer route words it, never a problem: a damaged Postbox must not blank the
+  // dashboard's count (`reportsSorter`; self-test section 477).
+  const away = sentElsewhere(workspace, hubs);
+  for (const problem of away.problems) kickoffs.push({ seat: null, text: `Kickoffs sent from here to another office may be missing, because ${problem}.` });
+  for (const send of away.sends) {
+    kickoffs.push({ seat: hubSeat(send.hub), text: `${hubSeat(send.hub)}: ${send.unit} for ${send.for_seat}, ${sentWords(send.sent)}.` });
   }
 
   // 2 and 5: the capture Books' pending notes.

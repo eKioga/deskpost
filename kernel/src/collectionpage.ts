@@ -31,7 +31,7 @@ import { restoreBookJournal, writeBookJournal } from './journal.ts';
 import { completeBookMutation, enterBookMutation, type BookMutation, type MutationResult } from './mutation.ts';
 import { getStoredBookManifest } from './manifeststore.ts';
 import { collectionBookSlugs, collectionBookWiki, newBookManifestForCollectionBook, rebuildCollectionManifestHeld } from './collectionbooks.ts';
-import { assertInsideRoot, convertToBookPagePath, lexists, renderPageBody } from './pagepath.ts';
+import { assertInsideRoot, convertToBookPagePath, escapingBookLinkWarnings, lexists, renderPageBody } from './pagepath.ts';
 import { deskEntriesForSeat, requireSeat } from './seatdesk.ts';
 import { parseBookRoot } from './places.ts';
 import { sha256OfBytes, sha256OfText } from './sha.ts';
@@ -301,7 +301,10 @@ function collectionAddPageUnwarned(argv: string[], workspace: string): Record<st
   const plan = planAddPage(argv, workspace);
   const placeholder = unfilledPlaceholderRefusal(plan.body, 'collection add-page');
   if (placeholder !== null) refuse(placeholder);
-  if (parsed.flags.has('preflight')) return plan.value;
+  if (parsed.flags.has('preflight')) {
+    const warnings = escapingBookLinkWarnings(plan.body, plan.slug, plan.page);
+    return warnings.length ? { ...plan.value, link_warnings: warnings } : plan.value;
+  }
   if (!parsed.flags.has('user-confirmed')) {
     refuse('A page added to a collection Book is not yet written: review the preview (--preflight) and rerun with --user-confirmed --plan-id <id>.');
   }

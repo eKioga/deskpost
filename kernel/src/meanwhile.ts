@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { dashboardReport } from './dashboard.ts';
+import { sentWords } from './needsyou.ts';
 import { readSeatRegistry } from './desk.ts';
 import { sectionSpan, sectionText, toLines } from './hubedit.ts';
 import { sectionStarts } from './kickoffcheck.ts';
@@ -104,12 +105,14 @@ export function meanwhilePrepare(workspace: string, seat: string, now = Date.now
     if (row.state === 'running' && row.minutes_running == null && kickoff) {
       problem(kickoff, 'the running time was not read: no journal records when the attempt page was written');
     }
-    const body = row.state === undefined ? null : root(row.hub);
+    // A Kickoff sent to another office (kickoffs/s269-r2-r2) has no working tree here: the sender's Hub names none for it.
+    const body = row.state === undefined || row.sent_only ? null : root(row.hub);
     const lines = body === null ? [] : toLines(body);
     const tree = body === null ? null : read(`projects/${row.hub}/_project ## Repo`, () =>
       /Working tree:\**\s*`([^`]+)`/.exec(sectionText(lines, sectionSpan(lines, 'Repo')))?.[1] ?? null);
     if (body !== null && tree === null) problem(`projects/${row.hub}/_project`, '## Repo names no working tree');
-    if (row.problem) problem(row.source, row.problem);
+    // ANOTHER SEAT'S HUB CLOSED HERE IS NOT THIS SEAT'S PROBLEM (kickoffs/s269): its run line still says it was not read.
+    if (row.problem && !(row.state === undefined && row.problem === 'closed on this Desk' && row.hub !== hub)) problem(row.source, row.problem);
     let late_reports: { page: PsJsonValue; title: PsJsonValue; captured: PsJsonValue }[] | null = null;
     if (row.state === 'handed back' || row.state === 'reviewed') {
       const fromBuilder = inventory?.filter(note => note['from_seat'] === row.seat && isThisLibrary(String(note['from_library_id'] ?? '').toLowerCase(), localId));
@@ -155,19 +158,20 @@ export function meanwhilePrepare(workspace: string, seat: string, now = Date.now
   if (hub === null) problem('seat registry', `${seat} has no registered Hub`);
   const ownRoot = hub === null ? null : root(hub);
   const backlog = hub === null ? null : hubPage(hub, 'backlog', true);
-  problem('time rule', 'the Kickoff mapping does not supply the wording of the original rule');
 
-  const head = active?.map(run => run.state === 'handed back' ? `${run.seat} has handed back` : `side work while ${run.seat} ${run.state === 'running' ? 'runs' : 'has a Kickoff posted'}`).join(' / ');
+  const head = active?.map(run => run.state === 'handed back' ? `${run.seat} has handed back`
+    : run.sent ? `side work while ${run.seat}’s Kickoff ${run.current} is ${plain(sentWords(run.sent))}`
+    : `side work while ${run.seat} ${run.state === 'running' ? 'runs' : 'has a Kickoff posted'}`).join(' / ');
   const request = [head || (active === null ? 'Builder runs were not read.' : 'Side work while builders are idle.'), ''];
   for (const run of runs ?? []) {
-    request.push(`${run.seat}: ${run.state === null ? 'idle' : run.state ?? 'not read'}${run.problem ? ` (${plain(run.problem)})` : ''}`);
+    request.push(`${run.seat}: ${run.state === null ? 'idle' : run.state ?? 'not read'}${run.sent ? `, ${plain(sentWords(run.sent))}` : ''}${run.problem ? ` (${plain(run.problem)})` : ''}`);
     if (run.kickoff) {
       request.push(`Kickoff: ${plain(run.title ?? 'not read')} [[${run.kickoff}]]`);
       if (run.attempt_page) request.push(`Attempt: [[projects/${run.hub}/${run.attempt_page}]]${run.outcome ? ' with a ## Handback' : ''}`);
       if (run.state === 'running') request.push(`Minutes running: ${shown(run.minutes_running ?? null)}`);
-      request.push(run.branch ? `The branch is ${plain(run.branch)}; never move it while the run lasts.` : 'The branch is unknown: the attempt page names none. Never move the builder’s branch while the run lasts.');
+      if (!run.sent_only) request.push(run.branch ? `The branch is ${plain(run.branch)}; never move it while the run lasts.` : 'The branch is unknown: the attempt page names none. Never move the builder’s branch while the run lasts.');
     }
-    request.push(`Working tree: ${plain(run.tree ?? 'not read')}`, `Written and not started: ${run.waiting?.join(', ') || (run.waiting ? 'none' : 'not read')}`);
+    if (!run.sent_only) request.push(`Working tree: ${plain(run.tree ?? 'not read')}`, `Written and not started: ${run.waiting?.join(', ') || (run.waiting ? 'none' : 'not read')}`);
     if (run.outcome) request.push(`Reports filed after the handback letter: ${run.late_reports?.map(note => `${plain(String(note.title))} (reports/${note.page})`).join(', ') || (run.late_reports ? 'none' : 'not read')}`);
   }
   request.push('', 'Any desk/* commit follows this seat’s Hub Now, which may forbid commits while the run lasts.',

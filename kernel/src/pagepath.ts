@@ -14,6 +14,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { readMap } from './maplines.ts';
 
 /** The error every refusal here throws; each caller already reports an Error's message as its refusal. */
 export class PagePathRefusal extends Error {}
@@ -99,6 +100,24 @@ export function renderPageBody(body: string, title: string): RenderedPage {
   else if (!head) rendered = `# ${pageTitle}\n\n` + normalised + '\n';
   else rendered = head + (/\n$/.test(head) ? '' : '\n') + '\n' + `# ${pageTitle}\n` + (rest ? '\n' + rest : '') + '\n';
   return { title: pageTitle, titleSource: keepsOwn ? 'body H1' : '--title', body: rendered };
+}
+
+/** Preview advice for inline Markdown links whose local destination leaves this Book's wiki. */
+export function escapingBookLinkWarnings(body: string, slug: string, page: string): string[] {
+  const wiki = `/books/${slug}/wiki`;
+  const folder = path.posix.dirname(`${wiki}/${page}`);
+  const warnings = new Set<string>();
+  const inline = /(`+)[^\r\n]*?\1|(?<![!\\])\[([^\]\r\n]+)\]\([ \t]*(?:<([^>\r\n]+)>|((?:[^()\s]|\([^()\r\n]*\))+))(?:[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'))?[ \t]*\)/g;
+  for (const match of readMap(body).text.matchAll(inline)) {
+    const label = match[2];
+    if (label === undefined) continue;
+    const href = (match[3] ?? match[4]!).split(/[?#]/, 1)[0]!;
+    if (!href || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) continue;
+    const target = path.posix.resolve(folder, href);
+    if (target === wiki || target.startsWith(wiki + '/')) continue;
+    warnings.add(`Markdown link ${JSON.stringify(match[0])} points outside this Book's wiki. Use plain text ${JSON.stringify(label)}.`);
+  }
+  return [...warnings];
 }
 
 /** Whether a path exists AS ITSELF: a dangling link is something, which `existsSync` would call nothing. */

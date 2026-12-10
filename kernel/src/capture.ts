@@ -1435,6 +1435,10 @@ export function captureVerb(
         ? 'This Book is open at this seat; read the note with read_open_book_page when you are ready to review.'
         : `This Book is closed by default. Open it with deskpost desk open book ${slug} --location shelf when you are ready to review.`) +
       (why || !whyMissingSaid ? '' : WHY_MISSING_NEXT);
+    const relayLine = plan['relay_line'];
+    if (typeof relayLine === 'string') {
+      plan['next'] += '\nRing the recipient through Orca. See "The doorbell" in library-help.';
+    }
     if (typeof plan['recipient_message_name'] === 'string' && process.env['DESKPOST_ASSISTANT'] !== 'codex') {
       plan['next'] += `\nRing: SendMessage to "${plan['recipient_message_name']}", first line "${plan['ring_line']}"`;
     } else if (plan['recipient_message_name'] === null) {
@@ -1442,7 +1446,9 @@ export function captureVerb(
       plan['next'] += reason === 'codex' ? '\nThe letter waits for the Codex seat. Ring it through Orca. See "The doorbell" in library-help.'
         : `\nRing unavailable: ${reason}.`;
     }
-    if (typeof plan['relay_line'] === 'string') plan['next'] += `\nPut this line in your reply for Eric: "${plan['relay_line']}"`;
+    if (typeof relayLine === 'string') {
+      plan['next'] += `\nIf the Orca ring fails or has no route, put this line in your reply for Eric: "${relayLine}"`;
+    }
     if (answers && (plan['answered'] as { status?: string } | undefined)?.status === 'unchanged') {
       plan['next'] += `\n${answers} was already closed; this reply is linked to it and leaves it closed.`;
     }

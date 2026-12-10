@@ -73,7 +73,7 @@ import {
 import { currentAgentAssistant, currentAgentProcessId } from './procstart.ts';
 import { nativeProcessCalls, nativeWaitForExit, runInstalledProcess } from './win32proc.ts';
 import { agentExecutable, findAssistant, installRootOf, resolveOnPath } from './machine.ts';
-import { ASSISTANT_LABEL, isConversationId, seatConversationRecord, seatConversationView, newConversationId, recordAssistant, seatMessageAddress, type Assistant } from './conversation.ts';
+import { ASSISTANT_LABEL, isConversationId, seatConversationRecord, seatConversationView, newConversationId, recordAssistant, seatMessageAddress, sessionTranscriptPath, type Assistant } from './conversation.ts';
 import { isCompiled, programRoot } from './programroot.ts';
 import { addedDirArguments, addedDirsPath, addedDirsStatus, lettersPromptArguments, nameArguments, seatDirsResult } from './seatdirs.ts';
 import { seatStatusText } from './human.ts';
@@ -85,6 +85,7 @@ import { deskWrite, unopenedDefaultBooks, validateDeskBookRoot } from './desk.ts
 import { parseBookRoot } from './places.ts';
 import { seatDescribeResult } from './seatdescribe.ts';
 import {
+  batchSeatStartPlanId,
   isWrappedPlanId,
   planFields,
   planSetsFields,
@@ -463,6 +464,26 @@ function readSeatConversations(stateDirectory: string, seat: string): Conversati
   return entries;
 }
 
+function seatSessions(argv: string[]) {
+  const parsed = parseArguments(argv, argumentTable('seat', 'sessions'));
+  const workspace = requireWorkspace({ explicit: parsed.options.get('workspace') });
+  const seat = parsed.positional[0];
+  if (!seat) refuse('Name the seat with deskpost seat sessions <seat>.');
+  const stateDirectory = path.join(workspace, '.claude');
+  const { seatId } = assertSeatRegistered(stateDirectory, seat);
+  const sessions = [];
+  for (const entry of readSeatConversations(stateDirectory, seat) ?? []) {
+    const id = entry['session_id'];
+    if (entry['seat_id'] !== seatId || typeof id !== 'string' || !isConversationId(id)) continue;
+    const started = entry['launcher_started_utc'] ?? (entry['source'] === 'launcher' ? entry['first_seen_utc'] : null);
+    if (typeof started !== 'string' || !started) continue;
+    const harness = recordAssistant(entry['assistant']);
+    sessions.push({ harness, conversation_id: id, started_utc: started, transcript_path: sessionTranscriptPath(harness, id) });
+  }
+  sessions.sort((left, right) => psSortCompare(right.started_utc, left.started_utc));
+  return { schema: 1, seat, sessions };
+}
+
 /**
  * `Get-SeatsForConversation`: which seats this conversation has sat at, newest first by `last_seen_utc`. A read, with
  * no lock. It does not check liveness: the caller wants the seat whose agent is gone, and reads its state itself. A
@@ -532,9 +553,15 @@ function seatConversationDocument(
     const first = 'first_seen_utc' in entry && String(entry['first_seen_utc']).trim() ? String(entry['first_seen_utc']) : now;
     // THE ASSISTANT THAT OWNS A CONVERSATION NEVER CHANGES (ADR-0059): an update that does not know it keeps it.
     const owner = assistant ?? (entry['assistant'] === 'codex' || entry['assistant'] === 'claude' ? recordAssistant(entry['assistant']) : undefined);
-    merged.push({ session_id: sessionId, seat_id: seatId, source, first_seen_utc: first, last_seen_utc: now, ...(owner ? { assistant: owner } : {}) });
+    // A later binding still records where the conversation last sat, but keeps its first launcher start.
+    const launcherStarted = entry['launcher_started_utc'] ?? (entry['source'] === 'launcher' ? first : source === 'launcher' ? now : null);
+    merged.push({ session_id: sessionId, seat_id: seatId, source, first_seen_utc: first, last_seen_utc: now,
+      ...(owner ? { assistant: owner } : {}), ...(launcherStarted ? { launcher_started_utc: launcherStarted } : {}) });
   }
-  if (outcome === 'recorded') merged.push({ session_id: sessionId, seat_id: seatId, source, first_seen_utc: now, last_seen_utc: now, ...(assistant ? { assistant } : {}) });
+  if (outcome === 'recorded') {
+    merged.push({ session_id: sessionId, seat_id: seatId, source, first_seen_utc: now, last_seen_utc: now,
+      ...(assistant ? { assistant } : {}), ...(source === 'launcher' ? { launcher_started_utc: now } : {}) });
+  }
   // OLDEST FIRST ON DISK, so two runs that recorded the same conversations produce the same bytes.
   const ordered = [...merged].sort((left, right) => psSortCompare(String(left['last_seen_utc'] ?? ''), String(right['last_seen_utc'] ?? '')));
   return { outcome, document: { schema: SEAT_CONVERSATIONS_SCHEMA, seat, conversations: ordered } };
@@ -1272,6 +1299,112 @@ function seatStartFault(phase: 'book-open' | 'registry-write' | 'launch-record')
   }
 }
 
+/** Prepare the Desk for a new seat while holding the registry lock. */
+function prepareNewSeatDesk(workspace: string, stateDirectory: string, seat: string, project: string, plan: SeatStartPlan): void {
+  const directory = deskStateDirectory(stateDirectory, seat);
+  fs.mkdirSync(directory, { recursive: true });
+  for (const kind of ['books', 'projects'] as const) {
+    const file = deskFilePath(stateDirectory, seat, kind);
+    if (!fs.existsSync(file)) writeAtomicText(file, '');
+  }
+  setDeskEntryForSeat({ workspace, stateDirectory, seat, kind: 'projects', entry: `projects/${project}`, action: 'Add' });
+  for (const root of plan.books) {
+    seatStartFault('book-open');
+    setDeskEntryForSeat({ workspace, stateDirectory, seat, kind: 'books', entry: root, action: 'Add' });
+  }
+  if (plan.declinedBooks.length) {
+    writeAtomicText(path.join(directory, '.declined-books'), plan.declinedBooks.join('\r\n') + '\r\n');
+  }
+  for (const slug of plan.projects) {
+    setDeskEntryForSeat({ workspace, stateDirectory, seat, kind: 'projects', entry: `projects/${slug}`, action: 'Add' });
+  }
+}
+
+function seatStartBatch(parsed: ReturnType<typeof parseArguments>, hasPassthrough: boolean, workspace: string) {
+  const specs = parsed.lists.get('batch')!;
+  const preflight = parsed.flags.has('preflight');
+  const approval = parsed.options.get('plan-id');
+  if (specs.length < 2 || parsed.positional.length || hasPassthrough ||
+      [...parsed.options.keys()].some(key => !['batch', 'workspace', 'plan-id', 'deadline-seconds'].includes(key)) ||
+      [...parsed.flags].some(flag => !['preflight', 'no-launch', 'json'].includes(flag))) {
+    refuse('Use deskpost seat start --batch <seat>=<project> --batch <seat>=<project> with --preflight or --plan-id <id>. Batch creation starts no sessions.');
+  }
+  if (preflight === Boolean(approval)) {
+    refuse('Use --preflight to preview batch creation, then apply the same batch with the exact --plan-id after approval.');
+  }
+  const entries = specs.map(spec => {
+    const [seat, project, extra] = spec.split('=');
+    if (!seat || !SEAT_SLUG_PATTERN.test(seat) || !project || extra !== undefined) refuse('Each --batch needs <seat>=<project>. Nothing was created.');
+    return { seat, project: projectSlugArgument(project) };
+  });
+  const stateDirectory = path.join(workspace, '.claude');
+  const registryFile = path.join(seatsDirectory(stateDirectory), '_registry.json');
+  assertNoMaintenanceBarrier(workspace, 'creating seats');
+  const lock = enterSeatRegistryLock(workspace, Math.ceil(Number(parsed.options.get('deadline-seconds') ?? '20')));
+  const createdDirectories: string[] = [];
+  try {
+    assertNoMaintenanceBarrier(workspace, 'creating seats');
+    if (fs.existsSync(path.join(stateDirectory, '.open-books'))) {
+      refuse('This workspace still keeps a pre-seat Desk in .claude/.open-books. Batch creation needs a seat-owned Desk. Nothing was created.');
+    }
+    const rows = readRegistryRows(registryFile);
+    const registryDigest = registryFileDigest(registryFile);
+    const activeProjects = activeProjectSlugs(workspace);
+    const proposed = [...rows];
+    const seats = entries.map(({ seat, project }) => {
+      assertNoSeatRename(workspace, seat);
+      assertNewSeatIsCreatable({ workspace, stateDirectory, rows: proposed, seat, project, activeProjects });
+      const directory = deskStateDirectory(stateDirectory, seat);
+      if (fs.lstatSync(directory, { throwIfNoEntry: false })) {
+        refuse(`Seat '${seat}' already has a Desk directory. Choose another name. Nothing was created.`);
+      }
+      proposed.push({ seat, project });
+      const plan = seatStartPlan(rows, seat, project, { programRoot: programRoot(), workspace, registryDigest });
+      return { seat, project, directory, plan };
+    });
+    const planId = batchSeatStartPlanId(workspace, seats.map(({ plan }) => plan));
+    if (!preflight && approval !== planId) {
+      throw new SeatPlanChanged('The seats or the batch plan changed since the preview. Nothing was created. Preview the batch again.');
+    }
+    const result = {
+      operation: preflight ? 'Create Library seats (preflight)' : 'Create Library seats',
+      seats: seats.map(({ seat, project, plan }) => ({ seat, project, ...planJson(plan) })),
+      plan_id: planId,
+      seats_created: preflight ? 0 : seats.length,
+      launch: 'none',
+      shared_library_write: false,
+    };
+    if (preflight) return { result, exitCode: 0 };
+
+    fs.mkdirSync(seatsDirectory(stateDirectory), { recursive: true });
+    const newRows = seats.map(({ seat, project, directory, plan }) => {
+      fs.mkdirSync(directory);
+      createdDirectories.push(directory);
+      prepareNewSeatDesk(workspace, stateDirectory, seat, project, plan);
+      return { seat, project, created_utc: utcRoundTrip(), seat_id: newId() };
+    });
+    // Publish all rows in one registry replace, after every Desk is ready.
+    seatStartFault('registry-write');
+    writeSeatRegistry(stateDirectory, [...rows, ...newRows]);
+    return { result, exitCode: 0 };
+  } catch (error) {
+    const cleanupFailures: string[] = [];
+    for (const directory of createdDirectories.reverse()) {
+      try {
+        fs.rmSync(directory, { recursive: true, force: true });
+      } catch (cleanupError) {
+        cleanupFailures.push(`${directory}: ${(cleanupError as Error).message}`);
+      }
+    }
+    if (cleanupFailures.length) {
+      throw new SeatRefusal(`${(error as Error).message} No seats were registered. Could not remove these prepared Desks: ${cleanupFailures.join('\n')}`);
+    }
+    throw error;
+  } finally {
+    exitBookLock(lock);
+  }
+}
+
 /**
  * `library seat start <name> [--project <slug>] [--command <agent>] [--session-id <id> | --resume <id>] [--plan-id <id>]
  * [--no-launch] [--preflight] [-- <agent args>]`: tools/Start-LibrarySeat.ps1 with a seat named, and since 1.1 THE ONE
@@ -1296,6 +1429,7 @@ async function seatStart(argv: string[], options: { human?: boolean } = {}): Pro
   const passthrough = split >= 0 ? argv.slice(split + 1) : [];
   const parsed = parseArguments(own, argumentTable('seat', 'start'));
   const workspace = requireWorkspace({ explicit: parsed.options.get('workspace') });
+  if (parsed.lists.has('batch')) return seatStartBatch(parsed, split >= 0, workspace);
   // A SEAT START CLEARS THE LIBRARY'S STALE STAGING FILES (PLAN-basic-memory.md step 4a): a crashed write's debris.
   clearStaleStaging(workspace);
   const stateDirectory = path.join(workspace, '.claude');
@@ -1612,24 +1746,7 @@ async function seatStart(argv: string[], options: { human?: boolean } = {}): Pro
     if (existing === null) {
       // THE WRITES, IN ORDER, AFTER EVERY CHECK (S97 row 1): the Desk files, the Project open, the chosen Books, the
       // history record, the registry row. Nothing before this point writes.
-      // BOTH Desk files, always, and the seat's own Project Hub open on it, as seat creation does.
-      fs.mkdirSync(deskDirectory, { recursive: true });
-      for (const kind of ['books', 'projects'] as const) {
-        const file = deskFilePath(stateDirectory, seat, kind);
-        if (!fs.existsSync(file)) writeAtomicText(file, '');
-      }
-      setDeskEntryForSeat({ workspace, stateDirectory, seat, kind: 'projects', entry: `projects/${bound}`, action: 'Add' });
-      // THE BOOKS OPEN BEFORE ANY LAUNCH: `seat start` blocks until its agent exits, so nothing could open them after.
-      for (const root of plan!.books) {
-        seatStartFault('book-open');
-        setDeskEntryForSeat({ workspace, stateDirectory, seat, kind: 'books', entry: root, action: 'Add' });
-      }
-      if (plan!.declinedBooks.length) {
-        writeAtomicText(path.join(deskDirectory, '.declined-books'), plan!.declinedBooks.join('\r\n') + '\r\n');
-      }
-      for (const slug of plan!.projects) {
-        setDeskEntryForSeat({ workspace, stateDirectory, seat, kind: 'projects', entry: `projects/${slug}`, action: 'Add' });
-      }
+      prepareNewSeatDesk(workspace, stateDirectory, seat, bound, plan!);
       const created = utcRoundTrip();
       const seatId = newId();
       const fields = planFields(plan!);
@@ -1746,7 +1863,7 @@ async function seatStart(argv: string[], options: { human?: boolean } = {}): Pro
       workspace,
       picked: false,
       assistant,
-      ...(existing !== null && requestedAssistant ? { launch_only: `launch only: ${requestedAssistant}; s<number> or seat start --record-assistant changes the seat's own` } : {}),
+      ...(existing !== null && requestedAssistant ? { launch_only: `launch only: ${requestedAssistant}. To save it for future launches, run deskpost seat settings ${seat} --assistant ${requestedAssistant}.` } : {}),
       ...(noLaunch ? {} : { conversation: conversationId }),
       conversation_action: conversationAction,
       conversation_recorded: !noLaunch && conversationId !== '',
@@ -2150,7 +2267,10 @@ function seatRetire(argv: string[]): Record<string, PsJsonValue> {
     const stamp =
       `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}-` +
       `${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}`;
-    const archiveDirectory = path.join(archiveRoot, `${seat}-${stamp}`);
+    // A SECOND RETIREMENT IN THE SAME SECOND GETS ITS OWN FOLDER (kickoffs/s270): the help seat is retired at every tour's
+    // end, and sharing a folder would overwrite the first incarnation's seat.json, the record that makes it retired.
+    let archiveDirectory = path.join(archiveRoot, `${seat}-${stamp}`);
+    for (let suffix = 2; fs.existsSync(archiveDirectory); suffix += 1) archiveDirectory = path.join(archiveRoot, `${seat}-${stamp}-${suffix}`);
     fs.mkdirSync(archiveDirectory, { recursive: true });
 
     // ARCHIVE FIRST, VERIFY, AND ONLY THEN REMOVE -- both Desk files, and the seat's own records with
@@ -2514,6 +2634,7 @@ const REDIRECT_DONE: Record<string, string> = {
   settings: 'changed',
   describe: 'changed',
   dirs: 'changed',
+  sessions: 'shown',
   retire: 'retired',
   release: 'released',
   cards: 'shown',
@@ -2587,6 +2708,14 @@ export async function runSeatVerb(
         // JSON BY DEFAULT, as every caller reads it; `--text` is the same roster as lines for a person (S79 row 4).
         const value = seatStatus(rest);
         emitResult(value, rest.includes('--text') ? seatStatusText(value) : undefined);
+        return 0;
+      }
+      case 'sessions': {
+        const value = seatSessions(rest);
+        const lines = value.sessions.map(({ harness, conversation_id, started_utc, transcript_path }) =>
+          [ASSISTANT_LABEL[harness], conversation_id, started_utc, transcript_path ?? 'Transcript path unavailable'].join('  '));
+        emitResult(value, rest.includes('--json') ? undefined :
+          lines.length ? [`Launcher sessions for '${value.seat}'`, ...lines].join('\n') : `No launcher sessions recorded for '${value.seat}'.`);
         return 0;
       }
       case 'dirs': {
@@ -2666,7 +2795,7 @@ export async function runSeatVerb(
         return 0;
       }
       default:
-        onRefusal(`library seat has no action '${action}'. It has: cards, defaults, describe, dirs, enter, rename, retire, settings, start, status.`);
+        onRefusal(`library seat has no action '${action}'. It has: cards, defaults, describe, dirs, enter, rename, retire, sessions, settings, start, status.`);
     }
   } catch (error) {
     let message = (error as Error).message;

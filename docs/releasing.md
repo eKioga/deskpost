@@ -205,8 +205,9 @@ preparation (`release-prepare.ts`, `--library <Library>` naming the deployment s
 command refuses unless `gitleaks version` answers, since c19's two scans could not start and still printed "no leaks found";
 the mirror step runs Python through `C:/Windows/py.exe -3`, named in full ("Starting the mirror");
 a seated or upgrade rehearsal adds the installed assistants' folders (`%USERPROFILE%/.local/bin`, `%APPDATA%/npm`),
-or a saved seat reports its assistant "not found here"; a compiled self-test adds `C:/Program Files/Git/usr/bin`
-first when `command -v sh` finds nothing; a fixture's own commands put that fixture's install `bin` first; the
+or a saved seat reports its assistant "not found here"; a compiled self-test adds Bun's folder after the base for
+Windows job cleanup (`kernel/test/run-parallel.ts:791-792`) and puts `C:/Program Files/Git/usr/bin` first when
+`command -v sh` finds nothing; a fixture's own commands put that fixture's install `bin` first; the
 Windows source gate ("The Windows source gate", below) adds, after the base, the folder of an installed `python.exe`
 (`py -0p` lists them; the base has none) and `C:/Program Files/Git/usr/bin`, which holds Git's `sh.exe`. Python and
 Git's shell are prerequisites of the gate's self-test sections, not optional extras: section 785 needs Python on PATH
@@ -293,7 +294,8 @@ core.autocrlf=false`) in the session's scratch folder:
    For Linux, use the `deskpost-clean` procedure below with the same two releases.
 3. The compiled self-test sections (115-117, 129-138, 143, 144 with its built-release half, 146-151; also
    10, 25-36, 40, 59, 60, 68, 85, 86, 97, 221-227, 229, 230, 232-239, 1051, 1053, 1072, 1088, 1093-1095, 1197 and 1954), named in
-   `LIBRARY_SELFTEST_SECTIONS` and run under Node (`node test/run-parallel.ts` from `kernel/`), with
+   `LIBRARY_SELFTEST_SECTIONS` and run under Node (`node test/run-parallel.ts` from `kernel/`). Use the
+   compiled self-test child PATH above, with
    `LIBRARY_SELFTEST_KERNEL` naming the release's own extracted `library.exe` (Windows' `tar.exe -xf`) and
    `DESKPOST_KERNEL` naming the same file: the runner's Windows process reader asks it (see "The Windows source
    gate" below). Extract it to a path without spaces, because the self-test splits `LIBRARY_SELFTEST_KERNEL` at

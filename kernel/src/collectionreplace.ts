@@ -24,7 +24,7 @@ import { addUndoBlock, priorBytesFromBookJournal, restoreBookJournal, undoBlock,
 import { completeBookMutation, enterBookMutation, type BookMutation } from './mutation.ts';
 import { getStoredBookManifest } from './manifeststore.ts';
 import { collectionBookSlugs, collectionBookWiki, newBookManifestForCollectionBook, rebuildCollectionManifestHeld } from './collectionbooks.ts';
-import { assertInsideRoot, convertToBookPagePath, renderPageBody } from './pagepath.ts';
+import { assertInsideRoot, convertToBookPagePath, escapingBookLinkWarnings, renderPageBody } from './pagepath.ts';
 import { deskEntriesForSeat, requireSeat } from './seatdesk.ts';
 import { parseBookRoot } from './places.ts';
 import { pageComparisonSha256, sha256OfText } from './sha.ts';
@@ -206,8 +206,11 @@ export function collectionReplacePage(argv: string[], workspace: string): Record
   const plan = planReplace(argv, workspace);
   const placeholder = unfilledPlaceholderRefusal(plan.body, 'collection replace-page');
   if (placeholder !== null) refuse(placeholder);
+  if (parsed.flags.has('preflight')) {
+    const warnings = escapingBookLinkWarnings(plan.body, plan.slug, plan.page);
+    return warnings.length ? { ...plan.value, link_warnings: warnings } : plan.value;
+  }
   if (plan.value['status'] === 'unchanged') return plan.value;
-  if (parsed.flags.has('preflight')) return plan.value;
   if (!parsed.flags.has('user-confirmed')) {
     refuse('The page is not yet replaced: review the preview (--preflight) and rerun with --user-confirmed --plan-id <id>.');
   }

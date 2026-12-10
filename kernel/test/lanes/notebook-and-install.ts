@@ -1038,6 +1038,33 @@ async function section1621(): Promise<void> {
       equal(closed.exit, 0, '1621: check closeout after refusals');
       same(JSON.parse(closed.stdout).gaps, [], '1621: no gap after refusals');
 
+      const directorySnapshot = (relative: string) => {
+        const folder = path.join(recovery.workspace, relative);
+        return fs.existsSync(folder) ? fs.readdirSync(folder).sort().map(name => [name, fs.readFileSync(path.join(folder, name), 'utf8')]) : null;
+      };
+      for (const [id, args, message] of [
+        ['w85-missing-receive', ['kickoff', 'receive', 'notes/w85-missing'],
+          'There is no letter notes/w85-missing in the letters Book. Nothing was written.'],
+        ['w85-missing-answer', ['capture', 'letters', '--answers', 'notes/w85-missing', '--content-path', letterBody],
+          "--answers names notes/w85-missing, and Book 'letters' has no such note. Nothing was captured."],
+      ] as const) {
+        recovery.conversation(id);
+        const paths = ['internal/kickoffs', 'collection/projects/alpha/kickoffs', 'shelf/letters/wiki/notes', 'internal/postbox/outbox'];
+        const snapshots = paths.map(directorySnapshot);
+        const hubFile = path.join(recovery.workspace, 'collection/projects/alpha/_project.md');
+        const hub = fs.readFileSync(hubFile, 'utf8');
+        const refused = recovery.cli([...args]);
+        equal(refused.exit, 1, '1621: ' + id + ' exits 1');
+        equal(refused.stderr.trim(), message, '1621: ' + id + ' existing refusal');
+        same(paths.map(directorySnapshot), snapshots, '1621: ' + id + ' leaves receive stages, letters and outbox unchanged');
+        equal(fs.readFileSync(hubFile, 'utf8'), hub, '1621: ' + id + ' leaves pointers unchanged');
+        equal(recovery.cp(['request', 'closeout']).exit, 0, '1621: request closeout for ' + id);
+        const verdict = recovery.cp(['check', 'closeout'], answer);
+        equal(verdict.exit, 0, '1621: check closeout for ' + id);
+        equal(JSON.parse(verdict.stdout).closeout, 'done', '1621: closeout done for ' + id);
+        same(JSON.parse(verdict.stdout).gaps, [], '1621: no gap for ' + id);
+      }
+
       const { bookManifestStorePath, setBookManifestDirty } = await import('../../src/manifeststore.ts');
       const dirtyMarker = path.join(bookManifestStorePath(recovery.workspace, 'letters', 'shelf'), 'dirty.json');
       const shelfJournals = path.join(recovery.workspace, 'internal/shelf-journals');
@@ -1312,11 +1339,17 @@ async function section1622(): Promise<void> {
     w.conversation('uncertain-writer');
     const ledger = path.join(w.workspace, 'internal/checkpoints/ledger/uncertain-writer.jsonl');
     fs.mkdirSync(path.dirname(ledger), { recursive: true });
-    fs.writeFileSync(ledger, JSON.stringify({ schema: 1, entry: 'missing-end', state: 'started', at: Date.now(), verb: 'book', action: 'add-page', mode: null, seat: 'first', claude_session: 'uncertain-writer', codex_thread: 'uncertain-writer' }) + '\n');
+    const interrupted = { schema: 1, state: 'started', at: Date.now(), mode: null, seat: 'first',
+      claude_session: 'uncertain-writer', codex_thread: 'uncertain-writer' };
+    fs.writeFileSync(ledger, [
+      { ...interrupted, entry: 'missing-end', verb: 'book', action: 'add-page' },
+      { ...interrupted, entry: 'missing-capture-end', verb: 'capture', action: '' },
+    ].map(entry => JSON.stringify(entry)).join('\n') + '\n');
     asked = request(); check(asked.prompt.includes('incomplete') && asked.prompt.includes('missing-end'), '1622: uncertain list named');
     checked = w.cp(['check', 'closeout'], answer.replace('hub alpha: updated _project', 'hub alpha: nothing new: no write recorded'));
     const gaps = JSON.parse(checked.stdout).gaps;
-    check(gaps.some((gap: string) => gap.includes('missing-end')), '1622: unresolved entry cannot say nothing new');
+    check(gaps.includes('ledger entry missing-end: uncertain (book add-page).'), '1622: the gap names the verb and action');
+    check(gaps.includes('ledger entry missing-capture-end: uncertain (capture).'), '1622: the capture gap names only its verb');
     equal(w.cli(['desk', 'close', 'book', 'reports', '--location', 'shelf']).exit, 0, '1622: close reports before updated Hub cases');
     for (const kind of ['uncertain', 'unattributed', 'unreadable', 'no-open-item']) {
       const conversation = 'gap-' + kind, entry = 'incomplete-' + kind; w.conversation(conversation);
@@ -2945,6 +2978,80 @@ async function section1647(): Promise<void> {
       'For a local Hub page, run deskpost hub edit <hub> --mode new-page --page notes/<name> --content-path <article_path> --preflight from the Library workspace root.';
     equal(receipt.next, expected, '1647: next names the current commands');
     check(!/\.ps1/.test(String(receipt.next)), '1647: next names no PowerShell helper');
+
+    // NOTEBOOK GROWTH (kickoffs/s267, notebook-growth-notebook): the day's first committed write records the Notebook as
+    // it found it, a plain render and doctor record nothing, and doctor reads size, age and growth from the shared
+    // reading in notebook.ts. Dates are UTC days; each date check accepts the day before or after a midnight crossing.
+    const { readNotebookGrowth } = await import('../../src/notebook.ts');
+    const root = path.join(workspace, ...seatNotebookRelative('first').split('/'));
+    const scope = { workspace, root, seat: 'first', relative: seatNotebookRelative('first'), layout: 'seat-owned' as const, activates: false };
+    const day = 86_400_000, now = new Date(), today = now.toISOString().slice(0, 10);
+    const daysAgo = (n: number) => new Date(now.getTime() - n * day).toISOString().slice(0, 10);
+    const article = path.join(root, 'proof', 'article.md');
+    fs.utimesSync(article, new Date(now.getTime() - 3.5 * day), new Date(now.getTime() - 3.5 * day));
+    const growthDir = path.join(workspace, 'internal', 'notebook-growth');
+    const names = fs.existsSync(growthDir) ? fs.readdirSync(growthDir) : [];
+    equal(names.length, 1, '1647: the new-topic write recorded one observation file');
+    if (names.length !== 1) return;
+    const history = path.join(growthDir, names[0]!);
+    const firstBytes = fs.statSync(article).size;
+    const firstRows = JSON.parse(fs.readFileSync(history, 'utf8')) as { date: string; bytes: number; article_count: number }[];
+    check(firstRows.length === 1 && [daysAgo(1), today].includes(firstRows[0]!.date), '1647: one observation, dated the write\'s day: ' + JSON.stringify(firstRows));
+    same(firstRows.map((row) => ({ bytes: row.bytes, article_count: row.article_count })), [{ bytes: 0, article_count: 0 }],
+      '1647: the observation is the Notebook as the write found it');
+    same(readNotebookGrowth(scope, new Date(`${firstRows[0]!.date}T12:00:00Z`)).growth, null, '1647: with no earlier day there is no growth');
+    same({ ...readNotebookGrowth(scope, now), growth: null }, { bytes: firstBytes, article_count: 1, oldest_article_days: 3, growth: null },
+      '1647: the reading has size and age');
+
+    // Two dated observations from earlier days: growth is measured from the newer of them.
+    const planted = JSON.stringify([{ date: daysAgo(2), bytes: 1, article_count: 0 }, { date: daysAgo(1), bytes: firstBytes, article_count: 1 }]) + '\n';
+    fs.writeFileSync(history, planted);
+    const rendered = runCli(['notebook', 'render', '--workspace', workspace, '--json'], { cwd: w.root, env });
+    equal(rendered.exit, 0, '1647: a plain render succeeds: ' + rendered.stderr);
+    const plainDoctor = runCli(['doctor', '--workspace', workspace, '--json'], { cwd: w.root, env });
+    equal(fs.readFileSync(history, 'utf8'), planted, '1647: a plain render and doctor record no observation');
+    same(fs.readdirSync(growthDir), names, '1647: a plain render and doctor write no growth file of their own');
+    const earlyRow = (JSON.parse(plainDoctor.stdout).library_checks as { check: string; status: string; detail: string }[]).find((row) => row.check === 'notebook.growth');
+    equal(earlyRow?.detail, `notebook/first: 1 article(s), ${firstBytes} bytes; oldest article changed 3 day(s) ago; since ${daysAgo(1)}: 0 article(s), 0 bytes.`,
+      '1647: doctor compares with the newer earlier-day observation');
+
+    // A Notebook write that adds a topic: indexed when it returns, and growth counts it.
+    const next = runCli(['compile', 'fixture', '--topic', 'another', '--topic-title', 'Another', '--topic-overview', 'Fixture.',
+      '--article-slug', 'article', '--content-path', synthesis, '--source-file', 'source.txt', '--workspace', workspace, '--json'], { cwd: w.root, env });
+    equal(next.exit, 0, '1647: the second topic compiles: ' + next.stderr);
+    if (next.exit !== 0) return;
+    check(fs.readFileSync(path.join(root, '_master-index.md'), 'utf8').includes('[[another/_index|Another]]'), '1647: the new topic is in _master-index.md when the write returns');
+    const addedBytes = fs.statSync(path.join(root, 'another', 'article.md')).size;
+    const rows = JSON.parse(fs.readFileSync(history, 'utf8')) as { date: string; bytes: number; article_count: number }[];
+    same(rows[0], { date: daysAgo(1), bytes: firstBytes, article_count: 1 }, '1647: the write keeps the newest earlier observation');
+    check(rows.length === 2 && [today, daysAgo(-1)].includes(rows[1]!.date), '1647: and adds one dated the write\'s day: ' + JSON.stringify(rows));
+    same({ bytes: rows[1]?.bytes, article_count: rows[1]?.article_count }, { bytes: firstBytes, article_count: 1 }, '1647: recorded as the write found the Notebook');
+    same(readNotebookGrowth(scope, now), { bytes: firstBytes + addedBytes, article_count: 2, oldest_article_days: 3, growth: { since: daysAgo(1), bytes: addedBytes, article_count: 1 } },
+      '1647: the shared reading compares with the earlier day');
+    const desk = runCli(['desk', '--workspace', workspace, '--json'], { cwd: w.root, env });
+    equal((JSON.parse(desk.stdout).notebook ?? {}).article_count, 2, '1647: the Desk counts the same articles as the shared reading: ' + desk.stderr);
+    const doctor = runCli(['doctor', '--workspace', workspace, '--json'], { cwd: w.root, env });
+    const row = (JSON.parse(doctor.stdout).library_checks as { check: string; status: string; detail: string }[]).find((item) => item.check === 'notebook.growth');
+    equal(row?.status, 'pass', '1647: notebook.growth passes');
+    // Past midnight the write's own row is the newest earlier day, and it too shows the added topic.
+    check([daysAgo(1), rows[1]!.date].some((since) => row?.detail === `notebook/first: 2 article(s), ${firstBytes + addedBytes} bytes; ` +
+      `oldest article changed 3 day(s) ago; since ${since}: +1 article(s), +${addedBytes} bytes.`), '1647: doctor reports size, age and growth from the shared reading: ' + row?.detail);
+
+    // A later write the same day records nothing more.
+    const before = fs.readFileSync(history, 'utf8'), dayBefore = new Date().toISOString().slice(0, 10);
+    const third = runCli(['compile', 'fixture', '--topic', 'third', '--topic-title', 'Third', '--topic-overview', 'Fixture.',
+      '--article-slug', 'article', '--content-path', synthesis, '--source-file', 'source.txt', '--workspace', workspace, '--json'], { cwd: w.root, env });
+    equal(third.exit, 0, '1647: the third topic compiles: ' + third.stderr);
+    if (dayBefore === new Date().toISOString().slice(0, 10) && dayBefore === rows[1]!.date) equal(fs.readFileSync(history, 'utf8'), before, '1647: a second write the same day records nothing');
+
+    // A Reset takes topics away and writes no internal/ record but its quarantine and journal: no observation.
+    fs.rmSync(history);
+    const resetPlan = runCli(['reset', '--preflight', '--workspace', workspace, '--json'], { cwd: w.root, env });
+    equal(resetPlan.exit, 0, '1647: reset preflight: ' + resetPlan.stderr);
+    const reset = runCli(['reset', '--plan-id', String(JSON.parse(resetPlan.stdout || '{}').plan_id), '--workspace', workspace, '--json'], { cwd: w.root, env });
+    equal(reset.exit, 0, '1647: reset applies: ' + reset.stderr);
+    check(!fs.existsSync(path.join(root, 'proof')), '1647: the reset quarantined the topics');
+    same(fs.readdirSync(growthDir), [], '1647: a reset records no growth observation');
   } finally { exitSeatClaim(claim); w.dispose(); }
 }
 
