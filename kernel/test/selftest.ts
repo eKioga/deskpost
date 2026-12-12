@@ -2550,9 +2550,8 @@ function listFiles(directory: string): string[] {
 // 29. concurrency.two-writers-one-book-lock -- step 23: writers against one Book serialise on the Book's lock,
 // and it is taken BEFORE prior state is read, so no journal describes a torn capture. Eight captures into one
 // capture Book are started behind the gate: nothing is written and nothing journaled while it is shut; once
-// open, all eight land, the reader map lists all eight, and the eight journals' recorded prior reader maps list
-// 0, 1, ... 7 of those notes -- each capture saw every capture before it and none after, which is exactly what
-// a lock taken before the read guarantees and what a lock taken after it cannot.
+// open, all eight land, the reader map lists all eight, and the eight trimmed journals record distinct prior
+// map hashes, including the map before any of the contended writers ran.
 async function section29(): Promise<void> {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-booklock-')));
   const env = { LIBRARY_WORKSPACE: '', LIBRARY_WORKSPACES: path.join(root, 'reg'), LIBRARY_SEAT: '', CLAUDE_PID: '', AI_LIBRARY_MCP_URL: '', AI_LIBRARY_PROJECT_ID: '' };
@@ -2586,6 +2585,8 @@ async function section29(): Promise<void> {
     const writerEnv = observe ? { ...env, C27_LOCK: path.resolve(workspace, 'internal/book-locks/shelf-holding.lock').toLowerCase(), C27_READY: ready,
       NODE_OPTIONS: `${process.env['NODE_OPTIONS'] ?? ''} --require=${JSON.stringify(observer.split(path.sep).join('/'))}` } : env;
     const wiki = path.join(workspace, 'shelf', 'holding', 'wiki');
+    const mapPath = path.join(wiki, '_index.md');
+    const initialMapHash = createHash('sha256').update(fs.readFileSync(mapPath)).digest('hex');
     const journals = path.join(workspace, 'internal');
     const notesBefore = listFiles(path.join(wiki, 'notes'));
     const internalBefore = listFiles(journals);
@@ -2609,28 +2610,32 @@ async function section29(): Promise<void> {
     check(results.every((result) => result.exit === 0), `not every capture landed once the lock was released: ${results.map((result) => `${result.exit} ${result.stderr.trim().slice(0, 120)}`).join(' | ')}`);
     const notes = listFiles(path.join(wiki, 'notes')).filter((name) => !notesBefore.includes(name));
     equal(notes.length, 8, `eight captures left ${notes.length} new notes: ${notes.join(', ')}`);
-    const map = fs.existsSync(path.join(wiki, '_index.md')) ? fs.readFileSync(path.join(wiki, '_index.md'), 'utf8') : '';
+    const map = fs.existsSync(mapPath) ? fs.readFileSync(mapPath, 'utf8') : '';
     const listed = notes.filter((name) => map.includes(name.replace(/\.md$/, '')));
     equal(listed.length, 8, `the reader map lists ${listed.length} of the eight new notes, so an update was lost`);
 
-    // Each capture's journal records the reader map as it stood before that capture: 0..7 of the new notes.
+    // Each journal identifies the pre-capture state while holding only the map's hash.
     const journalFiles = listFiles(journals).filter((name) => !internalBefore.includes(name) && /journal/i.test(name) && name.endsWith('.json') && name.includes('shelf-holding'));
-    const priorCounts: number[] = [];
+    const priorHashes = new Set<string>();
+    equal(journalFiles.length, 8, 'each completed capture left one journal');
     for (const name of journalFiles) {
       try {
-        const journal = JSON.parse(fs.readFileSync(path.join(journals, ...name.split('/')), 'utf8').replace(/^\uFEFF/, '')) as { entries: { path: string; existed: boolean; content_base64: string | null }[] };
-        const mapEntry = journal.entries.find((entry) => path.basename(entry.path).toLowerCase() === '_index.md');
-        const prior = mapEntry && mapEntry.existed && mapEntry.content_base64 ? Buffer.from(mapEntry.content_base64, 'base64').toString('utf8') : '';
-        priorCounts.push(notes.filter((note) => prior.includes(note.replace(/\.md$/, ''))).length);
+        const journal = JSON.parse(fs.readFileSync(path.join(journals, ...name.split('/')), 'utf8').replace(/^\uFEFF/, '')) as {
+          trimmed_after_commit?: string;
+          entries: { path: string; existed: boolean; sha256: string }[];
+        };
+        const mapEntry = journal.entries.find((entry) => entry.path === mapPath);
+        equal(journal.trimmed_after_commit, 'reader-map', 'capture journal identifies the post-commit trim');
+        check(mapEntry?.existed === true && /^[0-9a-f]{64}$/.test(mapEntry.sha256) && !Object.hasOwn(mapEntry, 'content_base64'),
+          'trimmed journal keeps the map path, existence and hash');
+        if (mapEntry) priorHashes.add(mapEntry.sha256);
       } catch (error) {
         failures.push(`the capture journal ${name} could not be read: ${(error as Error).message}`);
       }
     }
-    equal(
-      priorCounts.sort((x, y) => x - y).join(','),
-      '0,1,2,3,4,5,6,7',
-      `the eight journals do not record the reader map as eight successive states (${journalFiles.length} journals), so a capture read state another capture was still changing`,
-    );
+    equal(priorHashes.size, 8, 'the eight journals record distinct pre-capture maps');
+    check(priorHashes.has(initialMapHash), 'one journal records the map before the first contended capture');
+    check(!priorHashes.has(createHash('sha256').update(map).digest('hex')), 'no journal records the map after the last capture');
   } catch (error) {
     failures.push(`section stopped early: ${(error as Error).message}`);
   } finally {
@@ -46756,7 +46761,9 @@ async function section703(): Promise<void> {
     const kickoff = (owns: string) => ['OWNS: ' + owns, '', 'OWNS PATHS:', '- `kernel/src/undo.ts`', '', 'STAY OUT OF: every self-test section but 672 to 677 and the ones OWNS names.', ''].join('\n');
     const plain = kickoff('new self-test sections 672 to 677.');
     const warned = kc.pinnedSectionWarnings(plain, covers);
-    const listed = /sections ([\d, ]+) claim it/.exec(warned[0] ?? '')?.[1]?.split(', ').map(Number) ?? [];
+      const undoWarning = /OWNS PATHS names kernel\/src\/undo\.ts, and sections ([\d, ]+) claim it/;
+      const listedSections = (output: string): number[] => undoWarning.exec(output)?.[1]?.split(', ').map(Number) ?? [];
+      const listed = listedSections(warned[0] ?? '');
     check(warned.length === 1 && warned[0]!.startsWith('OWNS PATHS names kernel/src/undo.ts, and sections ') && listed.includes(665) && listed.every((n) => n < 672 || n > 677),
       `703: s192's case did not warn, listing 665: ${JSON.stringify(warned)}`);
     same(kc.pinnedSectionWarnings(kickoff(`new self-test sections 672 to 677; existing sections ${listed.join(', ')}.`), covers), [], '703: a Kickoff whose OWNS names the sections still warned');
@@ -46766,9 +46773,22 @@ async function section703(): Promise<void> {
     same(withCovers.problems, without.problems, '703: the claims changed the verdict');
     check(withCovers.warnings.includes(warned[0]!) && !without.warnings.some((line) => line.includes('claim it in kernel/test/section-covers.json')), '703: the warning is not given by the claims alone');
     const file = path.join(folder, 's192-case.md');
-    fs.writeFileSync(file, plain);
-    const tool = spawnSync(process.execPath, [path.join(PROGRAM_ROOT, 'tools', 'kickoff-check.mts'), file], { encoding: 'utf8', timeout: 120000, windowsHide: true });
-    check((tool.stdout ?? '').includes(`kickoff-check: warning: ${warned[0]}`), `703: the source tool did not print the warning: ${(tool.stdout ?? '') + (tool.stderr ?? '')}`.slice(0, 700));
+      const runTool = (text: string) => {
+        fs.writeFileSync(file, text);
+        // Exercise the working-tree claims independently of the caller's remote refs.
+        const env = { ...repositoryNeutralEnv(), GIT_DIR: path.join(folder, 'no-git-dir') };
+        const tool = spawnSync(process.execPath, [path.join(PROGRAM_ROOT, 'tools', 'kickoff-check.mts'), file], { env, encoding: 'utf8', timeout: 120000, windowsHide: true });
+        if (tool.error) throw tool.error;
+        const output = tool.stdout + tool.stderr;
+        if (!tool.stdout.includes(`kickoff-check: ${file} is `)) throw new Error(output.slice(0, 700));
+        return { warnings: tool.stdout.split(/\r?\n/).filter((line) => line.startsWith('kickoff-check: warning: ')), output };
+      };
+      const tool = runTool(plain);
+      const sourceSections = tool.warnings.flatMap(listedSections);
+      check(sourceSections.includes(665) && sourceSections.every((n) => n < 672 || n > 677),
+        `703: the source tool did not print the expected pinned-section warning: ${tool.output}`.slice(0, 700));
+      const named = runTool(kickoff(`new self-test sections 672 to 677; existing sections ${sourceSections.join(', ')}.`));
+      check(!named.warnings.some((line) => undoWarning.test(line)), `703: the source tool warned after OWNS named the sections: ${named.output}`.slice(0, 700));
   } catch (error) {
     failures.push(`section 703 stopped early: ${(error as Error).message}`);
   } finally {

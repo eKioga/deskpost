@@ -48,7 +48,7 @@ import { enterBookLock, exitBookLock, type BookLock } from './locks.ts';
 import { reservedPages, createRecord, completeStage, noteAtReservedPath, recover, listOutstanding, blocksReportAllocation, type IntentRecord, type IntentBook } from './intent.ts';
 import { deliveryNote, reportStageRunner, changeSentReport, incomingConflict } from './reportsend.ts';
 import { assertNoSeatRename } from './seatpaths.ts';
-import { restoreBookJournal, writeBookJournal } from './journal.ts';
+import { restoreBookJournal, trimCommittedCaptureJournal, writeBookJournal } from './journal.ts';
 import {
   completeBookMutation,
   enterBookMutation,
@@ -1173,6 +1173,7 @@ export function captureVerb(
     let mutation: BookMutation | null = null;
     let pendingCount = 0;
     let manifestSummary = '';
+    let trimJournal = false;
     let outboxCreated = '';
     let reportIntent: IntentRecord | null = null;
     const filingLocks: BookLock[] = [];
@@ -1372,8 +1373,10 @@ export function captureVerb(
       // be stale, dropping another session's note from the map while leaving its file on disk.
       pendingCount = updateShelfNoteIndex(book).pendingCount;
 
-      manifestSummary = completeBookMutation(mutation).summary;
+      const completion = completeBookMutation(mutation);
+      manifestSummary = completion.summary;
       mutation = null;
+      trimJournal = completion.status === 'committed' && filing === null;
     } catch (error) {
       const failure = (error as Error).message;
       if (reportIntent !== null) return {refusal:null,value:{...plan,status:'waiting-for-recovery',delivery_id:reportIntent.delivery_id,detail:`The Report intent is saved and waiting for recovery at postbox send or postbox check: ${failure}`}};
@@ -1381,6 +1384,7 @@ export function captureVerb(
       settle(mutation, rollback);
       return { refusal: `The note was not captured. ${failure}. Rollback: ${rollback}.`, value: null };
     } finally {
+      if (trimJournal && journalPath !== null) trimCommittedCaptureJournal(journalPath, mapPath);
       if (filing !== null) for (const held of filingLocks.reverse()) exitBookLock(held);
       else exitBookLock(lock);
     }

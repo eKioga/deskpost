@@ -214,7 +214,7 @@ what is in them.
 
 ## Roadmap
 
-The current release is **1.7.9**, "Deskpost names the office a Kickoff went to and lets a tour start fresh". `deskpost needs-you`, `deskpost kickoff status` and the dashboard's builder details name the office a Kickoff was sent to and say its run state there is unknown here, a "Show me around" tour ends by offering to retire its help seat so the next tour starts fresh, and `deskpost kickoff send --supersedes` names the Kickoff a new one replaces. The full roadmap is [`docs/roadmap.md`](docs/roadmap.md).
+The current release is **1.7.10**, "Deskpost drops the reader map copy from a committed capture's journal". When an ordinary capture's Book manifest commits, Deskpost removes the saved copy of the Book's reader map from that capture's journal, so that part of a capture journal no longer grows with the size of the Book. The full roadmap is [`docs/roadmap.md`](docs/roadmap.md).
 In short:
 
 - **Next: builders working from Webtop**, reading and writing the shared collection, alongside the remaining work for builders to share the gate.

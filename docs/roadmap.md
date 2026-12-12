@@ -29,7 +29,7 @@ The next milestones are listed below.
 
 ## Next
 
-**1.7.9 is released.** `deskpost needs-you`, `deskpost kickoff status` and the dashboard's builder details name the office a Kickoff was sent to and say its run state there is unknown here, a "Show me around" tour ends by offering to retire its help seat so the next tour starts fresh, and `deskpost kickoff send --supersedes` names the Kickoff a new one replaces. Next are seats working from Webtop and the remaining work for builders sharing the gate.
+**1.7.10 is released.** When an ordinary capture's Book manifest commits, Deskpost drops the saved copy of the Book's reader map from that capture's journal and marks the journal `trimmed_after_commit`, so that part of a capture journal no longer grows with the size of the Book. Next are seats working from Webtop and the remaining work for builders sharing the gate.
 
 ### Libraries on more than one computer (plan signed off 2026-10-08)
 
@@ -132,6 +132,10 @@ Set aside on purpose, not planned, until real use calls for them again:
   may see your material.
 
 ## Released
+
+### 1.7.10: Deskpost drops the reader map copy from a committed capture's journal (released 2026-12-11)
+
+- When an ordinary capture's Book manifest commits, Deskpost removes the saved copy of the Book's reader map from that capture's journal in `internal/shelf-journals/` and marks the journal `trimmed_after_commit`, so that part of the journal no longer grows with the size of the Book. A capture whose manifest is left dirty, a letter or Report filed by the Postbox, a conflict copy and the sent copy of a Report routed to another Library keep their whole journal, and journals written before 1.7.10 are not changed. The trim is best effort: when it cannot be written, the full journal stays. A trimmed journal can no longer be used to roll that capture back, and says so.
 
 ### 1.7.9: Deskpost names the office a Kickoff went to and lets a tour start fresh (released 2026-12-10)
 

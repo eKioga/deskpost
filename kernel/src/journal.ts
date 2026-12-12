@@ -26,6 +26,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { ensureDirectory, writeAtomicBytes } from './fsx.ts';
 import { psConvertToJson, type PsJsonValue } from './psjson.ts';
 import { sha256OfBytes } from './sha.ts';
@@ -138,6 +139,40 @@ export function writeBookJournal(options: {
   const body = psConvertToJson(journal);
   noteJournalWrite(journalPath, () => fs.writeFileSync(journalPath, body, { encoding: 'utf8' }));
   return { journalPath, entryCount: entries.length };
+}
+
+/** Drop only the reader map preimage, once a capture can no longer roll back. */
+export function trimCommittedCaptureJournal(journalPath: string, mapPath: string): void {
+  try {
+    const journal = JSON.parse(fs.readFileSync(journalPath, 'utf8')) as Record<string, PsJsonValue> & {
+      entries: { path: string; content_base64?: PsJsonValue }[];
+    };
+    const mapEntry = journal.entries.find(entry => entry.path === mapPath);
+    if (!mapEntry || !Object.hasOwn(mapEntry, 'content_base64')) return;
+    delete mapEntry.content_base64;
+    journal['trimmed_after_commit'] = 'reader-map';
+
+    const stat = fs.statSync(journalPath);
+    const staged = path.join(path.dirname(journalPath), '.capture-trim-' + randomUUID() + '.tmp');
+    noteJournalWrite(journalPath, () => {
+      const fd = fs.openSync(staged, 'wx', stat.mode);
+      try {
+        try {
+          fs.writeFileSync(fd, psConvertToJson(journal), 'utf8');
+          // Undo and redo order later writers by mtime. Set it before publishing the replacement.
+          fs.futimesSync(fd, stat.atimeMs / 1000, stat.mtimeMs / 1000);
+        } finally {
+          fs.closeSync(fd);
+        }
+        fs.renameSync(staged, journalPath);
+      } catch (error) {
+        try { fs.unlinkSync(staged); } catch { /* An unpublished staging file is not a journal. */ }
+        throw error;
+      }
+    });
+  } catch {
+    // The full journal and the committed capture already exist. Trimming is best-effort.
+  }
 }
 
 // --- what undo needs (kickoffs/s165 row 1; PLAN-fewer-yeses.md Approach 2) ---------------------------------------
@@ -265,8 +300,12 @@ function randomSuffix(): string {
  */
 export function restoreBookJournal(journalPath: string): { restoredCount: number } {
   const journal = JSON.parse(fs.readFileSync(journalPath, 'utf8').replace(/^﻿/, '')) as {
+    trimmed_after_commit?: unknown;
     entries?: { path: string; existed: boolean; sha256: string; content_base64: string | null }[];
   };
+  if (Object.hasOwn(journal, 'trimmed_after_commit')) {
+    throw new Error('The capture journal was trimmed after commit and cannot be used for rollback.');
+  }
   const failures: string[] = [];
   let restored = 0;
 

@@ -6534,6 +6534,190 @@ async function section1489(): Promise<void> {
   }
 }
 
+async function section1490(): Promise<void> {
+  const w = await letterWorkspace('capture-journal-size');
+  try {
+    const question = w.capture(0, ['--why', 'for-seat', '--for', 'second', '--title', 'Original question']);
+    const questionFile = w.file(String(question.page));
+    const questionBytes = fs.readFileSync(questionFile);
+    const mapFile = w.file('_index');
+    const mapBytes = Buffer.concat([fs.readFileSync(mapFile), Buffer.from('Large fixture reader map\n'.repeat(5000))]);
+    fs.writeFileSync(mapFile, mapBytes);
+    check(mapBytes.length > 100_000, '1490: pre-capture map exceeds 100 KB');
+    const directory = path.join(w.ws, 'internal', 'shelf-journals');
+    const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+    const snapshot = () => new Map(fs.readdirSync(directory).map(name => [name, hash(fs.readFileSync(path.join(directory, name)))]));
+    const before = snapshot();
+    const answer = w.capture(1, ['--answers', String(question.page), '--title', 'Answer']);
+    equal(answer.status, 'captured', '1490: reply is captured');
+    check(/^generation \d+ committed$/.test(String(answer.manifest)), '1490: receipt names the committed manifest');
+    equal(answer.reader_map, 'shelf/letters/wiki/_index.md', '1490: receipt names the reader map');
+    const after = snapshot();
+    const added = [...after.keys()].filter(name => !before.has(name));
+    equal(added.length, 1, '1490: exactly one new journal file');
+    check([...before].every(([name, digest]) => after.get(name) === digest), '1490: all prior journals are byte-identical');
+    const file = path.join(directory, added[0]!);
+    const bytes = fs.readFileSync(file);
+    check(bytes.length < 20_000, '1490: committed capture journal is under 20 KB, got ' + bytes.length + ' bytes');
+    const journal = JSON.parse(bytes.toString('utf8'));
+    equal(journal.trimmed_after_commit, 'reader-map', '1490: journal identifies its trim');
+    equal(journal.schema, 2, '1490: journal schema is preserved');
+    equal(journal.operation, 'Capture note ' + path.basename(w.file(String(answer.page))), '1490: journal records the capture');
+    equal(journal.book_root, 'shelf/letters', '1490: journal records the Book');
+    equal(journal.operation_digest, '', '1490: journal preserves the operation digest field');
+    check(Number.isFinite(Date.parse(journal.recorded)), '1490: journal records the capture time');
+    const map = journal.entries.find((entry: { path: string }) => entry.path === mapFile);
+    check(map?.existed === true && map.sha256 === hash(mapBytes) && !Object.hasOwn(map, 'content_base64'),
+      '1490: map entry retains its path, prior existence and hash and drops the preimage');
+    const original = journal.entries.find((entry: { path: string }) => entry.path === questionFile);
+    same(original, { path: questionFile, existed: true, sha256: hash(questionBytes),
+      content_base64: questionBytes.toString('base64') }, '1490: the answered letter keeps its exact prior bytes');
+
+    // Save the current files before attempting rollback: the first entry names the newly captured reply.
+    const paths = [w.file(String(answer.page)), mapFile, questionFile];
+    const currentFiles = paths.map(name => hash(fs.readFileSync(name)));
+    const { restoreBookJournal } = await import('../../src/journal.ts');
+    let refusal = '';
+    try { restoreBookJournal(file); } catch (error) { refusal = (error as Error).message; }
+    check(refusal.includes('trimmed after commit'), '1490: rollback refuses the trim marker');
+    same(paths.map(name => fs.existsSync(name) && hash(fs.readFileSync(name))), currentFiles,
+      '1490: rollback touched neither the new reply nor either existing file');
+  } finally { await w.dispose(); }
+}
+
+/** A process-local observer can reach the real CLI write boundaries without changing production code. */
+async function captureJournalFaultFixture(label: string) {
+  const w = await letterWorkspace(label);
+  const directory = path.join(w.ws, 'internal', 'shelf-journals');
+  const map = path.join(w.ws, 'shelf', 'holding', 'wiki', '_index.md');
+  const { pathToFileURL } = await import('node:url');
+  const { bookManifestStorePath } = await import('../../src/manifeststore.ts');
+  const pointer = path.join(bookManifestStorePath(w.ws, 'holding'), 'current.json');
+  const preload = path.join(w.root, 'observe-capture.mjs');
+  const observation = path.join(w.root, 'observation.json');
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(preload, [
+    'import fs from "node:fs";',
+    'import path from "node:path";',
+    'import { syncBuiltinESMExports } from "node:module";',
+    'const {writeFileSync, renameSync} = fs;',
+    'const fault = process.env.C227_CAPTURE_FAULT;',
+    'const [directory, map, pointer, observation] = ' + JSON.stringify([directory, map, pointer, observation]) + ';',
+    'const journal = file => typeof file === "string" && path.dirname(file) === directory && file.endsWith(".json");',
+    'const kill = () => process.kill(process.pid, "SIGKILL");',
+    'fs.writeFileSync = (file, data, ...options) => {',
+    '  const result = writeFileSync(file, data, ...options);',
+    '  if (journal(file)) {',
+    '    writeFileSync(observation, JSON.stringify({file, before: fs.readFileSync(file, "utf8"), mtime: fs.statSync(file).mtimeMs}));',
+    '    if (fault === "before-mutation") kill();',
+    '  }',
+    '  return result;',
+    '};',
+    'let mapWriteFailed = false;',
+    'fs.renameSync = (from, to) => {',
+    '  if (to === map && fault === "rollback" && !mapWriteFailed) {',
+    '    mapWriteFailed = true;',
+    '    renameSync(from, to);',
+    '    throw Error("fixture failure after replacing the map");',
+    '  }',
+    '  if (to === pointer && fault === "dirty") throw Error("fixture manifest commit failure");',
+    '  if (journal(to)) {',
+    '    const seen = JSON.parse(fs.readFileSync(observation, "utf8"));',
+    '    writeFileSync(observation, JSON.stringify({...seen, staged: fs.readFileSync(from, "utf8")}));',
+    '    if (fault === "before-rename") kill();',
+    '    if (fault === "rename-error") throw Error("fixture trim rename failure");',
+    '    renameSync(from, to);',
+    '    if (fault === "after-rename") kill();',
+    '  } else renameSync(from, to);',
+    '};',
+    'syncBuiltinESMExports();',
+  ].join('\n'));
+  const capture = (fault: string) => {
+    const result = runCli(['capture', 'holding', '--title', 'Journal fixture note', '--body', 'Fixture only.',
+      '--workspace', w.ws, '--json'], { cwd: w.root, env: {
+        LIBRARY_WORKSPACES: path.join(w.root, 'reg'), LIBRARY_SEAT: '', LIBRARY_SEAT_CLAIM: '', CLAUDE_PID: '',
+        CLAUDE_CODE_SESSION_ID: '', CODEX_THREAD_ID: label, C227_CAPTURE_FAULT: fault,
+        NODE_OPTIONS: (process.env['NODE_OPTIONS'] ?? '') + ' --import=' + pathToFileURL(preload).href,
+      } });
+    if (!fs.existsSync(observation)) throw new Error('capture never wrote its journal: ' + result.stderr);
+    const seen = JSON.parse(fs.readFileSync(observation, 'utf8')) as {
+      file: string; before: string; mtime: number; staged?: string;
+    };
+    return { result, ...seen, after: fs.readFileSync(seen.file, 'utf8') };
+  };
+  return { ...w, capture, conversation: label, directory, map };
+}
+
+async function section1491(): Promise<void> {
+  for (const fault of ['before-mutation', 'rollback', 'dirty']) {
+    const f = await captureJournalFaultFixture('capture-journal-' + fault);
+    try {
+      const originalMap = Buffer.from('\uFEFF# Holding Shelf\r\n\r\nOriginal map bytes.\r\n');
+      fs.writeFileSync(f.map, originalMap);
+      const notesDirectory = path.join(path.dirname(f.map), 'notes');
+      const notes = fs.readdirSync(notesDirectory);
+      const { result, file, before, after, staged } = f.capture(fault);
+      equal(after, before, '1491: full journal remains byte-identical for ' + fault);
+      equal(staged, undefined, '1491: trim was never reached for ' + fault);
+      const entry = JSON.parse(after).entries.find((item: { path: string }) => item.path === f.map);
+      equal(entry?.content_base64, originalMap.toString('base64'), '1491: full journal keeps map bytes for ' + fault);
+      if (fault === 'dirty') {
+        const receipt = f.json(result);
+        equal(receipt.status, 'captured', '1491: dirty capture still reports captured');
+        check(String(receipt.manifest).includes('fixture manifest commit failure'), '1491: manifest reports the injected fault');
+        continue;
+      }
+      check(result.exit !== 0, '1491: capture did not succeed for ' + fault);
+      equal(fs.readFileSync(f.map).toString('base64'), originalMap.toString('base64'), '1491: original BOM and CRLF survived ' + fault);
+      same(fs.readdirSync(notesDirectory), notes, '1491: no new note survives ' + fault);
+      if (fault === 'rollback') {
+        check(result.stderr.includes('fixture failure after replacing the map') && result.stderr.includes('Rollback: complete and verified'),
+          '1491: fault reached the map write and rollback verified its restore: ' + result.stderr);
+        continue;
+      }
+      const id = path.basename(file, '.json');
+      const undo = f.cli(0, ['undo', id]);
+      const operation = JSON.parse(before).operation;
+      equal(undo.stderr.trim(), operation + ' writes no undo journal yet: internal/shelf-journals/' + id +
+        '.json records nothing undo can reverse. Nothing was changed.', '1491: old-style full journal keeps the exact undo refusal');
+      const ledger = await import('../../src/checkpoint.ts');
+      const gap = ledger.readWriteLedger(f.ws, f.conversation).entries.at(-1);
+      equal(gap?.state, 'uncertain', '1491: interrupted capture has no completion receipt');
+      check(ledger.checkpointLedger(ledger.emptyCheckpoint(f.conversation), f.ws).ledgerGaps?.some(
+        line => line.startsWith('ledger entry ' + gap?.entry + ': uncertain (capture).')) === true,
+      '1491: closeout names the gap even with the full journal present');
+    } finally { await f.dispose(); }
+  }
+}
+
+async function section1492(): Promise<void> {
+  for (const fault of ['success', 'before-rename', 'after-rename', 'rename-error']) {
+    const f = await captureJournalFaultFixture('capture-trim-' + fault);
+    try {
+      const { result, file, before, after, mtime, staged } = f.capture(fault);
+      check(staged !== undefined, '1492: reached trim rename for ' + fault);
+      const full = JSON.parse(before);
+      const preimage = full.entries.find((entry: { path: string }) => entry.path === f.map);
+      check(typeof preimage?.content_base64 === 'string', '1492: the original journal carries the map bytes for ' + fault);
+      if (preimage) delete preimage.content_base64;
+      full.trimmed_after_commit = 'reader-map';
+      same(JSON.parse(staged ?? '{}'), full, '1492: staging changes only the map preimage and marker for ' + fault);
+      if (fault === 'success' || fault === 'after-rename') {
+        equal(after, staged, '1492: rename left the complete trimmed journal for ' + fault);
+        check(Math.abs(fs.statSync(file).mtimeMs - mtime) < 0.001,
+          '1492: trimmed journal retains its modification time within filesystem timestamp precision for ' + fault);
+      } else equal(after, before, '1492: full journal survives the interrupted or failed rename for ' + fault);
+      if (fault === 'success' || fault === 'rename-error') {
+        equal(f.json(result).status, 'captured', '1492: capture reports success for ' + fault);
+        same(fs.readdirSync(f.directory), [path.basename(file)], '1492: no staging file remains after ' + fault);
+        const ledger = await import('../../src/checkpoint.ts');
+        same(ledger.checkpointLedger(ledger.emptyCheckpoint(f.conversation), f.ws).ledgerGaps, [],
+          '1492: completed capture has no closeout ledger gap for ' + fault);
+      } else check(result.exit !== 0, '1492: process was killed at the rename boundary for ' + fault);
+    } finally { await f.dispose(); }
+  }
+}
+
 async function section1493(): Promise<void> {
   const { needsSecondRead } = await import('../../src/kickoffcheck.ts');
   // Keep fixture spellings out of filename-based reader discovery.
@@ -6711,6 +6895,9 @@ if (selected(1486)) await section1486();
 if (selected(1487)) await section1487();
 if (selected(1488)) await section1488();
 if (selected(1489)) await section1489();
+if (selected(1490)) await section1490();
+if (selected(1491) && prerequisite(1491, () => !isCompiled() && KERNEL_COMMAND.length === 0, 'capture write fault observer needs the source CLI')) await section1491();
+if (selected(1492) && prerequisite(1492, () => !isCompiled() && KERNEL_COMMAND.length === 0, 'capture rename observer needs the source CLI')) await section1492();
 if (selected(1493)) await section1493();
 if (selected(1494)) await section1494();
 if (selected(1495)) await section1495();
