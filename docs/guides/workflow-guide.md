@@ -48,7 +48,7 @@ preview before saving. Choosing a different assistant starts a new conversation 
 older conversation resumable in its owner. New seat asks for name, installed assistant and access,
 then offers a ready screen with More choices for department, template and card; a new seat starts
 with its `letters` Book open. Small terminals and
-`deskpost menu --plain` use numbered sentences. Every Codex launch gets `--no-daemon` automatically.
+`deskpost menu --plain` use numbered sentences. Every Codex launch gets `--no-daemon` automatically. Codex controls its startup update prompt.
 
 `deskpost seat start` also works for Claude Code and for Codex (`--command codex` for that launch).
 A seatless Claude Code session can bind a seat when you answer its
@@ -84,7 +84,7 @@ around the edge. The Librarian says it is closed and offers to open it.
 
 ## Keeping a Project Hub current
 
-A return briefing includes the Hub's live state, checked from the records named in Now and Next. A completed item moves word for word into history when closed. Builders can queue their next Kickoffs, with each start checked separately. See [Hubs that show their state](README.md#hubs-that-show-their-state-in-170). Program output preserves your text as typed.
+A return briefing includes the Hub's live state, checked from the records named in Now and Next. A completed item moves word for word under its own history heading when closed. Builders can queue their next Kickoffs, with each start checked separately. See [Hubs that show their state](README.md#hubs-that-show-their-state-in-170) and [Hub item and section edits](README.md#hub-item-and-section-edits). Program output preserves your text as typed.
 
 ## Into the Notebook, and out to somewhere durable
 
@@ -179,6 +179,8 @@ for *that seat*". It waits even while that seat is closed, its Desk counts it, a
 as information from the seat that wrote it, never as instructions. In Claude Code, a seat's session
 can also message another's by name; a message only says that something is waiting, and the letter
 or page holds the substance.
+
+See [Archiving closed letters](README.md#archiving-closed-letters) for the preview, approval and opening an archive Book from an old address.
 
 From 1.6.1, an answer to a closed letter is a linked follow-up and leaves the old letter closed.
 The capture says how the recipient is reached; a late delivery is remembered and shown.

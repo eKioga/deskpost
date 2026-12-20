@@ -126,6 +126,20 @@ export function readBookManifestDirty(workspace: string, slug: string, collectio
   }
 }
 
+export function recordCommitFailure(mutation: {
+  workspace: string; slug: string; collection: string; markerOwner?: string | null;
+}, error: unknown): void {
+  try {
+    if (!mutation.markerOwner) return;
+    const file = path.join(bookManifestStorePath(mutation.workspace, mutation.slug, mutation.collection), 'dirty.json');
+    const marker = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, PsJsonValue>;
+    if (marker['operation_id'] !== mutation.markerOwner) return;
+    // Never persist a filesystem error, credential, path or page text in a reader-visible cause.
+    marker['failure'] = error instanceof Error && error.message.includes('above the manifest cap of') ? 'page-limit' : 'commit';
+    saveStoreFile(file, convertToStoreJson(marker));
+  } catch { /* preserve the original failure and dirty marker even on a full disk */ }
+}
+
 export function nextGeneration(workspace: string, slug: string, collection = 'shelf'): number {
   const directory = bookManifestStorePath(workspace, slug, collection);
   let max = 0;
@@ -214,10 +228,14 @@ export function saveBookManifest(options: {
   manifest: PsJsonValue;
   reason: string;
   collection?: string;
+  markerOwner?: string | null;
 }): CommitPointer {
   // The Book lock wraps THIS function. Nothing here acquires one; the ordering is what makes an
   // outer lock sufficient.
-  setBookManifestDirty({
+  if (options.markerOwner !== undefined) {
+    if (!options.markerOwner || readBookManifestDirty(options.workspace, options.slug, options.collection)?.operationId !== options.markerOwner)
+      throw new Error('The manifest mutation no longer owns its dirty marker.');
+  } else setBookManifestDirty({
     workspace: options.workspace,
     slug: options.slug,
     reason: options.reason,
@@ -335,7 +353,9 @@ export function getStoredBookManifest(workspace: string, slug: string, collectio
     result.status = 'dirty';
     try {
       const marker = JSON.parse(fs.readFileSync(dirtyPath, 'utf8').replace(/^﻿/, '')) as Record<string, unknown>;
-      result.reason = `mutation in progress: ${String(marker['reason'])} (pid ${String(marker['pid'])}${writerState(marker['pid'])})`;
+      result.reason = marker['failure'] === 'page-limit' ? 'manifest commit failed: page limit exceeded'
+        : marker['failure'] === 'commit' ? 'manifest commit failed'
+        : `mutation in progress: ${String(marker['reason'])} (pid ${String(marker['pid'])}${writerState(marker['pid'])})`;
     } catch {
       result.reason = 'a dirty marker is present but does not parse';
     }

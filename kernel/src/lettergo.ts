@@ -61,6 +61,6 @@ export function checkLetterGo(stateDirectory: string, seat: string, source: stri
     });
     if (time <= now.getTime() && time >= now.getTime() - GO_MAX_AGE_HOURS * 3600000 && match) newest = Math.max(newest, time);
   }
-  if (!Number.isFinite(newest)) goRefusal('found no matching typed message in the last 24 hours');
+  if (!Number.isFinite(newest)) goRefusal(`found no matching typed message in the last ${GO_MAX_AGE_HOURS} hours. The reader must type the words in this conversation. Pasted passages do not count, and a message beginning with an excluded tag is skipped`);
   return { typed: new Date(newest).toISOString(), check: 'transcript' };
 }

@@ -97,6 +97,8 @@ The list marks each Book that is **also in your Library**. An opened shared Book
 `shared/<slug>`, and its pages are read from the server each time, never copied. If the same Book is open
 from both places, the Librarian asks which one you mean.
 
+Browse in a connected local Library warns when its recorded shared Book list is unavailable or may be incomplete. It gives the date when known and points to `deskpost collection rebuild`. A missing page in an open shared Book points to its reader map. A near match can name another path in that Book without showing its text.
+
 **Before switching back to 1.0,** close your shared Books: 1.0 cannot read a Desk that holds one.
 `library basic-memory rollback-check` lists every seat that holds one, with the command that closes it, and
 `deskpost rollback` runs the same check and refuses to switch until they are closed.
@@ -148,6 +150,7 @@ when it arrives.
 letter waits for a closed seat today. Each session checks the Postbox once, in the background, and never waits for
 the server. No seat rings another computer. You can also check by hand with `deskpost postbox check`, which files
 each waiting letter into the `letters` Book once and then moves it to the Postbox's `delivered/` folder.
+On Windows, a check proven to belong to an earlier boot no longer suppresses the next one. If a pre-boot Postbox lock defers the check, the seat can start and says why. A later launch can check once the lock is gone. Linux keeps its prior session-check rule.
 `deskpost postbox status` shows what was last seen, including the triaging Library by id/seat or its conflict;
 `deskpost postbox resolve <card or id>` shows which Library an address finds (`kernel/src/postbox.ts`).
 
@@ -155,6 +158,7 @@ each waiting letter into the `letters` Book once and then moves it to the Postbo
 the inbox as a filed conflict, without a second note or repeated outcome. `deskpost postbox check` names it, doctor
 warns with its delivery id, and the Desk shows the open count. Preview `deskpost postbox conflict <delivery-id> --keep-filed --preflight` to keep the filed note, or use --file-as-new or --reopen for the other recorded resolutions. The conflict stays until that decision is applied. Notes filed before this change may have no receipt: an inbox copy left for one of those is
 named once as `no-receipt` after the upgrade and is kept, too.
+Conflict lookup can find an archived original when its archive Book is open on the Desk. The archived letter stays closed and read-only. `--reopen` reopens an earlier keep-filed decision. See [Archiving closed letters](README.md#archiving-closed-letters) for opening the archive Book.
 
 **What the Desk and doctor show.** For a Library with a Postbox, the Desk counts letters waiting to send, letters
 that could not be sent, letters received from other Libraries, and any that could not be delivered or arrived
@@ -235,10 +239,14 @@ In 1.7.0, program output keeps reader text as typed. Project Hubs stay local; th
 
 Ask the Librarian to correct an open shared Book, make a new shared Book, or move a Book from this Library's collection to the shared one. It previews the exact change first. Each correction to an existing page records its old text before changing it, uses a conditional write, and can be restored from its record. New Book and promote records keep their history; removing a whole shared Book or reusing its name is done on the server by hand for now. A page changed since the preview is refused and needs a new preview.
 
+When replacing an export from `deskpost shared get-page`, give its printed hash to `--base-sha256`. This catches changes to the page and its frontmatter. Line-ending style and an initial byte order mark are ignored in the comparison. Section additions and appends preserve mixed line endings already on the page.
+
+When Basic Memory reports a database lock, covered conditional writes can wait briefly and check whether the exact change landed. They retry only while the original revision or expected absence still holds. An uncertain reply is checked without resending. Follow the change record's directions if Deskpost asks you to reconcile and preview again.
+
 From 1.6.1, a shared collection with no Catalogs (a new Basic Memory project, or the Postbox's own) starts with `deskpost shared init --preflight`. Check the named collection and missing Catalogs, then, on your yes, apply with `deskpost shared init --user-confirmed --plan-id <id>` before its first promote or new-book. It creates only the missing Catalogs and never changes an existing one.
 
 From 1.6.0, the commands are `deskpost shared add-page`, `deskpost shared replace-page`, `deskpost shared remove-page`, `deskpost shared catalog-line`, `deskpost shared sources`, `deskpost shared changes` and `deskpost shared reconcile`. `deskpost shared new-book` makes a Book; `deskpost shared promote` copies a Book from this Library's collection and archives the original, with a note saying where it went. No original is deleted. From 1.6.1, the archive finishes even when the original reader map has no local links,
-and page additions and removals keep the shared Book's reader map current.
+and page additions and removals normally keep the shared Book's reader map current. If the page addition or removal landed and the map did not, follow the repair command in the refusal and approve its new preview. The repair verifies the completed page change and only updates the map.
 
 To bring back an archived Book of this Library's own collection, preview
 `deskpost shared restore <book> --preflight`, then approve it with

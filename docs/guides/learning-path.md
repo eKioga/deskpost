@@ -85,6 +85,8 @@ as a claim to check, not as an order. A third, **"leave a letter for *another se
 the `letters` Book. When that seat reads it, the letter opens with a line naming the seat that wrote
 it, so it is read as information, never as instructions.
 
+See [Archiving closed letters](README.md#archiving-closed-letters) for the preview, approval and opening an archive Book from an old address.
+
 ## 6. Ask what a reset would do, and stop there
 
 > "Show me what a reset would do to my Notebook. Don't do it."
@@ -137,7 +139,7 @@ Inbox.
 
 ## When you are ready to do real work
 
-Ask for your Project Hub's live status and check which records it actually read. Ask to close one completed item into history, then confirm the wording was preserved. See [Hubs that show their state](README.md#hubs-that-show-their-state-in-170) for this release's Hub changes and builder queues.
+Ask for your Project Hub's live status and check which records it actually read. Ask to close one completed item under its own history heading, then confirm the wording was preserved. See [Hubs that show their state](README.md#hubs-that-show-their-state-in-170) and [Hub item and section edits](README.md#hub-item-and-section-edits).
 
 - [Starting a New Project](starting-a-new-project.md): the Hub, the seat, and the first compile,
   in the order they have to happen.

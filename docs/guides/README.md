@@ -42,7 +42,7 @@ the main menu uses arrows to move, Enter to choose, Esc to go back, and typing t
 a seat, then continue its last conversation, start a new one, or open Settings. New seat asks for
 a name, installed assistant and access, then shows a ready screen; More choices offers department,
 template and card, and a new seat starts with its `letters` Book open. Settings saves an Assistant and named Access after its preview, and offers Folders,
-Exact command and Retire. Every Codex launch gets `--no-daemon`. Choosing a different assistant
+Exact command and Retire. Every Codex launch gets `--no-daemon`. Codex controls its startup update prompt. Choosing a different assistant
 starts a new conversation and keeps the older one resumable in its owner. Small terminals and
 `deskpost menu --plain` use numbered sentences for the same choices.
 
@@ -61,6 +61,7 @@ information, never an approval: anything that needs your yes still comes to you.
 "how do seats message each other?" for the details.
 
 A seat closes its own letter once it has read it, with `deskpost letters close` and a one-line note.
+For letters kept as history, see [Archiving closed letters](#archiving-closed-letters).
 A seat corrects its own Report with `deskpost reports amend`, or recalls it with `deskpost reports withdraw`, until triage has read it.
 An auditor seat records what it audited with `deskpost audit record`, and `deskpost audit due` says what
 is due again.
@@ -111,6 +112,8 @@ Ask "what is open on this project?" for the Hub's live state: `deskpost hub stat
 
 When an item is finished, ask the Librarian to close it. `deskpost hub edit <slug> --mode close-item --match-text "<unique text>"` moves the whole item word for word into history and leaves a pointer; it does not discard the record. Builder Hubs can queue up to three Kickoffs in order. Each one starts only when you type `Run <id>` in a fresh builder session; a queue never approves a new action by itself.
 
+Every close has its own heading in history. Tidy keeps history pointers outside tables and names the history headings. See [Hub item and section edits](#hub-item-and-section-edits).
+
 Program output keeps your wording and punctuation as typed.
 
 Before moving: save your files and use an independent terminal outside the Library folder, rather than a terminal that closes with Orca. Leave Orca and Obsidian closed while the move runs.
@@ -127,11 +130,18 @@ Detection and kept copies protect bytes; rename does not exclude all writers. A 
 
 The move counts old-path matches in `.db` contents and never rewrites those files. Reopen the workspace in Orca afterwards. Uncertain matches are listed for hand edits; unreadable path forms refuse the move. Comparing TOML keys across tables can block a safe move. A relative folder shaped like an option or ending in a space or quote can be rewritten when it directly precedes the path in the same value.
 
+### Hub item and section edits
+
+- `deskpost hub edit <slug> --mode remove-item --match-text "<unique text>" --preflight` previews removing one list item with its nested lines or one table data row. Apply with `--user-confirmed --plan-id <id>` after approval.
+- `deskpost hub edit <slug> --mode replace-cell --match-text "<unique row>" --column "<unique header>" --content "<one line>" --preflight` shows the old and new row. It escapes literal pipes. Apply with approval and the plan identifier when an existing line would be dropped.
+- `deskpost hub edit <slug> --mode add-section --section "<new>" --before "<existing heading>" --content-path <file>` inserts a level-two section. Close code fences and comments in the file so subsequent headings stay visible.
+
+A new Kickoff that is too large to send can warn when you write it to a local Hub. It can still be used there if it passes the other checks. `deskpost kickoff send` refuses an oversized page.
+
 ## Shared moves and letters in 1.6.1
 
 A move into the shared collection finishes even when the original Book's reader map has no local links.
-Archived collection Books can be restored, and a shared Book's reader map follows page additions and removals;
-see [Writing shared Books](basic-memory.md#writing-shared-books).
+Archived collection Books can be restored. A shared Book normally updates its reader map with page additions and removals. If the page change lands and the map update fails, see [Writing shared Books](basic-memory.md#writing-shared-books) for the separate repair.
 
 Answering a closed letter leaves it closed and adds a linked follow-up. Capturing a letter says how its
 recipient is reached, and a late delivery is remembered and shown. Hub edits and tidies give structured
@@ -139,6 +149,12 @@ refusals; a new Hub page's receipt hash matches the reader's hash.
 
 For builders, Kickoff checks refuse push test runs and pushes to master, and read a train id in backticks.
 Pull requests go through a queued lander with a Linux check, and self-test sections live in one file per lane.
+
+### Archiving closed letters
+
+With `letters` open, run `deskpost shelf tidy letters --archive --preflight` to see which closed letters would move into read-only monthly Books. The preview selects eligible letters closed more than 14 days ago. After approval, apply `deskpost shelf tidy letters --archive --user-confirmed --plan-id <id>`. Deskpost can refuse if too few letters qualify. An interrupted archive has its own recovery preview and approval before you preview a new archive.
+
+Use the archive Book and open command named by a letter lookup or by `deskpost letters list --closed`. Open that Book alongside `letters` to read the old address or, if you are the recipient and the sender can still be resolved, answer with a linked follow-up. The archived letter remains read-only.
 
 ## Basic Memory 1.0 and checked Kickoffs
 
@@ -152,12 +168,11 @@ A `triage batch` containing only review actions applies without a yes.
 
 ## Upgrading
 
-From 1.3.6, `deskpost upgrade` upgrades Deskpost from a terminal; the main menu also offers **Upgrade to <version>** when a newer release is ready.
-The one line you installed with also upgrades, with no options, even for an install outside the default folder (the
-README's [Upgrading](../../README.md#install-options)). An open seat session no longer stops it: the upgrade names
-what to close and waits until it is closed. From 1.3.2, that one
-upgrade also brings each Library the install serves up to date, in the same plan and on the same
-yes, and it names any Library it left behind. Only a Library the install does not serve still needs
+On Windows, run `deskpost upgrade` from a terminal outside the sessions the install serves, or choose **Upgrade to <version>** when the main menu offers it. The Command Prompt installer and PowerShell forwarder can also upgrade an existing install. Close any sessions the installer names.
+On Linux, rerun the [install.sh line](../../README.md#install-from-a-terminal) to apply the upgrade. `deskpost upgrade --check` checks availability.
+After upgrading, an ordinary command that opens a Library can run restart recovery on the current boot.
+On Windows the upgrade normally brings the Libraries it serves up to date in the same plan and
+names any it left behind. A Library the install does not serve still needs
 `deskpost init <folder>` afterwards. `deskpost rollback` switches the program back and names the
 lines to restore in each Library by hand; it does not rewrite a Library.
 

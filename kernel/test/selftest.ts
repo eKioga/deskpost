@@ -5185,7 +5185,9 @@ async function section51(): Promise<void> {
     equal(runCli(['seat', 'settings', 'home-lab', '--assistant', 'none', '--workspace', library], { env }).exit, 0, 'clear wizard preference for fallback compatibility');
     const codexNew = menu(['a', 'n1'], ['--workspace', library]);
     check(codexNew.stdout.includes('New conversations now use Codex.') && codexNew.stdout.includes('This starts a new Codex conversation'), `switching to Codex was not said as a new conversation: ${codexNew.stdout.slice(-600)}`);
-    check(logLines().some((line) => /^codex\s+"?--no-daemon"?\s+"?-c"?\s+"?check_for_update_on_startup=false"?\s*$/.test(line.trim())), `a new Codex menu launch omitted the isolation or startup update default: ${logLines().join(' | ')}`);
+    const newCodex = logLines().filter(line => line.startsWith('codex ')).at(-1)?.trim() ?? '';
+    check(/^codex\s+"?--no-daemon"?$/.test(newCodex), `unexpected new Codex menu launch: ${newCodex}`);
+    check(!newCodex.includes('check_for_update_on_startup'), 'menu changed Codex update checks');
     const activity = fs.readFileSync(path.join(library, '.claude', 'seats', 'home-lab', 'activity.json'), 'utf8');
     check(activity.includes(codexSession) && activity.includes('"codex"'), `the Codex session's reported conversation was not recorded for the seat: ${activity}`);
     fs.rmSync(payload);
@@ -7356,21 +7358,25 @@ async function section77(): Promise<void> {
     start('alpha', ['--command', 'claude', '--session-id', id, '--', '--x']);
     equal(lastLine('claude'), `claude --session-id ${id} --name alpha ${folders} --x`, 'a named Claude Code conversation did not get the folders between --session-id and the passthrough');
     start('alpha', ['--command', 'codex', '--resume', id]);
-    equal(lastLine('codex'), `codex resume ${id} ${folders} --no-daemon -c check_for_update_on_startup=false`, 'a resumed Codex conversation did not get folders and launch defaults after resume <id>');
+    equal(lastLine('codex'), `codex resume ${id} ${folders} --no-daemon`, 'a resumed Codex conversation did not get folders and launch defaults after resume <id>');
+    check(!lastLine('codex').includes('check_for_update_on_startup'), 'start changed Codex update checks');
     start('alpha', ['--command', 'codex']);
-    equal(lastLine('codex'), `codex ${folders} --no-daemon -c check_for_update_on_startup=false`, 'a new Codex conversation did not get folders and launch defaults');
-    const typed = start('alpha', ['--command', 'codex', '--', '-c', 'check_for_update_on_startup=true']);
+    equal(lastLine('codex'), `codex ${folders} --no-daemon`, 'a new Codex conversation did not get folders and launch defaults');
+    check(!lastLine('codex').includes('check_for_update_on_startup'), 'start changed Codex update checks');
+    const typed = start('alpha', ['--command', 'codex', '--', '-c', 'check_for_update_on_startup=false']);
     equal(typed.ran.exit, 0, 'typed Codex update override launch: ' + typed.ran.stderr);
-    equal(lastLine('codex'), `codex ${folders} --no-daemon -c check_for_update_on_startup=false -c check_for_update_on_startup=true`, 'typed Codex update override must follow the default');
+    equal(lastLine('codex'), `codex ${folders} --no-daemon -c check_for_update_on_startup=false`, 'typed Codex update override must follow --no-daemon');
+    equal(lastLine('codex').match(/check_for_update_on_startup/g)?.length, 1, 'expected one typed Codex update setting');
 
-    const flags = ['--flags', 'codex', '--', '-c', 'check_for_update_on_startup=true'];
+    const flags = ['--flags', 'codex', '--', '-c', 'check_for_update_on_startup=false'];
     const settings = (args: string[]) => runCli(['seat', 'settings', 'alpha', '--workspace', lib, ...args], { cwd: root, env });
     const override = settings(['--preflight', ...flags]);
     equal(override.exit, 0, 'stored Codex update override preview: ' + override.stderr);
     equal(settings(['--plan-id', JSON.parse(override.stdout).plan_id, ...flags]).exit, 0, 'stored Codex update override approval');
     const stored = start('alpha', ['--command', 'codex']);
     equal(stored.ran.exit, 0, 'stored Codex update override launch: ' + stored.ran.stderr);
-    equal(lastLine('codex'), `codex ${folders} --no-daemon -c check_for_update_on_startup=false -c check_for_update_on_startup=true`, 'stored Codex update override must follow the default');
+    equal(lastLine('codex'), `codex ${folders} --no-daemon -c check_for_update_on_startup=false`, 'stored Codex update override must follow --no-daemon');
+    equal(lastLine('codex').match(/check_for_update_on_startup/g)?.length, 1, 'expected one stored Codex update setting');
     const neither = start('alpha', ['--command', 'orca']);
     equal(lastLine('orca'), 'orca', 'a command that is neither assistant was handed folders');
     check(neither.result['added_dirs_applied'] === false && String(neither.result['added_dirs_reason']).includes('neither Claude Code nor Codex'), `a command that is neither assistant did not say why it got no folders: ${JSON.stringify(neither.result)}`);
@@ -22113,11 +22119,14 @@ async function section221(): Promise<void> {
       mintedId: uuid, dirs: ['D:/fixture'], inbound: ['--settings', 'fixture'], letters: 0, passthrough: ['--color=never'] };
     const plan = planSeatLaunch(input);
     equal(plan.command, 'codex', 'stored assistant selects executable');
-    equal(JSON.stringify(plan.args), JSON.stringify(['--add-dir', 'D:/fixture', '--no-daemon', '-c', 'check_for_update_on_startup=false', ...record.args.codex, '--color=never']), 'Codex argument order');
-    equal(planSeatLaunch({ ...input, resume: uuid }).args[0], 'resume', 'explicit Codex resume');
+    equal(JSON.stringify(plan.args), JSON.stringify(['--add-dir', 'D:/fixture', '--no-daemon', ...record.args.codex, '--color=never']), 'Codex argument order');
+    const resumeArgs = planSeatLaunch({ ...input, resume: uuid }).args;
+    equal(JSON.stringify(resumeArgs), JSON.stringify(['resume', uuid, ...plan.args]), 'explicit Codex resume');
+    const hasUpdateSetting = (arg: string) => arg.includes('check_for_update_on_startup');
+    check(!plan.args.some(hasUpdateSetting) && !resumeArgs.some(hasUpdateSetting), 'planner changed Codex update checks');
     equal(planSeatLaunch({ ...input, command: 'claude' }).assistant, 'claude', 'explicit command wins');
     const claude = planSeatLaunch({ ...input, command: 'claude' });
-    check(!claude.args.includes('-a') && !claude.args.includes('check_for_update_on_startup=false'), 'Codex flags reached Claude');
+    check(!claude.args.includes('-a') && !claude.args.includes('--no-daemon') && !claude.args.some(hasUpdateSetting), 'Codex flags reached Claude');
     for (const change of [{ command: 'claude', assistant: 'codex' }, { sessionId: uuid }, { passthrough: ['--sandbox=read-only'] },
       { passthrough: ['--no-daemon'] }, { passthrough: ['--remote=host'] }, { passthrough: ['-c', 'daemon_auto_start=true'] }]) {
       let refused = false; try { planSeatLaunch({ ...input, ...change }); } catch { refused = true; }
@@ -22141,11 +22150,13 @@ async function section221(): Promise<void> {
     equal(started.exit, 0, 'Codex CLI preview: ' + started.stderr);
     const result = JSON.parse(started.stdout) as { command_args: string[]; launch_line: string };
     check(result.command_args.includes('--no-daemon'), 'Codex CLI omitted isolation default');
-    equal(escapedArgv(['codex', ...result.command_args]), escapedArgv(['codex', '--no-daemon', '-c', 'check_for_update_on_startup=false']), 'CLI argv differs from default planner');
+    equal(escapedArgv(['codex', ...result.command_args]), escapedArgv(['codex', '--no-daemon']), 'CLI argv differs from default planner');
     const resumed = cli(['seat', 'start', 'first', '--command', 'codex', '--resume', uuid, '--no-launch']);
     equal(resumed.exit, 0, 'resumed Codex CLI preview: ' + resumed.stderr);
-    equal(escapedArgv((JSON.parse(resumed.stdout) as { command_args: string[] }).command_args),
-      escapedArgv(['resume', uuid, '--no-daemon', '-c', 'check_for_update_on_startup=false']), 'resumed Codex CLI arguments');
+    const resumedArgs = (JSON.parse(resumed.stdout) as { command_args: string[] }).command_args;
+    check(!result.command_args.some(hasUpdateSetting) && !resumedArgs.some(hasUpdateSetting), 'preview changed Codex update checks');
+    equal(escapedArgv(resumedArgs),
+      escapedArgv(['resume', uuid, '--no-daemon']), 'resumed Codex CLI arguments');
     const conflicting = cli(['seat', 'start', 'first', '--command', 'codex', '--assistant', 'claude', '--no-launch']);
     check(conflicting.exit !== 0 && conflicting.stderr.includes('conflicts'), 'CLI command classification conflict');
     const registry = JSON.parse(fs.readFileSync(path.join(lib, '.claude', 'seats', '_registry.json'), 'utf8')) as { seats: { seat_id: string }[] };
@@ -22293,7 +22304,9 @@ async function section223(): Promise<void> {
     equal(record('first').assistant, 'codex', 'menu did not save assistant');
     // The fake logs argv as cmd.exe echoes it on Windows, quoted, and as sh's $* elsewhere (kickoffs/s155 row 5).
     const argv = (...words: string[]) => (process.platform === 'win32' ? words.map((word) => `"${word}"`) : words).join(' ');
-    check(fs.readFileSync(log, 'utf8').includes(argv('--no-daemon', '-c', 'check_for_update_on_startup=false', '-a', 'never', '-s', 'danger-full-access')), 'menu flags did not reach Codex argv');
+    const lastCodex = () => fs.readFileSync(log, 'utf8').split(/\r?\n/).filter(line => line.startsWith('codex ')).at(-1)?.trim() ?? '';
+    equal(lastCodex(), 'codex ' + argv('--no-daemon', '-a', 'never', '-s', 'danger-full-access'), 'menu flags did not reach Codex argv');
+    check(!lastCodex().includes('check_for_update_on_startup'), 'menu flags changed Codex update checks');
     const oldApproval = record('first').approved.codex.plan_id;
     const cancelled = menu(['s1', 'x', 'q', 'q', 'q']);
     check(cancelled.exit === 0 && record('first').approved.codex.plan_id === oldApproval, 'cancelled preview changed flags');
@@ -22304,7 +22317,9 @@ async function section223(): Promise<void> {
     fs.writeFileSync(path.join(lib, '.claude', 'seats', 'first', 'activity.json'), JSON.stringify({ session_id: uuid, assistant: 'codex', conversation_recorded_utc: new Date().toISOString() }));
     equal(cli(['seat', 'dirs', 'first', '--add', bin]).exit, 0, 'menu launch added folder');
     const resumeWithFlags = menu(['1']);
-    check(resumeWithFlags.exit === 0 && resumeWithFlags.stdout.includes('Stored flags for codex:') && fs.readFileSync(log, 'utf8').includes(argv('resume', uuid, '--add-dir', bin, '--no-daemon', '-c', 'check_for_update_on_startup=false', '-a', 'never', '-s', 'danger-full-access')), 'resumed menu launch lost flags');
+    check(resumeWithFlags.exit === 0 && resumeWithFlags.stdout.includes('Stored flags for codex:'), 'resumed menu launch lost flags');
+    equal(lastCodex(), 'codex ' + argv('resume', uuid, '--add-dir', bin, '--no-daemon', '-a', 'never', '-s', 'danger-full-access'), 'resumed menu arguments');
+    check(!lastCodex().includes('check_for_update_on_startup'), 'resumed menu changed Codex update checks');
     fs.writeFileSync(path.join(lib, '.claude', 'seats', 'first', 'activity.json'), JSON.stringify({ session_id: uuid, assistant: 'claude', conversation_recorded_utc: new Date().toISOString() }));
     const cross = menu(['1']);
     check(cross.exit === 0 && cross.stdout.includes("its last conversation was Claude Code's") && cross.stdout.includes('stays resumable there'), 'cross-owner row or launch explanation missing: ' + cross.stdout.slice(-600));
@@ -34806,8 +34821,8 @@ async function section477(): Promise<void> {
     same(seen.row, ['s9', 'posted', null, null], '477: the dashboard calls the same unit posted');
     fs.writeFileSync(attempt, '# s9 attempt 1\n\n## Run\n\n- State: started.\n\n## Progress\n\n');
     seen = read();
-    same(seen.kick, ['Ace (alpha): s9, running now (its attempt page projects/work-alpha/notes/2026-12-01-s9-a1); there is nothing to start.'], '477: a unit with an attempt page and no Outcome is running, never start');
-    same(seen.row, ['s9', 'running', null, 'notes/2026-12-01-s9-a1'], '477: the dashboard calls the same unit running');
+    check(seen.kick.length === 1 && seen.kick[0]!.includes('interrupted') && seen.kick[0]!.includes('projects/work-alpha/notes/2026-12-01-s9-a1'), '477: a free seat means interrupted');
+    same(seen.row, ['s9', 'interrupted', null, 'notes/2026-12-01-s9-a1'], '477: the dashboard agrees');
     check(!f.cli(['needs-you']).stdout.includes('start the seat'), '477: the text form has no start line for a running unit');
     for (const outcome of ['pushed', 'published', 'done', 'parked', 'stopped']) {
       fs.writeFileSync(attempt, `# s9 attempt 1\n\n## Run\n\n- State: started.\n\n## Handback\n\nOutcome: ${outcome}. Pull request 9.\nRan: kickoffs/s9 r1\n`);
@@ -34821,9 +34836,7 @@ async function section477(): Promise<void> {
     const unread = 'projects/work-alpha/notes/2026-12-01-s9-a1 is unreadable: ';
     check(seen.kick.length === 1 && seen.kick[0]!.startsWith(`Ace (alpha): s9, state unknown, because ${unread}`), `477: an attempt page that cannot be read is unknown, by name: ${JSON.stringify(seen.kick)}`);
     same(seen.problems, [], '477: the named unknown item is the whole answer, so the page can still be written with it');
-    // The dashboard keeps its earlier shape for this case (running, with the problem naming the page): meanwhile.ts reads
-    // any other state as a posted Kickoff (dashboard.ts's shortcut comment).
-    same(seen.row, ['s9', 'running', null, 'notes/2026-12-01-s9-a1'], '477: the dashboard never calls the unreadable unit posted');
+    same(seen.row, ['s9', 'unknown', null, 'notes/2026-12-01-s9-a1'], '477: the dashboard never calls the unreadable unit posted');
     check(seen.problem.includes(`${unread}it is not a regular file`), `477: and names the page: ${seen.problem}`);
     fs.rmdirSync(attempt);
     // A link is never followed out of the Hub (where this machine lets the test make one).
@@ -34842,16 +34855,17 @@ async function section477(): Promise<void> {
     const folder = attempt.replace(/-a1\.md$/, '-a2.md').replace('2026-12-01', '2026-12-02');
     fs.mkdirSync(folder);
     seen = read();
-    same(seen.row, ['s9', 'running', null, 'notes/2026-12-01-s9-a1'], '477: the dashboard keeps the real attempt beside a folder named like a newer one');
+    same(seen.row, ['s9', 'interrupted', null, 'notes/2026-12-01-s9-a1'], '477: the dashboard keeps the real attempt beside a folder named like a newer one');
     check(seen.problem.includes('projects/work-alpha/notes/2026-12-02-s9-a2 is unreadable: it is not a regular file'), `477: and names the folder: ${seen.problem}`);
-    same(seen.kick, ['Ace (alpha): s9, state unknown, because projects/work-alpha/notes/2026-12-02-s9-a2 is unreadable: it is not a regular file.'], '477: needs-you names the folder as its newest, unread attempt');
+    check(seen.kick.length === 2 && seen.kick.some(line => line.includes('interrupted') && line.includes('s9-a1')), '477: the unfinished page remains');
+    same(seen.kick.filter(line => line.includes('s9-a2')), ['Ace (alpha): s9, state unknown, because projects/work-alpha/notes/2026-12-02-s9-a2 is unreadable: it is not a regular file.'], '477: needs-you names the folder as its newest, unread attempt');
     // Beside a finished file attempt (the same unit's or another's), the newer folder decides: unknown, never posted or
     // handed back.
     const finished = path.join(path.dirname(attempt), '2026-11-30-s7-a1.md');
     for (const [label, older] of [['s9 handed back', attempt], ['another unit handed back', finished]] as const) {
       fs.writeFileSync(older, '# an attempt\n\n## Handback\n\nOutcome: pushed.\n');
       seen = read();
-      same(seen.row, ['s9', 'running', null, 'notes/2026-12-02-s9-a2'], `477: the dashboard lets the newer folder decide beside ${label}`);
+      same(seen.row, ['s9', 'unknown', null, 'notes/2026-12-02-s9-a2'], `477: the dashboard lets the newer folder decide beside ${label}`);
       check(seen.problem.includes('notes/2026-12-02-s9-a2 is unreadable'), `477: and names it (${label}): ${seen.problem}`);
       check(seen.kick[0]?.includes('state unknown') === true, `477: needs-you says unknown too (${label}): ${JSON.stringify(seen.kick)}`);
       fs.rmSync(older);
@@ -34861,7 +34875,7 @@ async function section477(): Promise<void> {
     const otherFolder = path.join(path.dirname(attempt), '2026-12-03-s10-a1.md');
     fs.mkdirSync(otherFolder);
     seen = read();
-    same([seen.row.slice(0, 2), seen.kick], [['s9', 'posted'], ['Ace (alpha): s9, waiting for you to start the seat and say yes.']], '477: another unit\'s folder leaves s9 posted in both');
+    same([seen.row.slice(0, 2), seen.kick.filter(line => line.includes('s9,'))], [['s9', 'posted'], ['Ace (alpha): s9, waiting for you to start the seat and say yes.']], '477: another unit\'s folder leaves s9 posted in both');
     fs.writeFileSync(attempt, '# s9 attempt 1\n\n## Handback\n\nOutcome: parked.\n');
     seen = read();
     same(seen.row, ['s9', 'handed back', 'parked', 'notes/2026-12-01-s9-a1'], '477: and leaves s9 handed back in the dashboard');

@@ -139,6 +139,38 @@ function regionsOf(lines: string[]): Region[] {
   return regions;
 }
 
+/** A line that starts another block, so it ends a table standing right above it. */
+const BLOCK_START = /^ {0,3}(?:#{1,6}[ \t]|>|[-*+][ \t]|[0-9]+[.)][ \t]|```|~~~|<)/;
+const TABLE_DELIMITER = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+
+/**
+ * WHERE A POINTER MAY STAND (kickoffs/s283 row 1): `at`, or the line after the table `at` falls inside, since a paragraph
+ * between a table's header and its rows leaves those rows without a header. `shown` is the page read through `shownText`,
+ * so a table inside a fence or a comment is no table here.
+ */
+export function outsideTable(shown: (string | null)[], at: number): number {
+  for (let header = 0; header < at && header + 1 < shown.length; header++) {
+    if (!shown[header]?.includes('|') || !shown[header + 1]?.includes('|') || !TABLE_DELIMITER.test(shown[header + 1]!)) continue;
+    let end = header + 2;
+    while (end < shown.length && shown[end]?.trim() && !BLOCK_START.test(shown[end]!)) end++;
+    if (at < end) return end;
+    header = end - 1;
+  }
+  return at;
+}
+
+/**
+ * A HISTORY PAGE'S HEADING FOR WHAT LEFT ONE SECTION (kickoffs/s283 row 2): `From ## <section>`, numbered from 2 when the
+ * page already has that heading, so the reader can be given each one by name.
+ */
+export function historyHeading(section: string, pageLines: string[]): string {
+  const taken = new Set(headings(pageLines).filter((heading) => heading.level === 2).map((heading) => heading.text));
+  const first = `From ## ${section}`;
+  let name = first;
+  for (let n = 2; taken.has(name); n++) name = `${first} (${n})`;
+  return name;
+}
+
 export interface TidyPlan {
   slug: string;
   page: string;
@@ -366,13 +398,14 @@ export function planTidy(workspace: string, options: Options & { items?: string[
   }
 
   // THE PROPOSED PAGE: kept lines in order, each new pointer where its region's first moved block (or old pointer)
-  // stood, a blank line either side, and no run of blank lines a removal made.
+  // stood, or after the table that block was a row of, a blank line either side, and no run of blank lines a removal made.
   const pointers: string[] = [];
   const insertAt = new Map<number, string[]>();
   for (const entry of shortened.values()) {
     const line = pointerLine(date, entry.count, options.slug, notesName, number, entry.region.name, options.note !== null);
     pointers.push(line);
-    insertAt.set(entry.at, [...(insertAt.get(entry.at) ?? []), line]);
+    const at = outsideTable(shown, entry.at);
+    insertAt.set(at, [...(insertAt.get(at) ?? []), line]);
   }
   const out: { text: string; orig: number | null }[] = [];
   for (let i = 0; i <= lines.length; i++) {
@@ -393,10 +426,15 @@ export function planTidy(workspace: string, options: Options & { items?: string[
   const notesLines: string[] = [`# ${title}: tidy ${number}`, '', `Moved from \`${options.page}\` on ${date} by \`deskpost hub tidy\`, word for word.`];
   if (previousLink !== null) notesLines.push('', `Previous history page: [[${previousLink}]]`);
   for (const pointer of replacedPointers) notesLines.push('', `Replaced pointer: ${pointer.line}`);
+  // The whole sections moved below keep their own headings, so an item's heading is named around them.
+  const movedLines = movedSections.flatMap((section) => lines.slice(section.start, section.end));
+  const notesHeadings: string[] = [];
   for (const section of new Set(movedItems.map(item => item.section))) {
     const blocks = movedItems.filter((item) => item.section === section);
     if (!blocks.length) continue;
-    notesLines.push('', `## From ## ${section}`, '');
+    const heading = historyHeading(section, [...notesLines, ...movedLines]);
+    notesHeadings.push(heading);
+    notesLines.push('', `## ${heading}`, '');
     for (const block of blocks) notesLines.push(...lines.slice(block.start, block.end + 1));
   }
   for (const section of movedSections) {
@@ -443,6 +481,7 @@ export function planTidy(workspace: string, options: Options & { items?: string[
     plan_id: planId,
     notes_page_path: notesPath,
     notes_page_file: `collection/${notesPath}`,
+    notes_headings: [...notesHeadings, ...movedSections.map((section) => section.name)],
     tidy_number: number,
     previous_history_page: previousLink,
     moved: movedItems.map((item) => ({ section: item.section, label: entryLabel(item.line), size_bytes: lines.slice(item.start, item.end + 1).reduce((sum, line) => sum + Buffer.byteLength(line, 'utf8') + 1, 0) })),
@@ -718,6 +757,7 @@ function applyTidy(workspace: string, options: Options, plan: TidyPlan, timeoutS
     page_file: `collection/${plan.pagePath}`,
     notes_page_path: plan.notesPath,
     notes_page_file: `collection/${plan.notesPath}`,
+    notes_headings: plan.result['notes_headings']!,
     tidy_number: plan.number,
     plan_id: plan.planId,
     written: true,
@@ -933,9 +973,10 @@ export function planCloseItem(workspace: string, options: CloseOptions, now: Dat
   const eol = oldNotes.includes('\r\n') ? '\r\n' : '\n';
   const title = /^#[ \t]+(.+?)[ \t]*$/m.exec(currentBody)?.[1] ?? options.slug;
   const head = notesExisted ? [] : [`# ${title}: tidy 1`, '', `Moved from \`_project\` on ${date} by \`deskpost hub edit --mode close-item\`, word for word.`];
-  const lastHeading = notesExisted ? [...toLines(oldNotes)].reverse().find((line) => /^##[ \t]/.test(line)) ?? null : null;
+  // Each close has a heading of its own (kickoffs/s283 row 2), so the reader can be given any one close by name.
+  const notesHeading = historyHeading(item.section, toLines(oldNotes));
   const addition = [
-    ...(lastHeading === `## From ## ${item.section}` ? [''] : ['', `## From ## ${item.section}`, '']),
+    '', `## ${notesHeading}`, '',
     ...(replacedPointer !== null ? [`Replaced pointer: ${replacedPointer}`, ''] : []),
     closedFirstLine(block[0]!),
     ...block.slice(1),
@@ -971,6 +1012,7 @@ export function planCloseItem(workspace: string, options: CloseOptions, now: Dat
     item_lines: block.length,
     notes_page_path: notesPath,
     notes_page_existed: notesExisted,
+    notes_heading: notesHeading,
     pointer_change: pointerChange,
     pointer,
     replaced_pointer: replacedPointer,

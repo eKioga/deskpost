@@ -55,7 +55,7 @@ import {
   undoBookMutation,
   type BookMutation,
 } from './mutation.ts';
-import { pageComparisonSha256, sha256OfText } from './sha.ts';
+import { pageComparisonSha256, sha256OfBytes, sha256OfText } from './sha.ts';
 import { writeAtomicText } from './fsx.ts';
 import { changeCounts, fillTimePlaceholders, hasTimePlaceholders, TIME_PLACEHOLDER_NOTE, writeTimeWarning } from './hubedit.ts';
 import { unfilledPlaceholderRefusal } from './collectionpage.ts';
@@ -184,6 +184,7 @@ function captureConflictCopy(workspace: string, copy: ConflictCopyCapture): Writ
     if (!book.isCapture || !book.takesLetters) refuse('The letters Book must accept captured letters before a conflict copy can be filed. Nothing was written.');
     const full = path.join(book.wikiPath, copy.page + '.md');
     lock = enterBookLock(workspace, book.bookRoot, LOCK_TIMEOUT_SECONDS);
+    if (letterReservations(book).has(copy.page)) refuse('The conflict copy name belongs to letter history.');
     // Check before opening a mutation: a different whole page never becomes dirty because we refused it.
     if (fs.existsSync(full) && sha256OfText(readUtf8(full)) !== copy.digest) refuse('The fixed conflict copy page already contains different text. Nothing more was written.');
     const mutation = enterBookMutation({workspace, slug: book.slug, bookRoot: book.bookRoot, reason: 'Capture a saved conflict copy', lock});
@@ -216,6 +217,8 @@ export function linkConflictCopy(workspace: string, filedPage: string, copyPage:
   const lock = enterBookLock(workspace, book.bookRoot, LOCK_TIMEOUT_SECONDS);
   let mutation: BookMutation | null = null, journal: string | null = null;
   try {
+    // An archived original is immutable. The conflict copy carries the reverse link.
+    if (letterAddresses(book).some(row => row.original === filedPage || row.page === filedPage)) return;
     const before = readUtf8(full), existing = noteFrontmatter(before).get('conflict_copy');
     mutation = enterBookMutation({workspace, slug: book.slug, bookRoot: book.bookRoot, reason: 'Link a conflict copy', lock});
     journal = writeBookJournal({workspace, bookRoot: book.bookRoot, operation: 'Link a conflict copy', paths: [full, path.join(book.wikiPath, '_index.md')]}).journalPath;
@@ -356,11 +359,102 @@ function stampLetterCloseProof(text: string, seat: SeatIncarnation): string {
  * A pending letter can be closed once. An answer can link to an already closed letter, and repeat
  * close requires incarnation and text proof. Both mutation paths check eligibility under the lock.
  */
+// Addresses remain stable across tidy and archive. The archive is immutable to letter writers.
+export type LetterAddress = {
+  slug: string; page: string; original: string; sha256: string; delivery: string; sent: boolean;
+};
+
+export function letterLookupFile(book: ShelfBook): string {
+  return path.join(path.dirname(book.wikiPath), '_letter-addresses.json');
+}
+
+export function letterAddresses(book: ShelfBook): LetterAddress[] {
+  if (book.bookRoot !== 'shelf/letters') return [];
+  const file = letterLookupFile(book);
+  if (!fs.existsSync(file)) {
+    const archive = path.resolve(book.wikiPath,'../../_archive');
+    if (fs.existsSync(archive) && fs.readdirSync(archive).some(slug=>/^letters-\d{4}-\d{2}(?:-\d+)?$/.test(slug)))
+      throw new Error('Letter archive address lookup is missing.');
+    return [];
+  }
+  const rows = JSON.parse(readUtf8(file)) as LetterAddress[];
+  const names = new Set<string>(), deliveries = new Set<string>();
+  for (const row of rows) {
+    const deliveryKey = String(row.sent) + ':' + row.delivery;
+    if (row.delivery && deliveries.has(deliveryKey)) throw new Error('Ambiguous archived delivery.');
+    deliveries.add(deliveryKey);
+    if (!/^letters-\d{4}-\d{2}(?:-\d+)?$/.test(row.slug) ||
+        !/^(?:notes|reviewed\/\d{4}-\d{2})\/[a-z0-9][a-z0-9.-]*$/.test(row.page) ||
+        row.original !== 'notes/' + path.posix.basename(row.page) || names.has(row.original) ||
+        !/^[a-f0-9]{64}$/.test(row.sha256) || typeof row.delivery !== 'string' || typeof row.sent !== 'boolean')
+      throw new Error('Invalid or ambiguous letter archive lookup.');
+    names.add(row.original);
+  }
+  // Refuse a reappeared name consistently, including on read and delivery paths.
+  const folders = [book.notesPath];
+  const reviewed = path.join(book.wikiPath,'reviewed');
+  if (fs.existsSync(reviewed)) for (const entry of fs.readdirSync(reviewed,{withFileTypes:true})) {
+    if (entry.isDirectory()) folders.push(path.join(reviewed,entry.name));
+  }
+  for (const folder of folders) if (fs.existsSync(folder)) for (const file of fs.readdirSync(folder)) {
+    if (file.endsWith('.md') && names.has('notes/' + file.slice(0,-3)))
+      throw new Error('Ambiguous active and archived letter: ' + file);
+  }
+  return rows;
+}
+
+export function archiveOpenCommand(slug: string): string {
+  return 'deskpost desk open book ' + slug + ' --location shelf --shelf archive';
+}
+
+export function archivedLetter(book: ShelfBook, row: LetterAddress): ShelfNoteRow {
+  const file = path.resolve(book.wikiPath, '../../_archive', row.slug, 'wiki', row.page + '.md');
+  if (sha256OfBytes(fs.readFileSync(file)) !== row.sha256) throw new Error('Archived letter differs from its reservation.');
+  const note = parseShelfNote(path.basename(file), file, readUtf8(file));
+  if (note.review !== 'done' || (noteFrontmatter(readUtf8(file)).get('delivery_id') ?? '') !== row.delivery ||
+      row.sent !== (!note.fromLibraryId || note.fromLibraryId === note.localLibraryId))
+    throw new Error('Archived letter identity differs from its reservation.');
+  return { ...note, page: row.page };
+}
+
+export function letterReservations(book: ShelfBook): Set<string> {
+  const names = new Set(letterAddresses(book).map(row => row.original));
+  if (book.bookRoot === 'shelf/letters') {
+    for (const file of listFilesRecursive(path.join(book.wikiPath, 'reviewed'))) {
+      if (/\.md$/i.test(file)) names.add('notes/' + path.basename(file).replace(/\.md$/i, ''));
+    }
+  }
+  return names;
+}
+
+function historicalLetter(book: ShelfBook, page: string, seat: SeatIncarnation, routing = false): ShelfNoteRow | undefined {
+  const row = letterAddresses(book).find(item => item.original === page || item.page === page);
+  if (row) {
+    const workspace = path.resolve(book.wikiPath, '../../..');
+    if (!deskEntriesForSeat(stateDirectory(workspace), seat.seat, 'books').includes('shelf/_archive/' + row.slug))
+      refuse('The destination Book is closed. Run ' + archiveOpenCommand(row.slug));
+    if (routing) refuse('An archived letter cannot be routed. Nothing was captured.');
+    return archivedLetter(book, row);
+  }
+  const files = listFilesRecursive(path.join(book.wikiPath, 'reviewed')).filter(file =>
+    path.basename(file) === path.posix.basename(page) + '.md' &&
+    (page.startsWith('notes/') || file === path.join(book.wikiPath, page + '.md')));
+  if (files.length > 1 || (files.length && page.startsWith('notes/') &&
+      fs.existsSync(path.join(book.wikiPath,page + '.md'))))
+    refuse('Ambiguous historical letter address. Nothing was changed.');
+  if (files.length === 1) {
+    const file = files[0]!;
+    const note = parseShelfNote(path.basename(file), file, readUtf8(file));
+    if (note.review === 'done') return { ...note, page };
+  }
+  return undefined;
+}
+
 function closableLetter(book: ShelfBook, page: string, seat: SeatIncarnation, flag: '--answers' | '--routes' | 'letters close', allowOwnClose = false): ShelfNoteRow {
   const act = flag === '--answers' ? 'answer' : flag === '--routes' ? 'route' : 'close';
   // `letters close` WRITES NO NOTE (kickoffs/s108 ruling 2), so its refusals say nothing was closed.
   const nothing = flag === 'letters close' ? 'Nothing was closed.' : 'Nothing was captured.';
-  const note = shelfNotes(book).find((row) => row.page === page);
+  const note = historicalLetter(book, page, seat, flag === '--routes') ?? shelfNotes(book).find((row) => row.page === page);
   if (!note) refuse(`${flag} names ${page}, and Book '${book.slug}' has no such note. ${nothing}`);
   if (note.malformed.length) {
     refuse(
@@ -873,7 +967,7 @@ export function captureVerb(
     let answersDeliveryId = '';
     if (given('answers')) {
       if (!book.takesLetters) refuseNoLetters('--answers');
-      if (!/^notes\/[^/]+$/.test(answers)) refuse('--answers must name a letter of this Book as notes/<page>, for example notes/2026-10-07-a-question. Nothing was captured.');
+      if (!/^(?:notes|reviewed\/\d{4}-\d{2})\/[^/]+$/.test(answers)) refuse('--answers must name a letter of this Book as notes/<page>, for example notes/2026-10-07-a-question. Nothing was captured.');
       if (!fromSeat) refuse(`--answers names a letter, so it needs a seat. ${seatState.message ?? ''} Nothing was captured.`.replace(/ +/g, ' '));
       assertShelfBookOpen(workspace, slug, 'answering one of its letters with --answers', fromSeat);
       const view = readSeatIdentityView(stateDirectory(workspace));
@@ -955,7 +1049,8 @@ export function captureVerb(
     // A body that already leads with its own H1 keeps it, so that heading -- not --title -- is what
     // the page, the reader map, the validated reader and triage's -MatchText all call this note.
     const literal = filing !== null || routed !== null || internal.literal === true;
-    const normalisedBody = (routed ? routedBody(routed, routes, fromSeat, originSeat, fillTimePlaceholders(body, now)) : body).replace(/\s+$/, '');
+    const suppliedBody = routed ? fillTimePlaceholders(body, now) : body;
+    const normalisedBody = (routed ? routedBody(routed, routes, fromSeat, originSeat, suppliedBody) : body).replace(/\s+$/, '');
     // A BODY THAT OPENS WITH `---` WOULD BE MERGED INTO THE SERVER'S FRONTMATTER (probe S5), so a letter to another
     // Library is refused before anything is written.
     if (remote !== null && /^---[ \t]*\r?\n/.test(body)) {
@@ -964,11 +1059,13 @@ export function captureVerb(
     const deliveryId = remote !== null ? newDeliveryId(remote.from_library_id) : '';
     const heading = /^#[ \t]+(.+?)[ \t]*$/m.exec(normalisedBody);
     const keepsOwnHeading = heading !== null && heading.index === 0 && /[a-zA-Z0-9]/.test(heading[1]!);
-    if (!keepsOwnHeading && !title) refuse('Title is required: the body has no leading H1 to name the note, so pass --title.');
+    const routedTitle = routed && !title ? /^#[ \t]+([^\r\n]+)[ \t]*\r?$/m.exec(suppliedBody) : null;
+    const usesRoutedHeading = routedTitle?.index === 0 && routedTitle[1]!.trim().length > 0;
+    if (!keepsOwnHeading && !usesRoutedHeading && !title) refuse('Title is required: the body has no leading H1 to name the note, so pass --title.');
     if (filing === null && keepsOwnHeading && normalisedBody.length === heading[0].length) {
       refuse(`The note body holds only its heading '${heading[1]!.trim()}', so it has no text: nothing was captured. On Windows the deskpost launcher ends --body at its first line break; write the text to a file and pass --content-path <file>.`);
     }
-    const givenTitle = keepsOwnHeading ? heading![1]!.trim() : title;
+    const givenTitle = keepsOwnHeading ? heading![1]!.trim() : usesRoutedHeading ? routedTitle![1]!.trim() : title;
     const pageTitle = literal ? givenTitle : fillTimePlaceholders(givenTitle, now);
     const noteSlug = convertToNoteSlug(pageTitle);
     // SAID, NOT SILENT (S67, deskpost-prompts-dev's Report): a --title the body's H1 replaced is named in the result.
@@ -985,6 +1082,7 @@ export function captureVerb(
     // read afresh at each selection, so the one under the Book's lock sees a record written since the preview.
     const selectNoteFile = (): { name: string; full: string; page: string } => {
       const reserved = reservedPages(workspace, book.slug);
+      for (const page of letterReservations(book)) reserved.add(page);
       if (requireNoteFile) {
         if (!/^[a-z0-9][a-z0-9.-]*\.md$/.test(requireNoteFile)) refuse('RequireNoteFile must be a lowercase Markdown file name.');
         const pinned = path.join(book.notesPath, requireNoteFile);
@@ -1024,7 +1122,7 @@ export function captureVerb(
         : 'The page name uses the local date. The captured field records the instant in UTC.',
       page: selected.page,
       note_title: pageTitle,
-      title_source: keepsOwnHeading ? 'body H1' : '--title',
+      title_source: keepsOwnHeading || usesRoutedHeading ? 'body H1' : '--title',
       ...(titleNote !== null ? { title_note: titleNote } : {}),
       body_characters: body.length,
       ...(bodyWarning !== null ? { body_warning: bodyWarning } : {}),
@@ -1052,7 +1150,7 @@ export function captureVerb(
         (supersedes
           ? `It also closes ${supersedes} (review: done, reviewed:, superseded_by:), journalled with the new note. Nothing is removed.`
           : answers
-            ? shelfNotes(book).find(row => row.page === answers)?.review === 'done'
+            ? closableLetter(book, answers, self!, '--answers').review === 'done'
               ? `It links to ${answers}, which is already closed and is left unchanged; nothing is removed.`
               : `It also closes ${answers} (review: done, reviewed:, answered_by:), journalled with the new note. Nothing is removed.`
             : routes
@@ -1246,7 +1344,7 @@ export function captureVerb(
         const already = letterWithDeliveryId(book, filing.deliveryId, false);
         if (already !== null) {
           plan['status'] = 'already-filed';
-          plan['note_page'] = `${book.bookRoot}/wiki/${already.page}`;
+          plan['note_page'] = path.relative(workspace,already.fullPath).split(path.sep).join('/').replace(/\.md$/i,'');
           plan['page'] = already.page;
           return { refusal: null, value: plan };
         }
@@ -1275,7 +1373,7 @@ export function captureVerb(
         workspace,
         bookRoot: book.bookRoot,
         operation: `Capture note ${selected.name}`,
-        paths: [selected.full, mapPath, ...(older ? [older.fullPath] : []), ...(answered ? [answered.fullPath] : []), ...(routedAgain ? [routedAgain.fullPath] : []), ...(askerCopy ? [askerCopy.fullPath] : [])],
+        paths: [selected.full, mapPath, ...(older ? [older.fullPath] : []), ...(answered && answered.review !== 'done' ? [answered.fullPath] : []), ...(routedAgain ? [routedAgain.fullPath] : []), ...(askerCopy && askerCopy.review !== 'done' ? [askerCopy.fullPath] : [])],
       }).journalPath;
 
       // Both publication routes refuse collisions, so a name race cannot replace another note.
@@ -1483,7 +1581,7 @@ export function lettersCloseVerb(argv: string[], workspace: string): WriterResul
       refuse('deskpost letters close does not take --seat: the closing seat is resolved from this session\'s binding or launcher, never typed, so no shell can close another seat\'s letter. Nothing was closed.');
     }
     const page = (parsed.positional[0] ?? '').trim().replace(/\\/g, '/').replace(/\.md$/i, '');
-    if (!/^notes\/[^/]+$/.test(page)) {
+    if (!/^(?:notes|reviewed\/\d{4}-\d{2})\/[^/]+$/.test(page)) {
       refuse('deskpost letters close names one letter as notes/<page>, for example deskpost letters close notes/2026-10-09-a-question --note "answered by message". Nothing was closed.');
     }
     const given = parsed.options.has('note') || parsed.flags.has('note');
@@ -1536,6 +1634,7 @@ export function lettersCloseVerb(argv: string[], workspace: string): WriterResul
     let mutation: BookMutation | null = null;
     let pendingCount = 0;
     let manifestSummary = '';
+    let trimJournal = false;
     try {
       lock = enterBookLock(workspace, book.bookRoot, LOCK_TIMEOUT_SECONDS);
       // AGAIN UNDER THE LOCK: still pending, still unlinked, still this seat's.
@@ -1550,14 +1649,17 @@ export function lettersCloseVerb(argv: string[], workspace: string): WriterResul
       if (!/^review: done/m.test(closed)) refuse(`${letter.page} has no review field to close.`);
       writeAtomicText(letter.fullPath, closed);
       pendingCount = updateShelfNoteIndex(book).pendingCount;
-      manifestSummary = completeBookMutation(mutation).summary;
+      const completion = completeBookMutation(mutation);
+      manifestSummary = completion.summary;
       mutation = null;
+      trimJournal = completion.status === 'committed';
     } catch (error) {
       const failure = (error as Error).message;
       const rollback = runRollback(journalPath);
       settle(mutation, rollback);
       return { refusal: `The letter was not closed. ${failure}. Rollback: ${rollback}.`, value: null };
     } finally {
+      if (trimJournal && journalPath !== null) trimCommittedCaptureJournal(journalPath, mapPath);
       exitBookLock(lock);
     }
 
@@ -1641,6 +1743,15 @@ export function lettersListVerb(argv: string[], workspace: string): WriterResult
     if (closed) {
       const archived = path.join(book.wikiPath, 'reviewed');
       const rows = [...shelfNotes(book)];
+      const open = deskEntriesForSeat(stateDirectory(workspace), seat, 'books');
+      const history = new Set<string>();
+      for (const item of letterAddresses(book)) {
+        if (!open.includes('shelf/_archive/' + item.slug)) history.add(archiveOpenCommand(item.slug));
+        else {
+          try { rows.push(archivedLetter(book, item)); }
+          catch { history.add('Unreadable archived letter in ' + item.slug); }
+        }
+      }
       if (fs.existsSync(archived)) {
         for (const file of listFilesRecursive(archived)) {
           const page = path.relative(book.wikiPath, file).replace(/\\/g, '/').replace(/\.md$/i, '');
@@ -1658,7 +1769,8 @@ export function lettersListVerb(argv: string[], workspace: string): WriterResult
         ? [`${letters.length} closed letters for seat '${seat}', newest first:`,
           ...letters.map(letter => `  ${letter.reviewed ?? 'unknown'}  from ${letter.from ?? 'no seat'}: ${letter.title}${letter.closed_note ? ` (${letter.closed_note})` : ''}\n    ${letter.page}`)].join('\n')
         : `No closed letters for seat '${seat}'.`;
-      return { refusal: null, text, value: { schema: LIBRARY_OUTPUT_SCHEMA, operation: 'Closed letters for this seat',
+      return { refusal: null, text: [text,...history].join('\n'), value: { schema: LIBRARY_OUTPUT_SCHEMA, operation: 'Closed letters for this seat',
+        ...(history.size ? {history_unavailable:[...history]} : {}),
         seat, book: book.bookRoot, count: letters.length, letters, shared_library_write: false } };
     }
     const postbox = checkBeforeReading(workspace);
@@ -1678,7 +1790,7 @@ export function lettersListVerb(argv: string[], workspace: string): WriterResult
             : `answer with a new letter --for ${asker.seat}, or close it with triage`);
         return { page: row.page, from: row.fromSeat, captured: row.captured, title: row.title, go: go !== null, go_typed: go?.typed ?? null,
           for_seat: row.forSeat, delivery_id: noteFrontmatter(content).get('delivery_id') ?? null,
-          read_route: { tool: 'read_open_book_page', book: LETTERS_BOOK, page: row.page },
+          read_route: { tool: 'read_open_book_page', book: LETTERS_BOOK, page: row.page, place: 'shelf' },
           ...(reopened ? { reopened: true, asker: asker?.seat || null } : {}) };
       });
     const value: Record<string, PsJsonValue> = {
@@ -1699,7 +1811,7 @@ export function lettersListVerb(argv: string[], workspace: string): WriterResult
             return [`  ${letter.captured}  from ${letter.from ?? 'no seat'}${card ? ` (${card})` : ''}: ${letter.title}${letter.reopened
             ? `  [reopened: ${reopenedRemedies.get(letter.page)}]`
             : letter.go ? "  [the reader's go is recorded]" : ''}`, `    ${letter.page}`,
-            `    Read with read_open_book_page: Book letters, page ${letter.page}.`];
+            `    Read with read_open_book_page: slug letters, page ${letter.page}, place shelf.`];
           })].join('\n')
       : `No open letters for seat '${seat}'.`;
     const postboxLine = postbox === null ? '' : postbox.checked
@@ -1920,6 +2032,7 @@ export function reportsVerb(action: 'amend' | 'withdraw', argv: string[], worksp
     let mutation: BookMutation | null = null;
     let pendingCount = 0;
     let manifestSummary = '';
+    let trimJournal = false;
     let count = 0;
     try {
       lock = enterBookLock(workspace, book.bookRoot, LOCK_TIMEOUT_SECONDS);
@@ -1948,14 +2061,17 @@ export function reportsVerb(action: 'amend' | 'withdraw', argv: string[], worksp
       // SELF-TEST ONLY: a fault between the Report and its map, which the journal must roll back whole.
       if ((process.env['LIBRARY_REPORTS_FAULT'] ?? '') === 'after-note') throw new Error('LIBRARY_REPORTS_FAULT stopped the write after the Report and before the map');
       pendingCount = updateShelfNoteIndex(book).pendingCount;
-      manifestSummary = completeBookMutation(mutation).summary;
+      const completion = completeBookMutation(mutation);
+      manifestSummary = completion.summary;
       mutation = null;
+      trimJournal = completion.status === 'committed';
     } catch (error) {
       const failure = (error as Error).message;
       const rollback = runRollback(journalPath);
       settle(mutation, rollback);
       return { refusal: `The Report was not ${action === 'amend' ? 'amended' : 'withdrawn'}. ${failure.replace(/\.$/, '')}. Rollback: ${rollback}.`, value: null };
     } finally {
+      if (trimJournal && journalPath !== null) trimCommittedCaptureJournal(journalPath, mapPath);
       exitBookLock(lock);
     }
 
@@ -3245,10 +3361,18 @@ export function captureOutcomeLetter(workspace: string, record: IntentRecord, lo
   const sent = record.direction === 'outgoing';
   const found = deliveryNote(book,record.delivery_id,sent);
   if (!reserved || (!/^notes\/[a-z0-9][a-z0-9.-]*$/.test(reserved) && found === null)) throw new Error('The outcome intent has no safe letter page.');
+
+  if (!found && letterReservations(book).has(reserved)) throw new Error('The outcome address is reserved by letter history.');
   const file = found?.fullPath ?? path.join(book.wikiPath,reserved+'.md');
   const ours = noteAtReservedPath(file,found?.page ?? reserved,record.delivery_id);
   const text = record.payload['page_text'];
   if(typeof text!=='string') throw new Error('The outcome intent has no letter text.');
+  if (found && !found.fullPath.startsWith(book.wikiPath + path.sep)) {
+    const existing = readUtf8(file);
+    const body = (s:string) => s.replace(/\r\n/g,'\n').replace(/^---\n[\s\S]*?\n---\n/,'');
+    if (ours !== 'ours' || body(existing) !== body(text)) throw new Error('Archived outcome conflicts with the saved intent.');
+    return 'archived outcome ' + found.page;
+  }
   const stray = strayControlRefusal(text, 'outcome letter');
   if (stray !== null) throw new Error(stray);
   const mutation=enterBookMutation({workspace,slug:'letters',bookRoot:book.bookRoot,reason:'Outcome letter '+record.delivery_id,lock});
@@ -3268,6 +3392,7 @@ export function outcomeLetterPage(workspace: string, title: string, lock: BookLo
   if(!lock) throw new Error('Allocating an outcome letter needs the held letters lock.');
   const book=getShelfBook(workspace,'letters');
   const reserved=reservedPages(workspace,'letters');
+  for (const page of letterReservations(book)) reserved.add(page);
   const base=`notes/${localDate()}-${convertToNoteSlug(title)}`;
   let page=base;let suffix=1;
   while(fs.existsSync(path.join(book.wikiPath,page+'.md'))||reserved.has(page))page=base+'-'+(++suffix);
@@ -3299,6 +3424,9 @@ export function applyOutcomeEffect(workspace: string, record: IntentRecord, lock
     status='closed';
     for(const [key,value] of Object.entries({review:'done',reviewed:new Date().toISOString().replace(/\.\d{3}Z$/,'Z'),outcome:fields.get('outcome')!,outcome_gen:String(gen),answered_by:letter.page}))reportAfter=setNoteField(reportAfter,key,value);
   }
+  // A pending intent normally reserves the page and prevents a move. Never acknowledge a lost effect.
+  if (letterAfter !== letterBefore && !letter.fullPath.startsWith(letters.wikiPath + path.sep))
+    throw new Error('The outcome would change an immutable archived letter. Keep the intent pending for recovery.');
   const reportLock=locks.get('reports');const letterLock=locks.get('letters');
   if(!reportLock||!letterLock)throw new Error('The outcome effect needs reports then letters locked.');
   const mutations: BookMutation[]=[];const journals:string[]=[];

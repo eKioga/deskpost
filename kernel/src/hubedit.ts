@@ -102,10 +102,10 @@ export function pageLimitBytes(pagePath: string): number {
 export const SECTION_SIZE_THRESHOLD = 12000;
 export const ENTRY_SIZE_THRESHOLD = 1200;
 
-export const EDIT_MODES = ['AddSection', 'AppendSection', 'RemoveSection', 'RemovePage', 'ReplaceSection', 'ReplaceBody', 'CheckItem', 'ReplaceItem', 'InsertItem', 'CloseItem'] as const;
+export const EDIT_MODES = ['AddSection', 'AppendSection', 'RemoveSection', 'RemovePage', 'ReplaceSection', 'ReplaceBody', 'CheckItem', 'ReplaceItem', 'RemoveItem', 'ReplaceCell', 'InsertItem', 'CloseItem'] as const;
 export type EditMode = (typeof EDIT_MODES)[number];
 const SECTION_MODES: EditMode[] = ['AddSection', 'AppendSection', 'RemoveSection', 'ReplaceSection'];
-const ITEM_MODES: EditMode[] = ['CheckItem', 'ReplaceItem', 'InsertItem'];
+const ITEM_MODES: EditMode[] = ['CheckItem', 'ReplaceItem', 'RemoveItem', 'ReplaceCell', 'InsertItem'];
 
 // --- body editing: pure text ------------------------------------------------------------------------
 
@@ -650,9 +650,59 @@ function assertDistinctReplacement(lines: string[], target: Block, replacement: 
   if (identical) refuse('replace-item would duplicate a sibling in the same section. Nothing was written.');
 }
 
+/** A line boundary in the original body, including any line ending on the preceding line. */
+function originalLineOffset(body: string, index: number): number {
+  if (index === 0) return 0;
+  const ending = [...body.matchAll(/\r\n|\r|\n/g)][index - 1];
+  return ending ? ending.index + ending[0].length : body.length;
+}
+
+function tableCells(line: string): Span[] {
+  const pipes = [...line.matchAll(/(?<!\\)(?:\\\\)*\|/g)].map(match => match.index + match[0].length - 1);
+  if (line.slice(pipes.at(-1)! + 1).trim()) pipes.push(line.length);
+  return pipes.slice(1).map((end, index) => ({ start: pipes[index]! + 1, end }));
+}
+
+function tableHeaders(lines: string[], row: number): string[] {
+  let first = row;
+  while (first > 0 && isTableLine(lines[first - 1]!)) first--;
+  const divider = lines[first + 1] ?? '';
+  const dividers = isTableLine(divider) ? tableCells(divider) : [];
+  const header = lines[first]!;
+  const names = tableCells(header).map(({ start, end }) => header.slice(start, end).trim());
+  if (row <= first + 1 || !dividers.length || names.length !== dividers.length ||
+      !dividers.every(({ start, end }) => /^:?-+:?$/.test(divider.slice(start, end).trim()))) {
+    refuse('Select a data row under a Markdown table header and separator. Nothing was written.');
+  }
+  return names;
+}
+
+function replaceTableCell(lines: string[], row: number, column: string, content: string): string {
+  if (/[\r\n]/.test(content)) refuse('replace-cell needs one line of content. Nothing was written.');
+  const line = lines[row]!;
+  if (!isTableLine(line)) refuse('replace-cell selects a Markdown table data row. Nothing was written.');
+  const names = tableHeaders(lines, row);
+  const cells = tableCells(line);
+  if (cells.length !== names.length) refuse('The table row and its header have different cell counts. Nothing was written.');
+  const indexes = names.flatMap((name, index) => name === column ? [index] : []);
+  if (indexes.length !== 1) refuse("The column '" + column + "' must name exactly one header. Nothing was written.");
+  const { start, end } = cells[indexes[0]!]!;
+  const oldCell = line.slice(start, end);
+  const leading = /^[ \t]*/.exec(oldCell)![0];
+  const escaped = content.trim().replace(/(\\*)\|/g, (_, slashes: string) => slashes + slashes + '\\|');
+  // A backslash next to the closing pipe would turn it into part of this cell.
+  const trailing = /[ \t]*$/.exec(oldCell.slice(leading.length))![0] ||
+    (end < line.length && escaped.endsWith('\\') ? ' ' : '');
+  // Without a closing pipe, an empty last cell would look like the previous cell's trailing delimiter.
+  const suffix = end === line.length && !escaped ? '|' : line.slice(end);
+  return line.slice(0, start) + leading + escaped + trailing + suffix;
+}
+
 interface ItemSelection {
   occurrence?: number;
   batch?: boolean;
+  before?: string;
+  column?: string;
 }
 
 /** `New-ProjectBodyRaw`. */
@@ -664,7 +714,7 @@ function newProjectBodyRaw(currentBody: string, mode: EditMode, section: string,
     if (!isBlank(matchText)) refuse('remove-section takes no --match-text.');
     if (section === 'Purpose' || section === 'Now' || section === 'Next') refuse(`Section '${section}' is structural and cannot be removed.`);
   }
-  if (!['ReplaceBody', 'CheckItem', 'RemoveSection'].includes(mode) && addition.length === 0) refuse('The supplied content is empty.');
+  if (!['ReplaceBody', 'CheckItem', 'RemoveSection', 'RemoveItem', 'ReplaceCell'].includes(mode) && addition.length === 0) refuse('The supplied content is empty.');
   // THE CONTENT IS THE SECTION'S BODY ONLY (S85 row 3, ruling 3, backlog Row E). Content that repeats its own heading
   // was refused as "appears more than once on this page", which blamed the page for the content's mistake. It is
   // refused by name before the page is built, and never stripped: the tool does not guess what the writer meant.
@@ -713,6 +763,18 @@ function newProjectBodyRaw(currentBody: string, mode: EditMode, section: string,
       return prefix + (prefix.endsWith('\n') || prefix.endsWith('\r') ? '' : eol) + inserted + currentBody.slice(offset);
     }
     if (mode === 'CheckItem') return checkBodyItems(currentBody, [block], !uncheck);
+    if (mode === 'RemoveItem') {
+      const first = lines[block.start]!;
+      if (isTableLine(first)) tableHeaders(lines, block.start);
+      else if (!isListLine(first)) refuse('remove-item needs a list item or a table data row. Nothing was written.');
+      return currentBody.slice(0, originalLineOffset(currentBody, block.start)) +
+        currentBody.slice(originalLineOffset(currentBody, block.end + 1));
+    }
+    if (mode === 'ReplaceCell') {
+      const row = replaceTableCell(lines, block.start, selection?.column ?? '', content);
+      const offset = originalLineOffset(currentBody, block.start);
+      return currentBody.slice(0, offset) + row + currentBody.slice(offset + lines[block.start]!.length);
+    }
     const replacement = replacementItemLines(lines[block.start]!, addition);
     if (!selection?.batch) assertDistinctReplacement(lines, block, replacement);
     return joinLines([...lines.slice(0, block.start), ...replacement, ...lines.slice(block.end + 1)]);
@@ -726,6 +788,30 @@ function newProjectBodyRaw(currentBody: string, mode: EditMode, section: string,
   const span = sectionSpan(lines, section);
   if (mode === 'AddSection') {
     if (span !== null) refuse(`Section '${section}' already exists; use append-section or replace-section.`);
+    if (selection?.before !== undefined) {
+      const anchor = sectionSpan(lines, selection.before);
+      if (anchor === null) refuse("Section '" + selection.before + "' was not found. Nothing was written.");
+      const offset = originalLineOffset(currentBody, anchor.start);
+      const ending = /\r\n|\r|\n/.exec(currentBody.slice(offset))?.[0] ?? '\n';
+      const inserted = ['## ' + section, '', ...addition, '', ''];
+      const open = scanShown(inserted).open;
+      if (open !== null) {
+        const cause = open.kind === 'fence' ? 'code fence' : 'HTML comment';
+        refuse('Close the open ' + cause + ' in the new section before adding it above another section. Nothing was written.');
+      }
+      const proposed = currentBody.slice(0, offset) + inserted.join(ending) + currentBody.slice(offset);
+      const expected = headings(lines).flatMap(heading => {
+        if (heading.index < anchor.start) return [heading];
+        const moved = { ...heading, index: heading.index + inserted.length - 1 };
+        return heading.index === anchor.start ? [{ index: anchor.start, level: 2, text: section }, moved] : [moved];
+      });
+      const actual = headings(toLines(proposed));
+      if (actual.length !== expected.length || expected.some((heading, index) =>
+        actual[index]!.index !== heading.index || actual[index]!.level !== heading.level || actual[index]!.text !== heading.text)) {
+        refuse('The insertion would hide or change an existing heading or expose an extra heading. Nothing was written.');
+      }
+      return proposed;
+    }
     const kept = removeTrailingBlank(lines);
     const result: string[] = [];
     if (kept.length) result.push(...kept, '');
@@ -812,18 +898,18 @@ function checkBodyItems(body: string, blocks: Block[], checked: boolean): string
 /** Column-zero list entries in Now each carry a status. */
 function assertNowStructure(currentBody: string, proposedBody: string, mode: EditMode, section: string, content: string, matchText: string, occurrence?: number): void {
   if (mode === 'CheckItem') return;
-  if (!['AppendSection', 'AddSection', 'ReplaceSection', 'ReplaceBody', 'ReplaceItem', 'InsertItem'].includes(mode)) return;
+  if (!['AppendSection', 'AddSection', 'ReplaceSection', 'ReplaceBody', ...ITEM_MODES].includes(mode)) return;
   const proposedLines = toLines(proposedBody);
   const proposedSpan = sectionSpan(proposedLines, 'Now');
   if (proposedSpan === null) return;
   let targetsNow = mode === 'ReplaceBody' || section === 'Now';
-  if ((mode === 'ReplaceItem' || mode === 'InsertItem') && !targetsNow) {
+  if (ITEM_MODES.includes(mode) && !targetsNow) {
     const currentLines = toLines(currentBody);
     const currentSpan = sectionSpan(currentLines, 'Now');
     if (currentSpan !== null) targetsNow = sectionText(currentLines, currentSpan) !== sectionText(proposedLines, proposedSpan);
   }
   if (!targetsNow) return;
-  if (mode !== 'ReplaceBody') {
+  if (!['ReplaceBody', 'RemoveItem', 'ReplaceCell'].includes(mode)) {
     let contentLines = removeTrailingBlank(toLines(content));
     if (mode === 'ReplaceItem' || mode === 'InsertItem') {
       const currentLines = toLines(currentBody);
@@ -1192,6 +1278,8 @@ const MODE_WORDS: Record<string, EditMode> = {
   'replace-body': 'ReplaceBody',
   'check-item': 'CheckItem',
   'replace-item': 'ReplaceItem',
+  'remove-item': 'RemoveItem',
+  'replace-cell': 'ReplaceCell',
   'insert-item': 'InsertItem',
   'close-item': 'CloseItem',
 };
@@ -1220,12 +1308,18 @@ async function hubEditUnwarned(argv: string[], workspace: string, loadedContent:
   // refusal names `<slug>`, not the PowerShell parameter. The oracle's order is kept: a blank slug, then the mode.
   const { slug, problem: slugProblem } = hubSlug(parsed.positional[0] ?? '');
   const modeWord = parsed.options.get('mode') ?? '';
+  const requestedMode = MODE_WORDS[modeWord] ?? EDIT_MODES.find(name => name.toLowerCase() === modeWord.toLowerCase());
+  const before = parsed.options.get('before')?.trim();
+  const column = parsed.options.get('column')?.trim();
+  if (before !== undefined && requestedMode !== 'AddSection') refuse('--before is for add-section only.');
+  if (before !== undefined && !before) refuse('--before needs the existing level-two heading text.');
+  if (column !== undefined && requestedMode !== 'ReplaceCell') refuse('--column is for replace-cell only.');
+  if (requestedMode === 'ReplaceCell' && !column) refuse('replace-cell needs --column <header>.');
   const occurrenceText = parsed.options.get('occurrence');
   let occurrence: number | undefined;
   if (occurrenceText !== undefined) {
-    const occurrenceMode = MODE_WORDS[modeWord] ?? EDIT_MODES.find(name => name.toLowerCase() === modeWord.toLowerCase());
-    if (occurrenceMode !== 'CheckItem' && occurrenceMode !== 'ReplaceItem') {
-      refuse('--occurrence is for check-item and replace-item only.');
+    if (requestedMode !== 'CheckItem' && requestedMode !== 'ReplaceItem' && requestedMode !== 'RemoveItem') {
+      refuse('--occurrence is for check-item, replace-item and remove-item only.');
     }
     occurrence = Number(occurrenceText);
     if (!/^\d+$/.test(occurrenceText) || !Number.isSafeInteger(occurrence) || occurrence < 1) {
@@ -1307,7 +1401,7 @@ async function hubEditUnwarned(argv: string[], workspace: string, loadedContent:
     // THE PLAN ID IT CHECKED (kickoffs/s159 row 5), as the edit modes name `approved_sha256`: `plan_id` is the filled text's.
     return { ...(written as Record<string, PsJsonValue>), ...(newPage.planId ? { approved_plan_id: newPage.planId } : {}), time_placeholders_filled: true };
   }
-  const mode = MODE_WORDS[modeWord] ?? EDIT_MODES.find((name) => name.toLowerCase() === modeWord.toLowerCase());
+  const mode = requestedMode;
   if (mode === undefined) {
     refuse(`library hub edit has no mode '${modeWord}'. It has: ${Object.keys(MODE_WORDS).join(', ')}, new-page.`);
   }
@@ -1408,11 +1502,13 @@ async function hubEditUnwarned(argv: string[], workspace: string, loadedContent:
   if (ITEM_MODES.includes(mode) && isBlank(matchText)) {
     refuse(`${cliMode} requires ${mode === 'InsertItem' ? '--after' : '--match-text'}: text appearing in exactly one item, matched case-sensitively. --section is optional and narrows the search.`);
   }
-  const usedContent = !isBlank(content);
+  const usedContent = mode === 'ReplaceCell' ? contentGiven : !isBlank(content);
   const usedContentPath = !isBlank(contentPath);
   let contentFull = '';
   if (mode === 'CheckItem') {
     if (usedContent || usedContentPath) refuse('check-item changes only the checkbox marker; it takes no content.');
+  } else if (mode === 'RemoveItem') {
+    if (contentGiven || contentPathGiven) refuse('remove-item takes no content.');
   } else if (mode !== 'RemoveSection' && !removingPage && usedContent === usedContentPath) {
     refuse('Supply exactly one of --content or --content-path.');
   }
@@ -1421,6 +1517,7 @@ async function hubEditUnwarned(argv: string[], workspace: string, loadedContent:
     if (!fs.existsSync(contentFull) || !fs.statSync(contentFull).isFile()) refuse(`--content-path '${contentPath}' is not a file (resolved to ${contentFull}).`);
     try {
       content = new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(contentFull));
+      if (mode === 'ReplaceCell') content = content.replace(/(?:\r\n|\r|\n)$/, '');
     } catch (error) {
       refuse(`--content-path '${contentPath}' (resolved to ${contentFull}) is not valid UTF-8: ${(error as Error).message}`);
     }
@@ -1461,7 +1558,7 @@ async function hubEditUnwarned(argv: string[], workspace: string, loadedContent:
     );
   }
 
-  const isReplacing = ['RemovePage', 'RemoveSection', 'ReplaceSection', 'ReplaceBody', 'ReplaceItem'].includes(mode);
+  const isReplacing = ['RemovePage', 'RemoveSection', 'ReplaceSection', 'ReplaceBody', 'ReplaceItem', 'RemoveItem', 'ReplaceCell'].includes(mode);
   if (removingPage) assertInsideRoot(path.join(workspace, 'collection'), pagePath, 'the local collection');
   const existing = await store.read(pagePath);
   if (existing === null) {
@@ -1508,7 +1605,7 @@ async function hubEditUnwarned(argv: string[], workspace: string, loadedContent:
     : replacementItemLines(originalLines[block.start]!, removeTrailingBlank(toLines(text)));
   const buildBody = (text: string, heading = section): string => {
     if (subsection !== undefined) return appendToSubsection(appendBase, section, subsection, text);
-    if (!ordered.length) return newProjectBody(appendBase, mode, heading, text, matchText, uncheck, true, { occurrence });
+    if (!ordered.length) return newProjectBody(appendBase, mode, heading, text, matchText, uncheck, true, { occurrence, before, column });
     for (const block of ordered) newProjectBody(currentBody, mode, section, text, block.match, uncheck, true, { batch: true });
     if (mode === 'CheckItem') return checkBodyItems(currentBody, ordered, !uncheck);
     const lines = [...originalLines];
@@ -1585,8 +1682,9 @@ async function hubEditUnwarned(argv: string[], workspace: string, loadedContent:
     if (headingFilling) writtenSection = fill(`## ${section}`).slice(3);
     return buildBody(fill(content), writtenSection);
   };
-  const filledReplacement = mode === 'ReplaceItem' && filling ? fillBody() : null;
-  const needsConfirmation = isReplacing && (mode !== 'ReplaceItem'
+  const preservesLines = mode === 'ReplaceItem' || mode === 'ReplaceCell';
+  const filledReplacement = preservesLines && filling ? fillBody() : null;
+  const needsConfirmation = isReplacing && (!preservesLines
     || !linesPreserved(currentLines, proposedLines) || !linesPreserved(currentLines, toLines(filledReplacement ?? proposedBody)));
   if (mode === 'CheckItem') {
     if (currentLines.length !== proposedLines.length) refuse('check-item would change the page shape; the edit stopped without writing.');
@@ -1631,7 +1729,8 @@ async function hubEditUnwarned(argv: string[], workspace: string, loadedContent:
     }
     const block = findUniqueBlock(currentLines, scopeStart, scopeEnd, matchText, mode === 'CheckItem', occurrence);
     itemBefore = currentLines.slice(block.start, block.end + 1).join('\n');
-    itemAfter = mode === 'InsertItem' ? proposedLines.slice(block.start, block.end + 1 + removeTrailingBlank(toLines(content)).length).join('\n') : mode === 'CheckItem' ? proposedLines.slice(block.start, block.end + 1).join('\n') : replacementItemLines(currentLines[block.start]!, removeTrailingBlank(toLines(content))).join('\n');
+    if (mode === 'ReplaceCell') itemAfter = proposedLines[block.start]!;
+    else if (mode !== 'RemoveItem') itemAfter = mode === 'InsertItem' ? proposedLines.slice(block.start, block.end + 1 + removeTrailingBlank(toLines(content)).length).join('\n') : mode === 'CheckItem' ? proposedLines.slice(block.start, block.end + 1).join('\n') : replacementItemLines(currentLines[block.start]!, removeTrailingBlank(toLines(content))).join('\n');
   }
 
   const plan: Record<string, PsJsonValue> = {

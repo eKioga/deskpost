@@ -460,7 +460,25 @@ export function resolveWorkspace(options: {
   }
   const conflict = workspaceSelectionConflict(normalised, chosen.source, cwdWorkspace, options.registryRoot);
   if (conflict) return { kind: 'conflict', workspace: null, source: chosen.source, reason: conflict, cwd: cwdWorkspace };
+  libraryResolved(normalised);
   return { kind: 'resolved', workspace: normalised, source: chosen.source, reason: null, cwd: cwdWorkspace };
+}
+
+/**
+ * WHAT RUNS WHEN A COMMAND RESOLVES ITS LIBRARY (kickoffs/s281 row 3): the restart recovery pass, registered by
+ * `restartrecovery.ts` only when `cli.ts` is the entry point, so a self-test that calls a verb in process, and every
+ * module that only imports this one, runs nothing. Registered here rather than imported, so this file, which nearly every
+ * module imports, imports no part of the pass.
+ */
+let libraryResolvedHook: ((workspace: string) => void) | null = null;
+
+export function setLibraryResolvedHook(hook: ((workspace: string) => void) | null): void {
+  libraryResolvedHook = hook;
+}
+
+/** Called where a command's Library is settled: by `resolveWorkspace`, and by the menu and doctor at their own. */
+export function libraryResolved(workspace: string): void {
+  libraryResolvedHook?.(workspace);
 }
 
 export const NO_WORKSPACE_REFUSAL =

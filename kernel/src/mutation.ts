@@ -31,7 +31,7 @@ import {
   MANIFEST_COLLECTIONS,
   removeBookManifestStore,
   saveBookManifest,
-  setBookManifestDirty,
+  setBookManifestDirty, recordCommitFailure, readBookManifestDirty,
 } from './manifeststore.ts';
 import { newBookManifestForShelfBook } from './manifest.ts';
 import { parseBookRoot } from './places.ts';
@@ -44,6 +44,7 @@ export interface BookMutation {
   collection: string;
   reason: string;
   lock: BookLock;
+  markerOwner?: string | null;
 }
 
 export interface MutationResult {
@@ -107,6 +108,10 @@ function collectionsForBookRoot(bookRoot: string): string[] | null {
   return parts.shelf === 'archive' ? ['shared-archive', 'collection-archive'] : ['shared', 'collection'];
 }
 
+export function archiveRecoveryFile(workspace:string):string {
+  return path.join(workspace,'internal','letter-archive-recovery.json');
+}
+
 /**
  * Mark a Book dirty before a writer changes it, and hold everything the commit will need.
  *
@@ -131,6 +136,10 @@ export function enterBookMutation(options: {
   if (toBookLockName(options.lock.bookRoot) !== toBookLockName(bookRoot)) {
     throw new Error(`The lock handed to this mutation is for '${options.lock.bookRoot}', not for '${bookRoot}'.`);
   }
+  if ((bookRoot === 'shelf/letters' || bookRoot.startsWith('shelf/_archive/letters-')) &&
+      fs.existsSync(archiveRecoveryFile(options.workspace))) {
+    throw new Error('An interrupted letters archive needs deskpost shelf tidy letters --archive --preflight first.');
+  }
   setBookManifestDirty({ workspace: options.workspace, slug: options.slug, reason: options.reason, collection });
   return {
     workspace: options.workspace,
@@ -139,6 +148,7 @@ export function enterBookMutation(options: {
     collection,
     reason: options.reason,
     lock: options.lock,
+    markerOwner: readBookManifestDirty(options.workspace, options.slug, collection)?.operationId ?? null,
   };
 }
 
@@ -162,6 +172,7 @@ export function completeBookMutation(mutation: BookMutation, manifest?: PsJsonVa
       workspace: mutation.workspace,
       slug: mutation.slug,
       manifest: document,
+      markerOwner: mutation.markerOwner,
       reason: mutation.reason,
       collection: mutation.collection,
     });
@@ -172,6 +183,7 @@ export function completeBookMutation(mutation: BookMutation, manifest?: PsJsonVa
       summary: `generation ${pointer.generation} committed`,
     };
   } catch (error) {
+    recordCommitFailure(mutation, error);
     // Deliberately not cleared. If the marker exists, the mutation has already touched the Book, and
     // a refusal is the truthful answer until something rebuilds it.
     return {

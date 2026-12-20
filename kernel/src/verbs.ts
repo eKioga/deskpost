@@ -193,6 +193,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
         'A partial answer, or an answer to a reopened letter, is a new letter --for the asker, not --answers.',
         "--library <id-or-card> with --for <seat> writes to a seat of another Library, through this Library's Postbox: sent once, right away, or later by deskpost postbox send. The address is resolved from the Postbox when the letter is written, so with no answer from it nothing is captured. With --answers, the reply routes back through the asker's Library automatically. Leave out --library when using --answers.",
         "--go <words> records the reader's go, found in a typed human message of this seat's Claude Code conversation within 24 hours. One Library only; a go removes a wait, never a gate. Codex may receive but cannot send one.",
+        'On Windows, capture letters refuses a final one-line --body value unless you pass --preflight. The same guard accepts --plan-id on commands that support it. For one line, put another accepted flag such as --json after it. For more lines, use --content-path <file>.',
         CONTENT_PATH_RULE,
         'A typed time in the first five input lines, dated today and over five minutes off the write clock, produces time_warning; use {now}.',
       ],
@@ -415,8 +416,8 @@ export const VERBS: Record<string, VerbDeclaration> = {
     summary: 'Project Hubs, local and shared, and the bounded Hub edit.',
     usage:
       'library hub new <slug> --title <t> [--purpose <p>] [--next-action <a>] [--dev] [--preflight] [--json]; ' +
-      'library hub edit <slug> --mode <add-section|append-section|remove-section|remove-page|replace-section|replace-body|check-item|close-item|replace-item|insert-item|new-page> [--title <t>] ' +
-      '[--section <s>] [--subsection <t>] [--match-text <t>] [--occurrence <n>] [--supersedes <t>] [--after <t>] [--content <c> | --content-path <f>] [--page <p>] [--preflight-receipt <file>] [--uncheck] [--preflight | [--user-confirmed] --plan-id <id>]; ' +
+      'library hub edit <slug> --mode <add-section|append-section|remove-section|remove-page|replace-section|replace-body|check-item|close-item|replace-item|remove-item|replace-cell|insert-item|new-page> [--title <t>] ' +
+      '[--section <s>] [--subsection <t>] [--match-text <t>] [--occurrence <n>] [--supersedes <t>] [--after <t>] [--before <heading>] [--column <header>] [--content <c> | --content-path <f>] [--page <p>] [--preflight-receipt <file>] [--uncheck] [--preflight | [--user-confirmed] --plan-id <id>]; ' +
       'library hub history <slug> <page> [--json]; ' +
       'library hub status <slug> [--json]; ' +
       'library hub notes <slug> [--prefix <text>] [--match <text>] [--json]; ' +
@@ -448,8 +449,9 @@ export const VERBS: Record<string, VerbDeclaration> = {
       ],
       edit: [
         'Every column-zero list entry in ## Now starts with - [ ] or - [x].',
+        'On Windows, hub edit refuses a final one-line --content value unless you pass --preflight or --plan-id. For one line, put another accepted flag such as --json after it. For more lines, use --content-path <file>.',
         'Modes:',
-        "  add-section      --section <s> --content-path <f>: a new level-two section at the page's end.",
+        "  add-section      --section <s> [--before <heading>] --content-path <f>: a new level-two section at the end or before the named section.",
         '  append-section   --section <s> --content-path <f>: lines added at the end of an existing section.',
         '                   With --subsection <t>, at the end of that ### subsection of the section instead.',
         '  remove-page      --page notes/<p>: removes a local Hub note. Gated and undoable.',
@@ -461,19 +463,22 @@ export const VERBS: Record<string, VerbDeclaration> = {
         '  close-item       --match-text <t> [--section Now|Next]: moves one top-level item of the root, ticked, to the newest',
         "                   tidy-history page and leaves a Closed items pointer there; ungated, local Hubs only.",
         '  insert-item      --after <t> [--section <s>] --content-path <f>: adds a list item after one unique match; additive, with an optional preflight plan id.',
+        '  remove-item      --match-text <t> [--occurrence <n>] [--section <s>]: removes one list item or table data row. Gated.',
+        '  replace-cell     --match-text <t> --column <header> --content <line> [--section <s>]: changes one table cell. Gated if it drops existing text.',
+        '                   Give literal cell text. The command escapes any pipe characters you supply.',
         '  replace-item     --match-text <t> [--occurrence <n>] [--section <s>] --content-path <f>: one item replaced. Gated if it drops existing text.',
         "  new-page         --page <p> --content-path <f>: a new page in a local Library's Hub; never overwrites.",
         '                   Its --preflight issues a plan_id: the apply takes it with --plan-id <id>, or runs without one.',
         '',
         'Every mode but new-page acts on --page <p> when given (a notes/ page included), _project otherwise.',
         "For the section modes, --content and --content-path are the section's body only: leave out the '## <section>' line, and use ### for a heading inside it (a '## ' line is refused).",
-        'For check-item or replace-item, --occurrence <n> selects the nth match in page order, starting at 1.',
+        'For check-item, replace-item or remove-item, --occurrence <n> selects the nth match in page order, starting at 1.',
         'Repeat --match-text for check-item and replace-item to edit several distinct matches in one plan without --occurrence.',
         'A single-target replace-item refuses a replacement identical to a sibling in the same section.',
         'replace-item on a paragraph line replaces that line only; on a list item it replaces the item with its nested sub-items.',
         "replace-item keeps the replaced item's own marker (its bullet and any checkbox) when the content starts without one.",
         "Gated means --preflight first, then --user-confirmed --plan-id <id> after reading the preflight; deskpost undo <journal-id> restores it.",
-        'remove-section, replace-section and replace-body need --user-confirmed. A replace-item that keeps every existing line can apply with --plan-id alone.',
+        'remove-item, remove-section, replace-section and replace-body need --user-confirmed and the exact plan id. replace-item and replace-cell need both when they drop an existing line.',
         'add-section, append-section, check-item and close-item given a --plan-id apply only when it is the one their --preflight gives now.',
         'Basic Memory attached route: retired on 1.0 servers.',
         CONTENT_PATH_RULE,
@@ -503,7 +508,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
       // EVERY MODE'S NAMES IN ONE TABLE; `--title` given to a mode but new-page is refused in hubedit.ts, and
       // `--user-confirmed` is accepted on every mode.
       edit: {
-        valued: ['mode', 'section', 'subsection', 'supersedes', 'after', 'occurrence', 'content', 'content-path', 'page', 'title', 'plan-id', 'seat', 'lock-timeout', 'preflight-receipt'],
+        valued: ['mode', 'section', 'subsection', 'supersedes', 'after', 'before', 'column', 'occurrence', 'content', 'content-path', 'page', 'title', 'plan-id', 'seat', 'lock-timeout', 'preflight-receipt'],
         repeatable: ['match-text'],
         boolean: ['uncheck', 'preflight', 'user-confirmed', 'show-sections'],
         positionals: 1,
@@ -1099,7 +1104,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
       'library shared init (--preflight | --user-confirmed --plan-id <id>) [--seat <s>]; ' +
       'library shared add-page <slug> <page> --content-path <file> (--preflight | [--user-confirmed] --plan-id <id>) [--seat <s>]; ' +
       'library shared refresh <slug> [--from-change <record-id> --base] (--preflight | --user-confirmed --plan-id <id>) [--seat <s>]; ' +
-      'library shared replace-page <slug> <page> (--content-path <file> [--append-section <heading> | --add-section <heading>] | --from-change <record-id> (--base | --body)) (--preflight | [--user-confirmed] --plan-id <id>) [--seat <s>]; ' +
+      'library shared replace-page <slug> <page> [--base-sha256 <exported-sha256>] (--content-path <file> [--append-section <heading> | --add-section <heading>] | --from-change <record-id> (--base | --body)) (--preflight | [--user-confirmed] --plan-id <id>) [--seat <s>]; ' +
       'library shared remove-page <slug> <page> [--from-change <record-id>] (--preflight | --user-confirmed --plan-id <id>) [--seat <s>]; ' +
       'library shared catalog-line <slug> (--title <t> --summary <s> [--collection <c>] | --from-change <record-id> --base) (--preflight | [--user-confirmed] --plan-id <id>) [--seat <s>]; ' +
       'library shared sources <slug> (--content-path <file> | --from-change <record-id> (--base | --remove)) (--preflight | [--user-confirmed] --plan-id <id>) [--seat <s>]; ' +
@@ -1184,7 +1189,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
       // The connection route's writers (kickoffs/s191 row 1; PLAN-many-libraries.md Stage 2 item 2), seated as basic-memory open is.
       'add-page': { valued: ['content-path', 'plan-id', 'seat', 'claim-token'], internal: ['claim-token'], boolean: ['preflight', 'user-confirmed'], positionals: 2 },
       refresh: { valued: ['from-change', 'plan-id', 'seat', 'claim-token'], internal: ['claim-token'], boolean: ['base', 'preflight', 'user-confirmed'], positionals: 1 },
-      'replace-page': { valued: ['content-path', 'append-section', 'add-section', 'from-change', 'plan-id', 'seat', 'claim-token'], internal: ['claim-token'], boolean: ['base', 'body', 'preflight', 'user-confirmed'], positionals: 2 },
+      'replace-page': { valued: ['base-sha256', 'content-path', 'append-section', 'add-section', 'from-change', 'plan-id', 'seat', 'claim-token'], internal: ['claim-token'], boolean: ['base', 'body', 'preflight', 'user-confirmed'], positionals: 2 },
       // The rest of 1.6.0's writers and its two readers (kickoffs/s192 row 1; PLAN-many-libraries.md r12 points 3 and 5).
       'remove-page': { valued: ['from-change', 'plan-id', 'seat', 'claim-token'], internal: ['claim-token'], boolean: ['preflight', 'user-confirmed'], positionals: 2 },
       'catalog-line': { valued: ['title', 'summary', 'collection', 'from-change', 'plan-id', 'seat', 'claim-token'], internal: ['claim-token'], boolean: ['base', 'preflight', 'user-confirmed'], positionals: 1 },
@@ -1220,7 +1225,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
       'library shelf duplicates [--embedding-url <u>] [--embedding-model <m>] [--api-key <k>] [--similarity-threshold <n>] [--batch-size <n>]; ' +
       'library shelf carry <old-workspace> --book <capture-book> (--preflight | --user-confirmed --plan-id <id>); ' +
       'library shelf recall <book-slug> [--shelf-slug <s>] (--preflight | --user-confirmed --plan-id <id>) [--lock-timeout <s>]; ' +
-      'library shelf tidy <capture-book> [--days <n>] [--restore reviewed/<yyyy-mm>/<name>] (--preflight | --user-confirmed --plan-id <id>); ' +
+      'library shelf tidy <capture-book> [--archive] [--days <n>] [--restore reviewed/<yyyy-mm>/<name>] (--preflight | --user-confirmed --plan-id <id>); ' +
       'library shelf rebuild [<slug>]',
     actions: ['archive', 'carry', 'describe', 'duplicates', 'new', 'rebuild', 'recall', 'remove', 'rename', 'render', 'restore', 'stub', 'tidy'],
     positional: false,
@@ -1237,7 +1242,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
       duplicates: { valued: ['embedding-url', 'embedding-model', 'api-key', 'similarity-threshold', 'batch-size'], positionals: 0 },
       carry: { valued: ['book', 'plan-id'], boolean: ['preflight', 'user-confirmed'], positionals: 1 },
       recall: { valued: ['shelf-slug', 'lock-timeout', 'plan-id', 'seat'], boolean: ['preflight', 'user-confirmed'], positionals: 1 },
-      tidy: { valued: ['days', 'restore', 'plan-id'], boolean: ['preflight', 'user-confirmed'], positionals: 1 },
+      tidy: { valued: ['days', 'restore', 'plan-id'], boolean: ['archive', 'preflight', 'user-confirmed'], positionals: 1 },
       rebuild: { positionals: 1 },
     },
     details: {

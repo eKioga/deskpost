@@ -75,6 +75,7 @@ import { menuIsInteractive, runLibraryVerb, runMenuVerb, runWelcomeVerb } from '
 import { builderRunStates, dashboardReport, dashboardText, kickoffStatusText, watchDashboard } from './dashboard.ts';
 import { vaultVerb } from './vault.ts';
 import { needsYouText, readNeedsYou, refreshAfterCommand, writeNeedsYou } from './needsyou.ts';
+import { enableRestartRecovery, HOOK_ORIGIN_VARIABLE } from './restartrecovery.ts';
 import { redoUndo, undoJournal, undoList } from './undo.ts';
 import { asksText, countAsks, writeAsksMeasure } from './asks.ts';
 
@@ -1138,6 +1139,9 @@ async function main(argv: string[]): Promise<number> {
     }
 
     case 'hook': {
+      // A HOOK'S DISPATCH AND ITS CHILDREN SKIP RESTART RECOVERY (kickoffs/s281 row 3; RR-17): SessionStart's resumed
+      // `seat enter` inherits this, so hooks stay fast and the first ordinary command stays the one that recovers.
+      process.env[HOOK_ORIGIN_VARIABLE] = '1';
       // A GUARD'S STDOUT IS ITS WHOLE ANSWER and its exit code is 0 whatever it decided: a deny is a
       // document, an allow is silence. Only a call that names no guard is a refusal.
       const result = runHookVerb(rest);
@@ -1180,6 +1184,14 @@ if (invokedDirectly) {
       return Reflect.apply(writer, stream, args);
     },
   });
+  // THE RESTART RECOVERY PASS RUNS AT THIS ENTRY POINT ONLY (kickoffs/s281 row 3), at the command's first Library
+  // resolution, before its own Library work; never for a hook's dispatch or anything that dispatch starts, which is marked
+  // before the write ledger, the first thing that can resolve a Library.
+  {
+    const typed = process.argv.slice(2);
+    if ((typed[0] === '--workspace' ? typed[2] : typed[0]) === 'hook') process.env[HOOK_ORIGIN_VARIABLE] = '1';
+    enableRestartRecovery();
+  }
   // A CUT COMMAND LINE STARTS NO LEDGER ENTRY: `main` refuses it before anything else (kickoffs/s246-r2 row 1).
   writeLedger = inlineCutWriteRefusal(process.argv.slice(2)) === null ? startWriteLedger(process.argv.slice(2)) : null;
   main(process.argv.slice(2))

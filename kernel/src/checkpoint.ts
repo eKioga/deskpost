@@ -576,7 +576,30 @@ export type LedgerRecord = {
   target?: string; settledJournal?: string;
   retryKey?: string; retryAfter?: number;
   receiveAttempt?: { key: string; outcome: 'refused' | 'completed' };
+  /** A shared add-page or remove-page that changed its page and not the reader map: the page's change record. */
+  sharedPageRecord?: string;
+  /** A map-only repair: the change record it verified as this Library's completed page change. */
+  sharedRepairOf?: string;
 };
+// sharedwrite.ts's change record id: a stamp, the Library's id and a random part.
+const SHARED_RECORD = /^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{8}$/;
+
+/** The partial shared write's own record, from the refusal that names the map-only repair (kickoffs/s282 row 3). */
+function sharedPartialRecord(record: LedgerRecord, refusal: string | undefined): string | undefined {
+  if (record.verb !== 'shared' || !['add-page', 'remove-page'].includes(record.action) || refusal === undefined) return undefined;
+  const id = /^The page was (?:written|removed); [\s\S]*\nRepair: deskpost shared [^\r\n]*\nThe same command verifies the completed page change and updates only the reader map; apply its new preview\.\nPage change record: ([^\r\n]+)$/.exec(refusal)?.[1];
+  return id !== undefined && SHARED_RECORD.test(id) ? id : undefined;
+}
+
+/** The repair's receipt names the change it verified before writing only the reader map. */
+function sharedRepairRecord(record: LedgerRecord, receipts: unknown[]): string | undefined {
+  if (record.verb !== 'shared' || !['add-page', 'remove-page'].includes(record.action)) return undefined;
+  const ids = receipts.flatMap(value => {
+    const r = object(value), id = r?.completed_record_id;
+    return r?.status === 'written' && typeof id === 'string' && SHARED_RECORD.test(id) ? [id] : [];
+  });
+  return ids.length === 1 ? ids[0] : undefined;
+}
 export type LedgerRun = { workspace: string; record: LedgerRecord; receipts: unknown[];
   journalEvidence?: { paths: string[]; safeAtStart: boolean; writes: Map<string, boolean> } };
 let activeReceive: { run: LedgerRun; seatId: string } | null = null;
@@ -862,7 +885,28 @@ function refusedBeforeWriting(record: LedgerRecord, refusal: string): boolean {
       /^A clock time typed on line [1-9]\d* is refused: /.test(firstLine) ||
       firstLine.startsWith('The placeholder {seat} cannot be filled: ') ||
       firstLine.startsWith('The placeholder {git <ref>} cannot be filled: ') ||
-      firstLine.startsWith('--carried is internal to Deskpost: ');
+      firstLine.startsWith('--carried is internal to Deskpost: ') ||
+      // captureVerb checks the Book and the note's name before it reads a seat's notes or journals anything (kickoffs/s282 row 2).
+      /^No Shelf Book '[^'\r\n]*' is listed in shelf\/_catalog\.md\.$/.test(refusal) ||
+      refusal === 'Title is required: the body has no leading H1 to name the note, so pass --title.' ||
+      /^The note body holds only its heading '[^\r\n]*', so it has no text: nothing was captured\. On Windows the deskpost launcher ends --body at its first line break; write the text to a file and pass --content-path <file>\.$/.test(refusal);
+  }
+  if (record.verb === 'reports' && record.action === 'withdraw') {
+    // reportsVerb refuses these before it takes the Book lock (kickoffs/s282 row 1). A failure under the lock comes back
+    // as "The Report was not withdrawn. ...", and a sent Report's control path, so neither is listed.
+    const changed = ' Nothing was changed.';
+    return [
+      "deskpost reports withdraw does not take --seat: the filing seat is resolved from this session's binding or launcher, never typed, so no shell can change another seat's Report." + changed,
+      'deskpost reports withdraw names one Report as notes/<page>, for example deskpost reports withdraw notes/2026-10-17-a-fault --note "not a defect: my setup".' + changed,
+      'reports withdraw needs --note "<reason>", one line saying why the Report is withdrawn, for example --note "not a defect: my setup".' + changed,
+      "Shelf Book 'reports' is not a capture Book (its catalog entry needs '- **Kind:** capture')." + changed,
+      "No Shelf Book 'reports' is listed in shelf/_catalog.md.",
+      'Virtual Desk configuration is missing .open-books.',
+      "Shelf Book 'reports' is closed. Open it with deskpost desk open book reports --location shelf before withdrawing one of its Reports with deskpost reports withdraw.",
+      "Shelf Book 'reports' is archived and read-only. Restore it with deskpost shelf restore reports before withdrawing one of its Reports with deskpost reports withdraw.",
+    ].includes(refusal) ||
+      /^--note holds [^\r\n]* \([^\r\n]*\): a closed_note is one line of text with no control character, since it is written into the Report's frontmatter\. Nothing was changed\.$/.test(refusal) ||
+      refusal.startsWith('deskpost reports withdraw changes a Report this seat filed, so it needs a seat. ') && refusal.endsWith(changed);
   }
   if (record.verb !== 'letters' || record.action !== 'close') return false;
 
@@ -910,7 +954,10 @@ export function finishWriteLedger(run: LedgerRun | null, exit: number, beforeDis
     const { receiveAttempt, ...record } = run.record;
     const scopedReceive = (exit === 1 && state === 'started' && receiveAttempt?.outcome === 'refused') ||
       (exit === 0 && state === 'committed' && receiveAttempt?.outcome === 'completed');
-    appendLedger(run, { ...record, ...(scopedReceive ? { receiveAttempt } : {}), state, at: state === 'started' ? run.record.at : at, ...(retryAfter === undefined ? {} : { retryAfter }), ...(state === 'committed' ? { targets: targets.length ? targets : null,
+    const sharedPageRecord = state === 'started' && exit !== 0 ? sharedPartialRecord(run.record, refusal) : undefined;
+    const sharedRepairOf = state === 'committed' && exit === 0 ? sharedRepairRecord(run.record, run.receipts) : undefined;
+    appendLedger(run, { ...record, ...(scopedReceive ? { receiveAttempt } : {}),
+      ...(sharedPageRecord === undefined ? {} : { sharedPageRecord }), ...(sharedRepairOf === undefined ? {} : { sharedRepairOf }), state, at: state === 'started' ? run.record.at : at, ...(retryAfter === undefined ? {} : { retryAfter }), ...(state === 'committed' ? { targets: targets.length ? targets : null,
       ...(targets.length ? {} : { unattributed: true }) } : {}) });
   } catch { /* Ledger failures never become command failures. */ }
   finally {
@@ -938,17 +985,38 @@ function claimLedgerJournal(workspace: string, journal: string, entry: string): 
   } catch { return false; }
 }
 
-/** A journal is only completion evidence after its verified undo block was recorded. */
-function completedLedgerJournal(workspace: string, record: LedgerRecord, until: number, used: Set<string>): { targets: CheckpointWrite[]; journal: string } | null {
-  const hubEdit = record.verb === 'hub' && record.action === 'edit';
-  for (const directory of ['publication-journals', 'shelf-journals', 'triage-journals']) {
+// One read owns this inventory. List each folder and stat each path only when
+// reached, so an earlier match still short-circuits later filesystem errors.
+interface LedgerCandidate {
+  file: string;
+  stat?: fs.Stats;
+  evidence?: { text: string; journal: JsonObject | null };
+}
+
+function ledgerFolders(workspace: string) {
+  return ['publication-journals', 'shelf-journals', 'triage-journals'].map(directory => {
     const root = path.join(workspace, 'internal', directory);
-    if (!fs.existsSync(root)) continue;
-    for (const name of fs.readdirSync(root).filter(name => name.endsWith('.json'))) {
-      const file = path.join(root, name), stat = fs.statSync(file);
+    let files: LedgerCandidate[] | undefined;
+    return (): LedgerCandidate[] => files ??= fs.existsSync(root)
+      ? fs.readdirSync(root).filter(name => name.endsWith('.json')).map(name => ({ file: path.join(root, name) }))
+      : [];
+  });
+}
+
+/** A journal is only completion evidence after its verified undo block was recorded. */
+function completedLedgerJournal(workspace: string, record: LedgerRecord, until: number, used: Set<string>, folders: ReturnType<typeof ledgerFolders>): { targets: CheckpointWrite[]; journal: string } | null {
+  const hubEdit = record.verb === 'hub' && record.action === 'edit';
+  for (const files of folders) {
+    for (const candidate of files()) {
+      const { file } = candidate;
+      const stat = candidate.stat ??= fs.statSync(file);
       if (used.has(file)) continue;
       if (stat.birthtimeMs < record.at || Math.floor(stat.mtimeMs) > until) continue;
-      const journal = object(JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))), undo = object(journal?.undo);
+      if (!candidate.evidence) {
+        const text = fs.readFileSync(file, 'utf8');
+        candidate.evidence = { text, journal: object(JSON.parse(text.replace(/^\uFEFF/, ''))) };
+      }
+      const { journal, text } = candidate.evidence, undo = object(journal?.undo);
       if (!undo || undo.written_by_seat !== record.seat || !Array.isArray(undo.paths) || !undo.paths.length) continue;
       // Only an explicit command identity can settle an interrupted writer. Unknown journal forms stay uncertain.
       const identity = String(journal?.operation ?? '');
@@ -980,7 +1048,13 @@ function completedLedgerJournal(workspace: string, record: LedgerRecord, until: 
         const target = canonicalWrite(relative, stat.mtimeMs);
         if (target) targets.push(target);
       }
-      if (verified && claimLedgerJournal(workspace, file, record.entry)) { used.add(file); return { targets, journal: file }; }
+      // A pending journal can be completed in place. Check the bytes and
+      // metadata again after verifying targets, before taking a live claim.
+      if (!verified || fs.readFileSync(file, 'utf8') !== text) continue;
+      const current = fs.statSync(file);
+      if (current.dev !== stat.dev || current.ino !== stat.ino || current.ctimeMs !== stat.ctimeMs ||
+          current.birthtimeMs !== stat.birthtimeMs || current.mtimeMs !== stat.mtimeMs) continue;
+      if (claimLedgerJournal(workspace, file, record.entry)) { used.add(file); return { targets, journal: file }; }
     }
   }
   return null;
@@ -998,6 +1072,7 @@ export function readWriteLedger(workspace: string, conversation: string): {
     const latest = new Map<string, LedgerRecord>();
     const starts = new Map<string, number>();
     const receiveStarts = new Map<string, number>(), receiveEnds = new Map<string, number>();
+    const startPositions = new Map<string, number>(), sharedEnds = new Map<string, number>();
     // A completion must start after the refusal was logged, even when two appends share a timestamp.
     let position = 0;
     if (!fs.existsSync(file)) {
@@ -1015,7 +1090,9 @@ export function readWriteLedger(workspace: string, conversation: string): {
         record.targets != null && (!Array.isArray(record.targets) || !record.targets.every(target => target &&
           ['hub', 'book', 'report', 'notebook'].includes(target.kind) && typeof target.name === 'string' && typeof target.page === 'string' && Number.isFinite(target.at)))) throw Error('Damaged ledger targets.');
       position += 1;
+      if (typeof record.sharedPageRecord === 'string') sharedEnds.set(record.entry, position);
       if (record.state === 'started' && !latest.has(record.entry)) {
+        startPositions.set(record.entry, position);
         starts.set(record.entry, record.at);
         if (record.verb === 'kickoff' && record.action === 'receive' && !record.receiveAttempt) receiveStarts.set(record.entry, position);
       }
@@ -1024,7 +1101,14 @@ export function readWriteLedger(workspace: string, conversation: string): {
     }
     const used = new Set([...latest.values()].flatMap(record => record.settledJournal ? [record.settledJournal] : []));
     const committedRetries = new Map<string, number>(), completedReceives = new Map<string, number>();
+    // A map-only repair that verified this partial write's own change record, started after the partial write ended.
+    const sharedRepairs = new Map<string, number>();
     for (const record of latest.values()) {
+      if (record.verb === 'shared' && record.state === 'committed' && typeof record.sharedRepairOf === 'string' &&
+          SHARED_RECORD.test(record.sharedRepairOf) && record.targets?.length && !record.unattributed) {
+        const started = startPositions.get(record.entry), key = record.action + '|' + record.sharedRepairOf;
+        if (started !== undefined) sharedRepairs.set(key, Math.max(sharedRepairs.get(key) ?? 0, started));
+      }
       if (record.verb === 'kickoff' && record.action === 'receive' && record.state === 'committed' &&
           record.receiveAttempt?.outcome === 'completed' && /^[a-f0-9]{64}$/.test(record.receiveAttempt.key) &&
           record.targets?.length && !record.unattributed) {
@@ -1039,6 +1123,7 @@ export function readWriteLedger(workspace: string, conversation: string): {
         if (started !== undefined) committedRetries.set(record.retryKey, Math.max(committedRetries.get(record.retryKey) ?? 0, started));
       }
     }
+    const folders = ledgerFolders(workspace);
     const entries = [...latest.values()].map(record => {
       if (record.state !== 'started') return record;
       if (record.verb === 'kickoff' && record.action === 'receive') {
@@ -1049,10 +1134,14 @@ export function readWriteLedger(workspace: string, conversation: string): {
         }
         return { ...record, state: 'uncertain' as const };
       }
+      if (record.verb === 'shared' && typeof record.sharedPageRecord === 'string' && SHARED_RECORD.test(record.sharedPageRecord) &&
+          (sharedRepairs.get(record.action + '|' + record.sharedPageRecord) ?? 0) > (sharedEnds.get(record.entry) ?? Infinity)) {
+        return { ...record, state: 'recovered' as const };
+      }
       if (record.retryKey && record.retryAfter !== undefined && (committedRetries.get(record.retryKey) ?? 0) > record.retryAfter) {
         return { ...record, state: 'rolled-back' as const };
       }
-      const completedJournal = completedLedgerJournal(workspace, record, Date.now(), used);
+      const completedJournal = completedLedgerJournal(workspace, record, Date.now(), used, folders);
       if (completedJournal !== null) {
         const { targets, journal: settledJournal } = completedJournal;
         const completed: LedgerRecord = { ...record, state: 'committed', targets: targets.length ? targets : null,

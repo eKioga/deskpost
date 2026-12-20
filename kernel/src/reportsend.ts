@@ -12,7 +12,7 @@ import {getShelfBook, listFilesRecursive, readUtf8, type ShelfBook} from './shel
 import {noteFrontmatter, setNoteField, parseShelfNote, type ShelfNoteRow} from './shelfnote.ts';
 import {enterBookMutation, completeBookMutation, undoBookMutation} from './mutation.ts';
 import {writeBookJournal, restoreBookJournal} from './journal.ts';
-import {captureOutcomeLetter, captureGeneratedReport, applyOutcomeEffect, outcomeLetterPage, updateShelfNoteIndex} from './capture.ts';
+import {archivedLetter, letterAddresses, captureOutcomeLetter, captureGeneratedReport, applyOutcomeEffect, outcomeLetterPage, updateShelfNoteIndex} from './capture.ts';
 import {writeAtomicText} from './fsx.ts';
 import {readMap} from './maplines.ts';
 import {localDate} from './localdate.ts';
@@ -21,6 +21,8 @@ import {fillTimePlaceholders,hasTimePlaceholders,TIME_PLACEHOLDER_NOTE} from './
 
 /** Delivery identity survives shelf tidy: the search covers both notes/ and reviewed/. */
 export function deliveryNote(book: ShelfBook, id: string, sent: boolean): ShelfNoteRow | null {
+  const address = letterAddresses(book).find(item => item.delivery === id && item.sent === sent && !!id);
+  if (address) return archivedLetter(book, address);
   for (const folder of ['notes', 'reviewed']) {
     const directory = path.join(book.wikiPath, folder);
     if (!fs.existsSync(directory)) continue;

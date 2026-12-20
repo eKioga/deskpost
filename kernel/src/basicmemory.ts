@@ -266,6 +266,8 @@ export function toolsFingerprint(tools: unknown[]): string {
 
 export class McpSession {
   private sessionId: string | null = null;
+  /** Only set during shared write recovery. Bound even a multi-request listing. */
+  recoveryDeadline = Infinity;
   private nextId = 1;
   private readonly url: string;
   private readonly clientName: string;
@@ -299,12 +301,14 @@ export class McpSession {
     if (this.sessionId) headers['Mcp-Session-Id'] = this.sessionId;
     let response: Response;
     let body: string;
-    const timeout = mcpTimeoutMs();
+
     // PLAIN HTTP STAYS INSIDE THE HOME NETWORK (kickoffs/s164 row 2), judged before every request, not when the URL was saved,
     // and sent to the address judged (kickoffs/s167 row 5), so a second lookup cannot answer differently.
     let target = this.url;
     try { target = await plainHttpRequestUrl(this.url, 'The Basic Memory endpoint'); }
     catch (error) { refuse((error as Error).message); }
+    const timeout = Math.min(mcpTimeoutMs(), Math.floor(this.recoveryDeadline - performance.now()));
+    if (timeout < 1) refuse('The shared write recovery time ran out.');
     try {
       // NO REDIRECT IS FOLLOWED (kickoffs/s164 row 1): a 307 or 308 would carry this body and the session elsewhere.
       response = await fetch(target, { method: 'POST', headers, body: asciiJson(payload), signal: AbortSignal.timeout(timeout), redirect: 'manual' });
@@ -605,8 +609,13 @@ export function judgeWriteResult(response: unknown): WriteVerdict {
  */
 export type BmVerdict =
   | { form: 'written'; filePath: string; checksum: string }
-  | { form: 'refused'; code: string; message: string; currentChecksum?: string }
+  | { form: 'refused'; code: string; message: string; databaseBusy?: true; currentChecksum?: string }
   | { form: 'unknown'; reason: string; observedChecksum?: string };
+
+function untypedRefusal(message: string, limit = message.length): BmVerdict {
+  return { form: 'refused', code: 'UNTYPED', message: message.substring(0, limit),
+    ...(/\bdatabase is locked\b/i.test(message) ? { databaseBusy: true } : {}) };
+}
 
 /**
  * THE JUDGE OF ONE 1.0 CHANGE (kickoffs/s178-r2 row 4). `OUTCOME_UNKNOWN` is `unknown`; any other typed code is `refused`
@@ -616,7 +625,7 @@ export type BmVerdict =
  * `file_path` and a `checksum`, or `action: deleted` and a `file_path` (checksum `''`); any other answer is `unknown`.
  */
 export function judgeBmWrite(response: unknown): BmVerdict {
-  if (isRpcError(response)) return { form: 'refused', code: 'UNTYPED', message: text(field(field(response, 'error'), 'message')) };
+  if (isRpcError(response)) return untypedRefusal(text(field(field(response, 'error'), 'message')));
   const typed = typedRefusal(response);
   if (typed !== null) {
     if (typed.code === 'OUTCOME_UNKNOWN') return { form: 'unknown', reason: `OUTCOME_UNKNOWN: ${typed.message}` };
@@ -637,7 +646,7 @@ export function judgeBmWrite(response: unknown): BmVerdict {
   if (field(result, 'isError') === true) {
     const content = field(result, 'content');
     const block = Array.isArray(content) ? content.find((item) => field(item, 'type') === 'text') : undefined;
-    return { form: 'refused', code: 'UNTYPED', message: text(field(block, 'text')).substring(0, 300) };
+    return untypedRefusal(text(field(block, 'text')), 300);
   }
   const receipt = structuredRecord(response);
   const filePath = text(field(receipt, 'file_path'));
@@ -953,6 +962,7 @@ export async function readValidatedRecord(
   projectId: string,
   requestedPath: string,
   words: { rejected: string; unreadable: string; different: string; empty: string },
+  nearMatch?: (filePath: string) => boolean,
 ): Promise<NoteRecord | 'absent'> {
   const bm = session.surface === 'bm';
   const response = await session.callTool(
@@ -967,7 +977,12 @@ export async function readValidatedRecord(
   const record = structuredRecord(response);
   if (record === null || record === undefined) refuse(words.unreadable);
   if (!text(field(record, 'file_path')).trim() && !text(field(record, 'content')).trim()) return 'absent';
-  if (text(field(record, 'file_path')) !== `${requestedPath}.md`) refuse(words.different);
+  const filePath = text(field(record, 'file_path'));
+  if (filePath !== `${requestedPath}.md`) {
+    // Only the Book page reader can turn a near name into missing-page advice. Never return its content.
+    if (nearMatch?.(filePath)) return 'absent';
+    refuse(words.different);
+  }
   if (!text(field(record, 'content')).trim()) refuse(words.empty);
   return { file_path: text(field(record, 'file_path')), title: text(field(record, 'title')), content: text(field(record, 'content')) };
 }

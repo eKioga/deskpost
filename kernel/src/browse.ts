@@ -24,6 +24,7 @@ import { ARCHIVE_FOLDER, convertFromShelfCatalogEntry, readUtf8, shelfCatalogPat
 import { collectionBookIdentity, collectionBookSlugs, manifestCollectionFor } from './collectionbooks.ts';
 import { getStoredBookManifest } from './manifeststore.ts';
 import { openCollection } from './collection.ts';
+import { markerConnection } from './basicmemory.ts';
 
 export const BROWSE_USAGE = 'deskpost browse [--archived] [--json] [--workspace <path>]';
 
@@ -50,6 +51,8 @@ export interface BrowseData {
   collection: BrowseEntry[];
   /** On a Basic Memory Library, the offline roster's `generated_utc`; null otherwise. */
   collection_as_of: string | null;
+  /** Coverage and repair text for a connected local Library's shared Book list. */
+  shared_books_note?: string[];
   projects: BrowseEntry[];
   /** Said instead of a Project list on a Basic Memory Library. */
   projects_note: string | null;
@@ -179,6 +182,7 @@ export function browseData(workspace: string, listArchived: boolean): BrowseData
   const shelf = shelfEntries(workspace);
   let collection: BrowseEntry[] = [];
   let collectionAsOf: string | null = null;
+  let sharedBooksNote: string[] | undefined;
   let projects: BrowseEntry[] = [];
   let projectsNote: string | null = null;
   const archived: BrowseEntry[] = [];
@@ -189,8 +193,16 @@ export function browseData(workspace: string, listArchived: boolean): BrowseData
   if (backend === 'local') {
     collection = collectionBookSlugs(workspace, 'active').map((slug) => collectionEntry(workspace, slug, 'collection', manifestCollectionFor('active')));
     const localSlugs = new Set(collection.map(entry => entry.slug));
-    for (const slug of sharedRoster(workspace)?.slugs ?? []) {
+    const roster = sharedRoster(workspace);
+    for (const slug of roster?.slugs ?? []) {
       if (!localSlugs.has(slug)) collection.push(collectionEntry(workspace, slug, 'shared', 'shared'));
+    }
+    if (markerConnection(workspace) !== null) {
+      sharedBooksNote = roster === null
+        ? ['The shared Book list is unavailable.']
+        : ['The shared Book list may be incomplete.'];
+      if (roster?.asOf) sharedBooksNote.push(`Shared Book list recorded on ${roster.asOf}.`);
+      sharedBooksNote.push('Run deskpost collection rebuild to refresh it.');
     }
     for (const slug of collectionBookSlugs(workspace, 'archive')) {
       const identity = collectionBookIdentity(workspace, 'archive', slug);
@@ -218,6 +230,7 @@ export function browseData(workspace: string, listArchived: boolean): BrowseData
     shelf,
     collection,
     collection_as_of: collectionAsOf,
+    ...(sharedBooksNote ? { shared_books_note: sharedBooksNote } : {}),
     projects,
     projects_note: projectsNote,
     archived_count: { books: archived.filter((entry) => entry.kind === 'book').length, projects: archived.filter((entry) => entry.kind === 'project').length },
@@ -254,6 +267,7 @@ export function browseLines(data: BrowseData, width = 80, entries: BrowseEntry[]
   };
   group('Books on the Shelf', data.shelf);
   group(data.collection_as_of ? `Books in the collection, as of ${data.collection_as_of}` : 'Books in the collection', data.collection);
+  if (data.shared_books_note) lines.push(...data.shared_books_note.map(line => fit(line, width)));
   if (data.projects_note) lines.push(data.projects_note);
   else group('Projects', data.projects);
   if (data.archived) group('Archived', data.archived);

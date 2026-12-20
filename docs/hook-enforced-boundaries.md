@@ -503,8 +503,8 @@ structured page in the collection, so a whole-page overwrite from outside the he
 highest-cost write available. The helper journals the previous body, holds the `projects/<slug>` lock
 across the write, and verifies the readback; nothing on the direct path does any of that. Every other
 page under `projects/<slug>/` keeps the direct path deliberately: `notes/` and `limits/` are
-append-only narrative where collisions are least likely and the escape hatch earns its keep, because
-the helper has no remove-item mode. Both spellings of the title are refused (`_project` and
+append-only narrative where collisions are least likely. The helper's `remove-item` mode can remove
+one list item or table data row through its own preflight and approval. Both spellings of the title are refused (`_project` and
 `_project.md`), because the tool takes a title and a caller may or may not carry the suffix.
 
 **`edit_note` with anything but `replace_section` or `find_replace`.** The four operations `append`,

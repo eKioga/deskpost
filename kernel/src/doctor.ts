@@ -35,7 +35,8 @@ import { SKILL_LOCATIONS, skillInstallationStatus } from './skillcopy.ts';
 import { argumentTable } from './verbs.ts';
 import { fileDoctorFindings } from './doctorreport.ts';
 import { releaseTuple } from './programroot.ts';
-import { homeDirectory, readMarker, resolveWorkspace } from './workspace.ts';
+import { homeDirectory, libraryResolved, readMarker, resolveWorkspace } from './workspace.ts';
+import { cachedRestartReport } from './restartrecovery.ts';
 import { readVaultConnection, type VaultConnection } from './vault.ts';
 import { enterBookLock, enterSeatRegistryLock, exitBookLock, listStaleRecoveryGuards } from './locks.ts';
 import { postboxLateDeliveriesRecent, captureBookRows, readSeatRegistry, readSeatRetirementRecords, seatRegistryConsistency } from './desk.ts';
@@ -1891,6 +1892,8 @@ function runServedBy(argv: string[], root: string, program: string, registryRoot
   let programChecks: CheckResult[] | null = null;
   let failed = 0;
   const libraries = found.served.map((workspace) => {
+    // EACH SERVED LIBRARY IS RESOLVED ON ITS OWN, so each gets its own restart recovery decision (kickoffs/s281 row 3).
+    libraryResolved(workspace);
     const { results, programChecks: own } = doctorChecks(workspace, program);
     if (programChecks === null) programChecks = own.filter((row) => PROGRAM_WIDE_CHECKS.has(row.check));
     const isKept = kept.some((folder) => sameFolder(folder, workspace));
@@ -1938,6 +1941,9 @@ function doctorChecks(workspace: string, program: string): { results: CheckResul
   // THE PROGRAM'S OWN CHECKS RUN WITH OR WITHOUT A LIBRARY (F4), in their own list: `checks` stays the workspace checks
   // the PowerShell runner's -WorkspaceOnly reports, which the acceptance matrix compares row for row.
   const programChecks: CheckResult[] = [
+    // THE RESTART NOTICE, from the cached report only (kickoffs/s281 row 8; A6): no second scan, no clearing, and no
+    // lock-removal advice; without a Library there is no recovery result to report.
+    workspace ? runCheck('restart.recovery', () => restartRecoveryDetail(workspace)) : { check: 'restart.recovery', status: 'skipped', detail: 'no Library here, so no restart recovery to report' },
     workspace ? runCheck('locks.stale-recovery-guard', () => {
       const { guards, unreadable } = listStaleRecoveryGuards(workspace);
       return unreadable !== null ? `WARN: ${unreadable}` : guards.length ? `WARN: ${guards.map(guard => guard.message).join('\n')}` : 'no stale recovery guards';
@@ -2042,4 +2048,13 @@ function refreshUnfinished(program: string): CheckResult[] {
     status: 'warn',
     detail: `an approved refresh of the Libraries this install serves did not finish. Run the install one-liner again (it finishes the refresh and changes nothing else), or ${COMMAND_NAME} init <folder> in each Library.`,
   }];
+}
+
+/** `restart.recovery`: the last restart recovery pass for this boot, as the notice said it. A WARN while anything is left. */
+function restartRecoveryDetail(workspace: string): string {
+  const cached = cachedRestartReport(workspace);
+  if (cached === null) return 'no restart recovery was needed for this Library since the computer last started';
+  if (!cached.lines.length) return 'restart recovery ran after the computer last started and found nothing to clear or report';
+  const text = cached.lines.map((line) => line.trim()).join('\n');
+  return cached.report === null || !cached.report.complete || cached.report.left.some((item) => !item.info) ? `WARN: ${text}` : text;
 }

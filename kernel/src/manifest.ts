@@ -33,7 +33,7 @@ const BOOK_MANIFEST_SCHEMA = 2;
 // untrusted input than to something this codebase wrote.
 const MAX_TEXT_LENGTH = 300;
 const MAX_HEADINGS_PER_PAGE = 200;
-const MAX_PAGES_PER_BOOK = 5000;
+export const MAX_PAGES_PER_BOOK = 5000;
 const MAX_UPSTREAMS_PER_BOOK = 100;
 
 const SOURCES_HEADING = '## Sources';

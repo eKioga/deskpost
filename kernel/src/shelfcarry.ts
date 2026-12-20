@@ -32,7 +32,7 @@ import { completeBookMutation, enterBookMutation, undoBookMutation, type BookMut
 import { sha256OfBytes, sha256OfText } from './sha.ts';
 import { getShelfBook, type ShelfBook } from './shelfbook.ts';
 import { parseShelfNote } from './shelfnote.ts';
-import { updateShelfNoteIndex } from './capture.ts';
+import { letterReservations, updateShelfNoteIndex } from './capture.ts';
 import { findWorkspaceByMarker } from './workspace.ts';
 
 class CarryRefusal extends Error {}
@@ -79,6 +79,7 @@ function captureBook(workspace: string, slug: string, which: string): ShelfBook 
 function planCarry(workspace: string, old: string, slug: string) {
   const source = captureBook(old, slug, `The old workspace ${old}`);
   const destination = captureBook(workspace, slug, 'This Library');
+  const reserved = letterReservations(destination);
   const pendingOnly = slug === 'reports';
   const rows: CarryRow[] = [];
   const names = fs.existsSync(source.notesPath)
@@ -88,6 +89,7 @@ function planCarry(workspace: string, old: string, slug: string) {
     const bytes = fs.readFileSync(path.join(source.notesPath, name));
     const sha256 = sha256OfBytes(bytes);
     const review = reviewOf(bytes);
+    if (reserved.has('notes/' + name.slice(0, -3))) refuse(name + ' is reserved by letter history.');
     const here = path.join(destination.notesPath, name);
     let action: CarryAction;
     if (pendingOnly && review !== 'pending') action = 'not-pending';

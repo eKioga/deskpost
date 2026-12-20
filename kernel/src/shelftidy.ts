@@ -25,13 +25,17 @@ import * as path from 'node:path';
 import type { PsJsonValue } from './psjson.ts';
 import { parseArguments } from './argv.ts';
 import { argumentTable } from './verbs.ts';
-import { enterBookLock, exitBookLock, type BookLock } from './locks.ts';
+import { MAX_PAGES_PER_BOOK, newBookManifestForShelfBook } from './manifest.ts';
+import { bookManifestStorePath } from './manifeststore.ts';
+import { writeAtomicText } from './fsx.ts';
+import { withBookLocks, enterBookLock, exitBookLock, type BookLock } from './locks.ts';
 import { restoreBookJournal, writeBookJournal } from './journal.ts';
-import { completeBookMutation, enterBookMutation, undoBookMutation, type BookMutation } from './mutation.ts';
+import { reservedPages } from './intent.ts';
+import { archiveRecoveryFile, completeBookMutation, enterBookMutation, undoBookMutation, type BookMutation } from './mutation.ts';
 import { sha256OfBytes, sha256OfText } from './sha.ts';
-import { getShelfBook, readUtf8, type ShelfBook } from './shelfbook.ts';
-import { parseShelfNote, shelfNotes, type ShelfNoteRow } from './shelfnote.ts';
-import { reviewedMonths, updateShelfNoteIndex } from './capture.ts';
+import { archiveRecordPath, archivedBookRoot, getArchivedShelfBook, listFilesRecursive, getShelfBook, readUtf8, type ShelfBook } from './shelfbook.ts';
+import { noteFrontmatter, parseShelfNote, shelfNotes, type ShelfNoteRow } from './shelfnote.ts';
+import { archivedLetter, letterAddresses, letterLookupFile, type LetterAddress, reviewedMonths, updateShelfNoteIndex } from './capture.ts';
 import { assertShelfBookOpen } from './triage.ts';
 
 export const DEFAULT_TIDY_DAYS = 14;
@@ -39,6 +43,7 @@ const MONTH = /^\d{4}-\d{2}$/;
 const DAY_MS = 86_400_000;
 
 class TidyRefusal extends Error {}
+class ArchiveInterrupted extends Error {}
 
 function refuse(message: string): never {
   throw new TidyRefusal(message);
@@ -207,6 +212,272 @@ function runMoves(options: {
   }
 }
 
+const LETTER_ARCHIVE_DAYS = DEFAULT_TIDY_DAYS;
+
+function eligibleLetter(note: ShelfNoteRow, text: string, now: number): boolean {
+  if (note.malformed.length || note.review !== 'done' || !note.reviewed) return false;
+  const stamp = stampTime(note.reviewed);
+  if (stamp === null || new Date(stamp).toISOString().slice(0, 19) !== note.reviewed.slice(0, 19) ||
+      now - stamp <= LETTER_ARCHIVE_DAYS * DAY_MS) return false;
+  if (/^Kickoff:\s| handback:/i.test(note.title) ||
+      /^# Kickoff: [a-z0-9-]+\r?\nkickoff-envelope: [12]\r?$/im.test(text)) return false;
+  // A bare handback needs a Ran line for the complete id, including internal hyphens.
+  const bare = /^([a-z0-9][a-z0-9-]*) handback$/i.exec(note.title)?.[1];
+  if (bare) {
+    // "w27- handback" also counts as a suffixed heading for "w27", even without Ran.
+    if (bare.endsWith('-')) return false;
+    return ![...text.matchAll(/^Ran:[ \t]*kickoffs\/([^\s,;]+)/gim)].some(m => m[1]!.toLowerCase() === bare.toLowerCase());
+  }
+  // Keep every receiver heading, plus compact forms like "w61-handback".
+  const suffix = /^[a-z0-9][a-z0-9-]*((?:[ :,–—]|-(?=\s))[^\n]*)/i.exec(note.title)?.[1];
+  if (/^[a-z]+\d+-[^\n]*\bhandback\b/i.test(note.title)) return false;
+  return !suffix || !/\bhandback\b/i.test(suffix);
+}
+
+function inventory(book: ShelfBook): Map<string,string> {
+  const pages = new Map<string,string>();
+  for (const file of listFilesRecursive(book.wikiPath)) {
+    if (!/\.md$/i.test(file)) continue;
+    const page = path.relative(book.wikiPath,file).split(path.sep).join('/').slice(0,-3);
+    if (pages.has(page) || !file.endsWith('.md')) refuse('Ambiguous Markdown path: ' + page);
+    pages.set(page,sha256OfBytes(fs.readFileSync(file)));
+  }
+  return pages;
+}
+
+function planArchive(workspace: string, book: ShelfBook, now: number) {
+  const source = inventory(book);
+  const pending = reservedPages(workspace,'letters');
+  const addresses = letterAddresses(book);
+  const names = new Set<string>(), deliveries = new Set<string>();
+  const reserve = (row: LetterAddress) => {
+    const key = String(row.sent) + ':' + row.delivery;
+    if (names.has(row.original) || (row.delivery && deliveries.has(key))) refuse('Ambiguous letter address or delivery at ' + row.original + '. Nothing was moved.');
+    names.add(row.original);
+    if (row.delivery) deliveries.add(key);
+  };
+  const parts = new Map<string, Map<string,string>>();
+  const snapshot: string[] = [];
+  const archiveRoot = path.join(workspace,'shelf','_archive');
+  if (fs.existsSync(archiveRoot) && fs.lstatSync(archiveRoot).isSymbolicLink()) refuse('The archive root must not be a link.');
+  for (const slug of fs.existsSync(archiveRoot) ? fs.readdirSync(archiveRoot).sort() : []) {
+    if (!/^letters-\d{4}-\d{2}(?:-\d+)?$/.test(slug)) continue;
+    const record = archiveRecordPath(workspace,slug);
+    if (fs.lstatSync(path.dirname(record)).isSymbolicLink()) refuse('Linked letter archive part: ' + slug);
+    if (!fs.existsSync(record) || JSON.parse(readUtf8(record)).letter_archive !== true)
+      refuse('Archive part name already in use or missing its record: ' + slug);
+    const part = getArchivedShelfBook(workspace,slug);
+    if (!part.isCapture || !fs.existsSync(part.wikiPath)) refuse('Invalid capture archive: ' + slug);
+    const pages = inventory(part);
+    if (!pages.has('_book') || !pages.has('_index')) refuse('Missing archive maps in ' + slug);
+    parts.set(slug,pages);
+    snapshot.push(sha256OfText(JSON.stringify([slug,readUtf8(record),...pages])));
+  }
+  const indexed = new Set<string>();
+  for (const row of addresses) {
+    reserve(row);
+    if (parts.get(row.slug)?.get(row.page) !== row.sha256) refuse('Missing or changed archived letter: ' + row.original);
+    archivedLetter(book,row);
+    indexed.add(row.slug + '/' + row.page);
+  }
+  for (const [slug,pages] of parts) for (const page of pages.keys()) {
+    if (!/(^|\/)_(index|book)$/.test(page) && !indexed.has(slug + '/' + page)) refuse('Unindexed archived letter in ' + slug);
+  }
+  const moves: LetterAddress[] = [];
+  const changed = new Set<string>();
+  const remaining = new Set(source.keys());
+  const months = new Set<string>();
+  for (const [page,sha256] of source) {
+    if (/^(?:notes|reviewed)\//.test(page) && !/(^|\/)_index$/.test(page) &&
+        !/^(notes|reviewed\/\d{4}-\d{2})\/[a-z0-9][a-z0-9.-]*$/.test(page))
+      refuse('Unrecognized letter address: ' + page);
+    if (!/^(notes|reviewed\/\d{4}-\d{2})\/[a-z0-9][a-z0-9.-]*$/.test(page)) continue;
+    const file = pageFile(book,page);
+    const text = readUtf8(file);
+    if ((text.split(/^---\s*$/m)[1]?.match(/^delivery_id:/gm) ?? []).length > 1)
+      refuse('Ambiguous delivery identity at ' + page);
+    const note = parseShelfNote(path.basename(file),file,text);
+    const row = {page,sha256,original:'notes/' + path.posix.basename(page),slug:'',
+      delivery:noteFrontmatter(text).get('delivery_id') ?? '',sent:!note.fromLibraryId || note.fromLibraryId === note.localLibraryId};
+    reserve(row);
+    if (pending.has(row.original) || pending.has(page) || !eligibleLetter(note,text,now)) continue;
+    const base = 'letters-' + note.reviewed!.slice(0,7);
+    const month = page.startsWith('reviewed/') ? page.split('/')[1]! : '';
+    if (month) months.add(month);
+    for (let i=1;;i++) {
+      const slug = i === 1 ? base : base + '-' + i;
+      const pages = parts.get(slug) ?? new Map([['_index',''],['_book','']]);
+      const map = 'reviewed/' + month + '/_index';
+      if (pages.size + 1 + (month && !pages.has(map) ? 1 : 0) >= MAX_PAGES_PER_BOOK) continue;
+      if (fs.existsSync(path.join(workspace,'shelf',slug))) refuse('An active Book already holds ' + slug);
+      pages.set(page,sha256);
+      if (month) pages.set(map,'');
+      parts.set(slug,pages);
+      changed.add(slug);
+      row.slug = slug;
+      moves.push(row);
+      remaining.delete(page);
+      break;
+    }
+  }
+  for (const month of months) {
+    const prefix = 'reviewed/' + month + '/';
+    remaining.delete(prefix + '_index');
+    if ([...remaining].some(p=>p.startsWith(prefix))) remaining.add(prefix + '_index');
+  }
+  remaining.add('_index');
+  const projected = [...changed].map(slug => ({ slug, pages:parts.get(slug)!.size,
+    maps:[...parts.get(slug)!.keys()].filter(p=>p.endsWith('_index')) }));
+  const preview = { schema:1, book:book.bookRoot, operation:'Archive closed letters', days:LETTER_ARCHIVE_DAYS, moves, parts:projected,
+    source_pages:source.size, remaining:remaining.size, shortfall:Math.max(0,remaining.size - MAX_PAGES_PER_BOOK + 1),
+    source_maps:['_index', ...[...months].map(month=>'reviewed/'+month+'/_index')],
+    reservations:letterLookupFile(book), shared_library_write:false };
+  const plan_id = sha256OfText(JSON.stringify([workspace,preview,...source,snapshot,addresses]));
+  return {preview:{...preview,plan_id},addresses,months,roots:[book.bookRoot,...[...parts.keys()].map(archivedBookRoot)]};
+}
+
+type ArchiveRecovery = {
+  plan_id: string; roots:string[]; journal:string; digest:string; created:string[];
+};
+
+function rollbackArchive(workspace:string, recovery:ArchiveRecovery): void {
+  const journal = path.join(workspace,'internal','shelf-journals',path.basename(recovery.journal));
+  const bytes = fs.readFileSync(journal);
+  if (sha256OfBytes(bytes) !== recovery.digest) refuse('The archive recovery journal changed. Nothing restored.');
+  const data = JSON.parse(bytes.toString('utf8'));
+  if (data.operation !== 'Archive letters ' + recovery.plan_id || data.book_root !== 'shelf/letters')
+    refuse('The journal does not describe this letter archive.');
+  const allowed = recovery.roots.flatMap(root=>{
+    const store = bookManifestStorePath(workspace,path.posix.basename(root),root==='shelf/letters'?'shelf':'shelf-archive');
+    return [path.resolve(workspace,root)+path.sep,store+path.sep];
+  });
+  for (const entry of data.entries) {
+    if (!allowed.some(prefix=>path.resolve(entry.path).startsWith(prefix))) refuse('Invalid archive recovery path.');
+  }
+  restoreBookJournal(journal);
+  const empty = (dir:string):void => {
+    for (const item of fs.readdirSync(dir,{withFileTypes:true})) if (item.isDirectory()) empty(path.join(dir,item.name));
+    if (!fs.readdirSync(dir).length) fs.rmdirSync(dir);
+  };
+  for (const slug of recovery.created) {
+    if (!recovery.roots.includes(archivedBookRoot(slug))) refuse('Invalid archive recovery root.');
+    const folder = path.dirname(archiveRecordPath(workspace,slug));
+    if (fs.existsSync(folder)) empty(folder);
+  }
+  fs.unlinkSync(archiveRecoveryFile(workspace));
+}
+
+function archiveLetters(workspace:string, book:ShelfBook, now:number, preflight:boolean, approved:string):Record<string,PsJsonValue> {
+  const pending = archiveRecoveryFile(workspace);
+  if (fs.existsSync(pending)) {
+    const saved = readUtf8(pending);
+    const recovery = JSON.parse(saved) as ArchiveRecovery;
+    if (!recovery.roots.includes(book.bookRoot) || recovery.roots.some(root=>root!==book.bookRoot && !/^shelf\/_archive\/letters-\d{4}-\d{2}(?:-\d+)?$/.test(root)))
+      refuse('Invalid interrupted archive roots.');
+    const plan_id = sha256OfText(saved);
+    if (preflight) return {operation:'Restore the interrupted archive from its journal, then preview letters again',
+      plan_id, roots:recovery.roots, interrupted_plan:recovery.plan_id,confirmation_required:true};
+    if (approved !== plan_id) refuse('Preview the interrupted archive recovery and confirm that plan.');
+    return withBookLocks(workspace,recovery.roots,20,()=>{
+      if (readUtf8(pending)!==saved) refuse('Recovery changed under lock.');
+      rollbackArchive(workspace,recovery);
+      return {status:'recovered',next:'deskpost shelf tidy letters --archive --preflight'};
+    });
+  }
+  const plan = planArchive(workspace,book,now);
+  if (preflight) return {...plan.preview,confirmation_required:true};
+  if (!approved || approved !== plan.preview.plan_id) refuse('Missing approval or changed archive plan. Preview again with --preflight.');
+  if (plan.preview.shortfall) refuse('Not enough eligible letters. Missing room for ' + plan.preview.shortfall + ' pages.');
+  return withBookLocks(workspace,plan.roots,20,locks=>{
+    const {preview,addresses,months} = planArchive(workspace,book,now);
+    if (preview.plan_id !== approved) refuse('The archive plan changed under lock. Preview again.');
+    if (!preview.moves.length) return {...preview,status:'nothing to archive'};
+    const paths = [letterLookupFile(book), ...preview.source_maps.map(p=>pageFile(book,p))];
+    const created:string[] = [];
+    const targets = new Map<string,ShelfBook>();
+    for (const part of preview.parts) {
+      const slug = part.slug;
+      const record = archiveRecordPath(workspace,slug);
+      if (!fs.existsSync(record)) created.push(slug);
+      const wikiPath = path.join(path.dirname(record),'wiki');
+      const target = {...book,slug,bookRoot:archivedBookRoot(slug),wikiPath,notesPath:path.join(wikiPath,'notes'),title:'Letters ' + slug.slice(8)};
+      targets.set(slug,target);
+      paths.push(record,pageFile(target,'_book'),...part.maps.map(p=>pageFile(target,p)));
+    }
+    for (const row of preview.moves) paths.push(pageFile(book,row.page),pageFile(targets.get(row.slug)!,row.page));
+    const operation = 'Archive letters ' + approved;
+    const books = [book,...targets.values()];
+    for (const b of books) {
+      const store = bookManifestStorePath(workspace,b.slug,b===book?'shelf':'shelf-archive');
+      paths.push(path.join(store,'dirty.json'),path.join(store,'current.json'));
+    }
+    // Check all existing path components, including dangling links, before journalling any prior bytes.
+    for (const file of paths) {
+      let current = workspace;
+      for (const name of path.relative(workspace,file).split(path.sep)) {
+        current = path.join(current,name);
+        const entry = fs.lstatSync(current,{throwIfNoEntry:false});
+        if (!entry) break;
+        if (entry.isSymbolicLink()) refuse('Linked path in archive plan: ' + current);
+      }
+    }
+    const journal = writeBookJournal({workspace,bookRoot:book.bookRoot,operation,paths}).journalPath;
+    const recovery = {plan_id:approved,roots:plan.roots,journal:path.basename(journal),digest:sha256OfBytes(fs.readFileSync(journal)),created};
+    if (fs.existsSync(pending)) refuse('An interrupted archive needs recovery first.');
+    try {
+      const mutations = books.map(b=>enterBookMutation({workspace,slug:b.slug,bookRoot:b.bookRoot,
+        collection:b===book?'shelf':'shelf-archive',reason:operation,lock:locks.find(lock=>lock.bookRoot===b.bookRoot)!}));
+      writeAtomicText(pending,JSON.stringify(recovery));
+      for (const part of preview.parts) {
+        const {slug} = part;
+        const target = targets.get(slug)!;
+        fs.mkdirSync(target.notesPath,{recursive:true});
+        const record = archiveRecordPath(workspace,slug);
+        const entry = '## ' + target.title + '\n\n- **Kind:** capture\n- **Letters:** yes\n';
+        const previous = fs.existsSync(record) ? JSON.parse(readUtf8(record)) : {
+          schema:1,slug,title:target.title,archived_on:new Date(now).toISOString().slice(0,10),
+          reason:'Closed letter history',catalog_entry:entry,letter_archive:true};
+        writeAtomicText(record,JSON.stringify({...previous,page_count:part.pages})+'\n');
+        if (!fs.existsSync(pageFile(target,'_book'))) writeAtomicText(pageFile(target,'_book'),entry.slice(1));
+      }
+      for (const row of preview.moves) {
+        const bytes = fs.readFileSync(pageFile(book,row.page));
+        const dest = pageFile(targets.get(row.slug)!,row.page);
+        if (sha256OfBytes(bytes) !== row.sha256) refuse('Changed source ' + row.page);
+        fs.mkdirSync(path.dirname(dest),{recursive:true});
+        fs.writeFileSync(dest,bytes,{flag:'wx'});
+        if (sha256OfBytes(fs.readFileSync(dest)) !== row.sha256) refuse('Failed archive readback for ' + row.page);
+      }
+      const lookup = JSON.stringify([...addresses,...preview.moves])+'\n';
+      writeAtomicText(letterLookupFile(book),lookup);
+      if (readUtf8(letterLookupFile(book)) !== lookup) refuse('Letter lookup failed readback.');
+      for (const row of preview.moves) fs.unlinkSync(pageFile(book,row.page));
+      if (process.env['LIBRARY_LETTER_ARCHIVE_FAULT'] === 'after-removal') throw new ArchiveInterrupted('Interrupted after source removal.');
+      for (const month of months) updateMonthIndex(book,month);
+      updateShelfNoteIndex(book);
+      for (const part of preview.parts) {
+        const target = getArchivedShelfBook(workspace,part.slug);
+        for (const map of part.maps) if (map.startsWith('reviewed/')) updateMonthIndex(target,map.split('/')[1]!);
+        updateShelfNoteIndex(target);
+        if (inventory(target).size !== part.pages) refuse('Archive count differs from preview.');
+      }
+      if (inventory(book).size !== preview.remaining) refuse('Active count differs from preview.');
+      for (const mutation of mutations.reverse()) {
+        const source = mutation.slug === book.slug ? book : getArchivedShelfBook(workspace,mutation.slug);
+        const result = completeBookMutation(mutation,newBookManifestForShelfBook(source));
+        if (result.status !== 'committed') refuse(result.summary);
+      }
+      fs.unlinkSync(pending);
+      return {...preview,status:'archived'};
+    } catch (error) {
+      if (error instanceof ArchiveInterrupted) throw error;
+      if (fs.existsSync(pending)) rollbackArchive(workspace,recovery);
+      else restoreBookJournal(journal);
+      throw error;
+    }
+  });
+}
+
 export function shelfTidyVerb(argv: string[], workspace: string, now: number = Date.now()): Record<string, PsJsonValue> {
   const parsed = parseArguments(argv, argumentTable('shelf', 'tidy'));
   const slug = (parsed.positional[0] ?? '').trim();
@@ -220,6 +491,11 @@ export function shelfTidyVerb(argv: string[], workspace: string, now: number = D
   const days = Number(daysText);
   const planIdGiven = (parsed.options.get('plan-id') ?? '').trim();
   const confirmed = parsed.flags.has('user-confirmed') && planIdGiven !== '';
+  if (parsed.flags.has('archive')) {
+    if (slug !== 'letters' || parsed.options.has('days') || restore !== undefined)
+      refuse('--archive is only for letters, without --days or --restore.');
+    return archiveLetters(workspace, book, now, parsed.flags.has('preflight'), confirmed ? planIdGiven : '');
+  }
   const base = { schema: 1, book: `shelf/${slug}`, shared_library_write: false } as const;
 
   if (restore !== undefined) {

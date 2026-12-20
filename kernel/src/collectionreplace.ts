@@ -25,7 +25,7 @@ import { completeBookMutation, enterBookMutation, type BookMutation } from './mu
 import { getStoredBookManifest } from './manifeststore.ts';
 import { collectionBookSlugs, collectionBookWiki, newBookManifestForCollectionBook, rebuildCollectionManifestHeld } from './collectionbooks.ts';
 import { assertInsideRoot, convertToBookPagePath, escapingBookLinkWarnings, renderPageBody } from './pagepath.ts';
-import { deskEntriesForSeat, requireSeat } from './seatdesk.ts';
+import { deskEntriesForSeat, requireSeat, resolveSeatName } from './seatdesk.ts';
 import { parseBookRoot } from './places.ts';
 import { pageComparisonSha256, sha256OfText } from './sha.ts';
 import { writeAtomicText } from './fsx.ts';
@@ -104,6 +104,12 @@ function planReplace(argv: string[], workspace: string): ReplacePlan {
   if (!SLUG.test(slug)) refuse('Book slug must contain only lowercase letters, digits, and hyphens.');
   if (!collectionBookSlugs(workspace, 'active').includes(slug)) {
     if (collectionBookSlugs(workspace, 'archive').includes(slug)) {
+      const stateDirectory = path.join(workspace, '.claude');
+      const { seat } = resolveSeatName({ seat: parsed.options.get('seat'), stateDirectory });
+      if (seat && deskEntriesForSeat(stateDirectory, seat, 'books').some(entry => parseBookRoot(entry.trim())?.root === `shared/${slug}`)) {
+        const page = convertToBookPagePath(pageArgument);
+        refuse(`The local archive is read-only. For the open shared Book use deskpost shared replace-page ${slug} ${page} --content-path <file> --preflight. Nothing was changed.`);
+      }
       refuse(`Book '${slug}' is in the collection's archive, which is read-only. Nothing was changed.`);
     }
     refuse(`There is no Book '${slug}' in this Library's collection (collection/books/${slug}/wiki). Nothing was changed.`);

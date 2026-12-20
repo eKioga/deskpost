@@ -140,7 +140,7 @@ export async function rebuildSharedManifests(workspace: string): Promise<Record<
     upkeepErrors.push({ reason: (error as Error).message });
   }
   for (const [folder, collection, nodes] of [['books', 'shared', active], ['archive', 'shared-archive', archive]] as const) {
-    const listed = nodes.filter(node => node.type === 'directory').map(node => String(node.directory_path).split('/').pop()!).filter(slug => SLUG.test(slug));
+    const listed = nodes.filter(node => node.type === 'directory').map(node => String(node.directory_path).split('/').pop()!).filter(slug => SLUG.test(slug) && (collection !== 'shared-archive' || slug !== 'projects'));
     const roster: { slug: string; unavailable?: string; unavailable_class?: string; pages_withheld?: { page: string; reason: string }[]; maintained_by?: SharedMaintainer[]; maintained_unreadable?: string }[] = [];
     for (const slug of listed) {
       const entry: typeof roster[number] = { slug };

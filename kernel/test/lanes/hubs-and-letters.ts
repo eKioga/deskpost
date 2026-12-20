@@ -700,12 +700,12 @@ async function section1414(): Promise<void> {
     const letter = w.capture(0, ['--for', 'second', '--title', 'Read this letter'], 'codex');
     const page = String(letter['page']);
     const listed = w.cli(1, ['letters', 'list'], 'codex');
-    check(listed.stdout.includes(`Read with read_open_book_page: Book letters, page ${page}.`), '1414: text names the exact validated reader route');
+    check(listed.stdout.includes(`Read with read_open_book_page: slug letters, page ${page}, place shelf.`), '1414: text names the exact validated reader route');
     const bare = w.cli(1, ['letters'], 'codex');
     equal(bare.exit, 0, '1414: bare letters succeeds');
     equal(bare.stdout, listed.stdout, '1414: bare letters lists the same letters');
     const row = w.json(w.cli(1, ['letters', 'list', '--json'], 'codex'))['letters'].find((item: Record<string, unknown>) => item['page'] === page);
-    same(row?.['read_route'], { tool: 'read_open_book_page', book: 'letters', page }, '1414: JSON names tool, Book and page');
+    same(row?.['read_route'], { tool: 'read_open_book_page', book: 'letters', page, place: 'shelf' }, '1414: JSON names tool, Book, page and place');
     equal(w.cli(1, ['desk', 'open', 'book', 'reports', '--location', 'shelf']).exit, 0, '1414: open reports');
     w.json(w.cli(1, ['capture', 'reports', '--title', 'A pending report', '--body', 'Please look.', '--json']));
     const bareReports = w.cli(1, ['reports']);
@@ -2313,12 +2313,13 @@ async function section1466(): Promise<void> {
     const away = (fields: Partial<typeof entry>) => put(awayFile, JSON.stringify({ ...entry, delivery_id: awayId, letter_page: 'notes/k7', title: 'Kickoff: k7',
       body: buildEnvelope('k7', fs.readFileSync(awayPage, 'utf8')).text, metadata: { from_seat: 'first' }, ...fields }, null, 2));
     const fromHere = () => ({
-      needs: readNeedsYou(w.ws).sections.find(section => section.key === 'kickoffs')!.items.filter(item => item.seat === 'first').map(item => item.text),
+      needs: readNeedsYou(w.ws).sections.find(section => section.key === 'kickoffs')!.items.filter(item => item.seat === 'first' && item.text.includes('k7')).map(item => item.text),
       row: builderRunStates(w.ws, 'first').find(row => row.current === 'k7') ?? null,
       meanwhile: prepare(),
     });
     check(!fs.readFileSync(path.join(hub('first'), '_project.md'), 'utf8').includes('Run k7'), '1466: the sender\'s Hub has no k7 pointer');
     away({});
+    check(readNeedsYou(w.ws).sections[0]!.items.some(item => item.text.includes('w46') && item.text.includes('may be running')), '1466: unfinished w46 stays visible');
     const awayQueued = fromHere();
     same([awayQueued.needs, awayQueued.row], [[], null], '1466: a queued send from here shows nothing sent');
     check(!String(awayQueued.meanwhile.request).includes('k7'), '1466: meanwhile names no queued send from here');
@@ -2397,6 +2398,89 @@ async function section1466(): Promise<void> {
     const awayBare = fromHere();
     same([awayBare.needs, awayBare.row], [[], null], '1466: the production k7 handback (no colon, a Ran line) ends the send in needs-you and the run states');
     check(!String(awayBare.meanwhile.request).includes('k7'), '1466: meanwhile drops a send whose production handback letter has arrived');
+
+    handback('builder', entry.recipient_library_id, 'K7 continuation handback: pull request 56 open');
+    same(fromHere().needs, [], '1466: continuation handback ends k7');
+
+    // Same revision, independent seats and offices. Read each command's facts on the same snapshot.
+    const office = entry.recipient_library_id, otherOffice = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    let sequence = 10;
+    const deliver = (id: string, seat = 'builder', library = office, title = '', fields: Record<string, unknown> = {}) => {
+      const delivery_id = 'fixture-20261209t000000z-' + String(++sequence).padStart(8, '0');
+      const body = '# ' + id + '\n\nROWS:\n';
+      if (!title) put(path.join(hub('first'), 'kickoffs', id + '.md'), body);
+      put(path.join(path.dirname(awayFile), delivery_id + '.json'), JSON.stringify({ ...entry, delivery_id,
+        title: title || 'Kickoff: ' + id, body: title ? 'letter' : buildEnvelope(id, body).text,
+        state: 'sent', metadata: { from_seat: 'first' }, for_seat: seat, recipient_library_id: library,
+        recipient_library_card: library === office ? 'workshop' : 'remote', sent_utc: new Date(Date.UTC(2026, 11, 9, 1, sequence)).toISOString(), ...fields }));
+      return delivery_id;
+    };
+    const deliveries = (id: string, ...expected: string[]) => {
+      const rows = builderRunStates(w.ws, 'first').filter(row => row.current === id && row.sent_only);
+      const dashboard = dashboardReport(w.ws, { seat: 'first', columns: 400, now: Date.now() });
+      const needs = readNeedsYou(w.ws).sections[0]!.items.filter(item => item.text.includes(': ' + id + ' for '));
+      same(rows.map(row => row.sent?.delivery_id).sort(), expected.sort(), '1466: kickoff status receipts ' + id);
+      same(dashboard.builders?.filter(row => row.current === id).map(row => row.sent?.delivery_id).sort(), expected, '1466: dashboard receipts ' + id);
+      equal(needs.length, expected.length, '1466: needs-you deliveries ' + id);
+      for (const row of rows) {
+        check(needs.some(item => item.text.includes('for ' + row.seat + ', sent to ' + row.sent?.office)) &&
+          kickoffStatusText(rows).includes('sent to ' + row.sent?.office), '1466: matching destination ' + id);
+      }
+    };
+    deliver('w32');
+    const a = deliver('w32'), b = deliver('w32', 'other'), c = deliver('w32', 'builder', otherOffice);
+    deliveries('w32', a, b, c);
+    handback('builder', otherOffice, 'W32 handback - pull request 61 at a59c34c1');
+    deliveries('w32', a, b);
+    handback('builder', office, 'W32 handback - pull request 61 at a59c34c1');
+    deliveries('w32', b, c);
+    handback('other', office, 'w32, handback received');
+    deliveries('w32', a, c);
+    for (const [id, heading] of [['w24', 'w24 Handback to deskpost-lead'], ['w27-r2', 'w27-r2 continuation handback: pull request 56 open'],
+      ['w31', 'w31—handback'], ['w35', 'w35: final handback']] as const) {
+      const receipt = deliver(id);
+      for (const [seat, library, recipient] of [['other', office, 'first'], ['builder', otherOffice, 'first'], ['builder', office, 'second']] as const) {
+        handback(seat, library, heading, '', recipient);
+        deliveries(id, receipt);
+      }
+      handback('builder', office, heading);
+      deliveries(id);
+    }
+    const threeReceipt = deliver('w3');
+    handback('builder', office, 'w32 handback - done');
+    deliveries('w3', threeReceipt);
+    handback('builder', office, 'w3-b handback: sibling');
+    deliveries('w3', threeReceipt);
+    const nine = deliver('w9');
+    deliver('w9', 'builder', office, 'w9-b is paused');
+    deliveries('w9', nine);
+    deliver('w91');
+    handback('builder', office, 'w9: pull request 12 open, sensitive: hold it');
+    deliveries('w9', nine);
+    for (const fields of [{ state: 'unsent' }, { state: 'refused' }, { book: 'reports' }, { book: 'notes' }, { metadata: { from_seat: 'second' } },
+      { for_seat: 'other' }, { recipient_library_id: otherOffice }]) {
+      deliver('w9', 'builder', office, 'w9 is paused: do not receive or run it', fields);
+      deliveries('w9', nine);
+    }
+    deliver('w9', 'builder', office, 'w9 is paused: do not receive or run it');
+    deliveries('w9');
+    for (const [id, next] of [['w28', 'w28-r2'], ['w32-r2', 'w32-r3'], ['w41-r9', 'w41-r10']] as const) {
+      const receipt = deliver(id);
+      handback('builder', office, next + ' handback: done');
+      deliver(next, 'other');
+      deliver(next, 'builder', otherOffice);
+      deliver(next, 'builder', office, '', { state: 'refused' });
+      deliveries(id, receipt);
+      deliver(next);
+      deliveries(id);
+    }
+    handback('builder', office, 'unrelated');
+    deliver('w28-r2', 'builder', office, 'w28-r2 is superseded by w28-r3: do not run w28-r2', { book: 'letters' });
+    const pending = builderRunStates(w.ws, 'first').filter(row => row.current === 'w28-r2');
+    check(pending.length === 2 && !pending.some(row => row.seat === 'builder' && row.sent?.library_id === office), '1466: superseded only at one destination');
+    deliver('w39');
+    deliver('w39', 'builder', office, 'w39 is withdrawn');
+    deliveries('w39');
 
     // No source-less time rule, and another seat's Hub closed here is no problem of this seat's; its own Hub still is.
     for (const ran of [read, missing, noWiki, queued.meanwhile, sent.meanwhile]) {
@@ -2767,6 +2851,290 @@ function makeDevHub(ws: string, slug: string): void {
 
 /** A canonical Run pointer for a fixture Hub. */
 const runPointer = (slug: string, id: string, extra = '') => `- [ ] Run ${id}: [[projects/${slug}/kickoffs/${id}]]${extra}`;
+
+async function section1461(): Promise<void> {
+  const w = await letterWorkspace('c256-remove-item');
+  try {
+    const f = closeFixture(w, ['- [ ] Before', '- [ ] Remove this', '  - Nested', '- [x] After'], []);
+    const table = '\n## Rows\n\n| Name | Value |\n| :--- | ---: |\n| Same one | First |\n| Same two | Second |\n';
+    fs.appendFileSync(f.root, table);
+    const edit = (section: string, match: string, ...extra: string[]) =>
+      w.cli(0, ['hub', 'edit', 'first', '--mode', 'remove-item', '--section', section, '--match-text', match, ...extra, '--json']);
+    const before = f.rootText();
+    for (const match of ['Name', ':---', 'Same', 'Missing']) {
+      check(edit('Rows', match, '--preflight').exit !== 0, '1461: unsafe match is refused: ' + match);
+    }
+    check(edit('Rows', 'Same', '--occurrence', '3', '--preflight').exit !== 0, '1461: out of range');
+    const list = w.json(edit('Now', 'Remove this', '--preflight'));
+    equal(list.item_before, '- [ ] Remove this\n  - Nested', '1461: preview shows the entire item');
+    equal(list.confirmation_required, true, '1461: removal needs confirmation');
+    check(edit('Now', 'Remove this', '--plan-id', String(list.plan_id)).exit !== 0, '1461: no confirmation');
+    check(edit('Now', 'Remove this', '--user-confirmed', '--plan-id', 'incorrect').exit !== 0, '1461: wrong plan');
+    equal(f.rootText(), before, '1461: refused edits wrote nothing');
+    equal(edit('Now', 'Remove this', '--user-confirmed', '--plan-id', String(list.plan_id)).exit, 0, '1461: remove one list item');
+    const row = w.json(edit('Rows', 'Same', '--occurrence', '2', '--preflight'));
+    equal(row.item_before, '| Same two | Second |', '1461: preview shows the selected row');
+    equal(edit('Rows', 'Same', '--occurrence', '2', '--user-confirmed', '--plan-id', String(row.plan_id)).exit, 0, '1461: remove one row');
+    equal(f.rootText(), before.replace('- [ ] Remove this\n  - Nested\n', '').replace('| Same two | Second |\n', ''), '1461: exact page after removal');
+  } finally { await w.dispose(); }
+}
+
+async function section1498(): Promise<void> {
+  const w = await letterWorkspace('c256-add-before');
+  try {
+    const f = closeFixture(w, ['- [ ] Item'], []);
+    const before = f.rootText();
+    const edit = (...args: string[]) => w.cli(0, ['hub', 'edit', 'first', ...args, '--json']);
+    const add = ['--mode', 'add-section', '--section', 'New', '--content', 'Inserted.'];
+    const first = /^## (.+)$/m.exec(before)![1]!;
+    check(edit(...add, '--before', 'Missing', '--preflight').exit !== 0, '1498: missing heading refuses');
+    for (const mode of ['new-page', 'close-item', 'append-section']) {
+      const ran = edit('--mode', mode, '--before', first, '--preflight');
+      check(ran.exit !== 0 && (ran.stdout + ran.stderr).includes('--before is for add-section only'), '1498: --before refuses in ' + mode);
+    }
+    for (const mode of ['new-page', 'close-item', 'add-section']) {
+      const ran = edit('--mode', mode, '--column', 'Name', '--preflight');
+      check(ran.exit !== 0 && (ran.stdout + ran.stderr).includes('--column is for replace-cell only'), '1498: --column refuses in ' + mode);
+    }
+    fs.appendFileSync(f.root, '\n## ' + first + '\n');
+    check(edit(...add, '--before', first, '--preflight').exit !== 0, '1498: repeated heading refuses');
+    fs.writeFileSync(f.root, before);
+    equal(edit(...add, '--before', first).exit, 0, '1498: insert before first section');
+    equal(f.rootText(), before.replace('## ' + first + '\n', '## New\n\nInserted.\n\n## ' + first + '\n'), '1498: order and text preserved');
+    equal(edit('--mode', 'add-section', '--section', 'End', '--content', 'Appended.').exit, 0, '1498: append without --before');
+    check(f.rootText().endsWith('## End\n\nAppended.\n'), '1498: appended at the end');
+
+    const { nextSectionLines } = await import('../../src/hubedit.ts');
+    const pending = runPointer('first', 'c1');
+    closeFixture(w, ['- [ ] Item'], [pending]);
+    const intact = fs.readFileSync(f.root);
+    const content = path.join(w.root, 'background.md');
+    const insert = (...extra: string[]) =>
+      edit('--mode', 'add-section', '--section', 'Background', '--before', 'Next', '--content-path', content, ...extra);
+    const tickFence = String.fromCharCode(96).repeat(3);
+    for (const [text, cause] of [['~~~text\nexample\n', 'fence'], [tickFence + 'text\nexample\n', 'fence'], ['<!-- note\n', 'comment']]) {
+      for (const flags of [['--preflight'], []]) {
+        fs.writeFileSync(f.root, intact);
+        fs.writeFileSync(content, text!);
+        const result = insert(...flags);
+        check(result.exit !== 0 && (result.stdout + result.stderr).includes(cause!), '1498: refuses open ' + cause + ' in ' + (flags[0] ?? 'direct apply'));
+        check(fs.readFileSync(f.root).equals(intact), '1498: refusal leaves original bytes intact');
+      }
+    }
+    for (const text of ['~~~text\n# example\n~~~\n', '<!-- note\n# example\n-->\n']) {
+      fs.writeFileSync(f.root, intact);
+      fs.writeFileSync(content, text);
+      equal(insert('--preflight').exit, 0, '1498: balanced content previews');
+      equal(insert().exit, 0, '1498: balanced content applies');
+      const written = f.rootText();
+      check(written.indexOf('## Background') < written.indexOf('## Next'), '1498: Background is before Next');
+      check(nextSectionLines(written).includes(pending), '1498: Next still exposes its pending pointer');
+    }
+  } finally { await w.dispose(); }
+}
+
+async function section1526(): Promise<void> {
+  const w = await letterWorkspace('c256-replace-cell');
+  try {
+    const f = closeFixture(w, ['- [ ] Item'], []);
+    const table = '\n## Rows\n\n| Name | Value | Details |\n| --- | --- | --- |\n| First | Old | a\\|b |\n| Second | Keep | c |\n| Short | d |\n';
+    fs.appendFileSync(f.root, table + '\n## Repeated\n\n| Name | Value | Value |\n| --- | --- | --- |\n| Repeated | e | f |\n');
+    const before = f.rootText();
+    const edit = (section: string, match: string, column: string, content: string, ...extra: string[]) =>
+      w.cli(0, ['hub', 'edit', 'first', '--mode', 'replace-cell', '--section', section, '--match-text', match, '--column', column, '--content', content, ...extra, '--json']);
+    for (const [section, match, column, content] of [
+      ['Rows', 'First', 'Unknown', 'New'], ['Rows', 'Short', 'Value', 'New'],
+      ['Repeated', 'Repeated', 'Value', 'New'], ['Rows', ' | ', 'Value', 'New'],
+      ['Rows', 'First', 'Value', 'one\ntwo'],
+    ]) {
+      check(edit(section!, match!, column!, content!, '--preflight').exit !== 0, '1526: invalid cell edit refused: ' + [section, match, column]);
+    }
+    const preview = w.json(edit('Rows', 'First', 'Value', 'new|value', '--preflight'));
+    equal(preview.item_before, '| First | Old | a\\|b |', '1526: before row');
+    equal(preview.item_after, '| First | new\\|value | a\\|b |', '1526: after row');
+    equal(preview.confirmation_required, true, '1526: changed line requires confirmation');
+    check(edit('Rows', 'First', 'Value', 'new|value', '--plan-id', String(preview.plan_id)).exit !== 0, '1526: preflight alone is insufficient');
+    equal(f.rootText(), before, '1526: no write without confirmation');
+    equal(edit('Rows', 'First', 'Value', 'new|value', '--user-confirmed', '--plan-id', String(preview.plan_id)).exit, 0, '1526: replace one cell');
+    equal(f.rootText(), before.replace('| First | Old | a\\|b |', '| First | new\\|value | a\\|b |'), '1526: no adjacent change');
+    fs.appendFileSync(f.root, '\n## Backslashes\n\n| Name | Value | Details |\n| --- | --- | --- |\n|Third|Old|Keep|\n|Fourth|  |Keep|\n');
+    for (const [name, expected] of [['Third', '|Third|folder\\ |Keep|'], ['Fourth', '|Fourth|  folder\\ |Keep|']]) {
+      const plan = w.json(edit('Backslashes', name!, 'Value', 'folder\\', '--preflight'));
+      equal(plan.item_after, expected, '1526: trailing backslash leaves the next cell intact in ' + name);
+      equal(edit('Backslashes', name!, 'Value', 'folder\\', '--user-confirmed', '--plan-id', String(plan.plan_id)).exit, 0, '1526: apply trailing backslash in ' + name);
+      check(f.rootText().includes(expected!), '1526: stored row keeps the next cell in ' + name);
+    }
+    const file = path.join(w.root, 'one-cell.txt');
+    fs.writeFileSync(file, 'From file\n');
+    const fromFile = w.json(w.cli(0, ['hub', 'edit', 'first', '--mode', 'replace-cell', '--section', 'Backslashes',
+      '--match-text', 'Third', '--column', 'Value', '--content-path', file, '--preflight', '--json']));
+    equal(fromFile.item_after, '|Third|From file |Keep|', '1526: one-line file may have a final line break');
+
+    fs.appendFileSync(f.root, '\n## No trailing pipe\n\n| Name | Value |\n| --- | --- |\n| One | Old\n| Two | Keep\n');
+    const original = f.rootText();
+    const clear = w.json(edit('No trailing pipe', 'One', 'Value', '', '--preflight'));
+    equal(edit('No trailing pipe', 'One', 'Value', '', '--user-confirmed', '--plan-id', String(clear.plan_id)).exit, 0, '1526: clear final cell without trailing pipe');
+    equal(f.rootText(), original.replace('| One | Old\n', '| One | |\n'), '1526: the empty final cell and other cells are preserved');
+    const refill = w.json(edit('No trailing pipe', 'One', 'Value', 'Refilled', '--preflight'));
+    equal(edit('No trailing pipe', 'One', 'Value', 'Refilled', '--user-confirmed', '--plan-id', String(refill.plan_id)).exit, 0, '1526: refill previously cleared final cell');
+    equal(f.rootText(), original.replace('| One | Old\n', '| One | Refilled|\n'), '1526: refill changes only the selected cell');
+  } finally { await w.dispose(); }
+}
+
+async function section1528(): Promise<void> {
+  const w = await letterWorkspace('c256-routed-title');
+  try {
+    const file = path.join(w.root, 'forward.md');
+    const route = (original: string, ...extra: string[]) =>
+      w.cli(1, ['capture', 'letters', '--routes', original, '--for', 'first', '--content-path', file, ...extra, '--json']);
+    const original = String(w.capture(0, ['--for', 'second', '--title', 'Original letter']).page);
+    fs.writeFileSync(file, '# Follow up\n\nPlease take a look.\n');
+    const preview = w.json(route(original, '--preflight'));
+    equal(preview.note_title, 'Follow up', '1528: preview uses the supplied heading');
+    equal(preview.title_source, 'body H1', '1528: preview names the source');
+    const written = w.json(route(original));
+    equal(written.note_title, 'Follow up', '1528: apply uses the supplied heading');
+    if (typeof written.page !== 'string') return;
+    const text = fs.readFileSync(w.file(String(written.page)), 'utf8');
+    check(text.includes('Originally from seat') && text.includes('## Original letter') && text.includes('# Original letter'), '1528: provenance and original retained');
+    check(fs.readFileSync(w.file(original), 'utf8').includes('review: done'), '1528: original closed');
+    const another = String(w.capture(0, ['--for', 'second', '--title', 'Another original']).page);
+    equal(w.json(route(another, '--title', 'Explicit title', '--preflight')).note_title, 'Explicit title', '1528: explicit route title wins');
+    fs.writeFileSync(file, 'No heading.\n');
+    const refused = route(another, '--preflight');
+    check(refused.exit !== 0 && (refused.stderr + refused.stdout).includes('Title is required'), '1528: neither title nor heading is refused');
+  } finally { await w.dispose(); }
+}
+
+async function section1535(): Promise<void> {
+  for (const [args, flag] of [[['capture', '--help'], '--body'], [['hub', 'edit', '--help'], '--content']] as const) {
+    const help = runCli([...args]);
+    const line = help.stdout.split(/\r?\n/).find(line => line.includes('On Windows') && line.includes(flag) && line.includes('final one-line'));
+    check(line !== undefined && ['--preflight', '--plan-id', '--json', '--content-path'].every(word => line.includes(word)), '1535: Windows advice for ' + flag);
+  }
+}
+
+async function section1536(): Promise<void> {
+  const w = await letterWorkspace('c256-shelf-book-hint');
+  try {
+    const open = (...args: string[]) => w.cli(0, ['desk', 'open', 'book', ...args]);
+    const reports = open('reports');
+    check(reports.exit !== 0 && reports.stderr.includes('deskpost desk open book reports --location shelf'), '1536: missing local Book names its Shelf route');
+    equal(open('reports', '--location', 'shelf').exit, 0, '1536: suggested Shelf route succeeds');
+    const unknown = open('missing-book');
+    check(unknown.exit !== 0 && !unknown.stderr.includes('--location shelf'), '1536: nonexistent Book has no Shelf hint');
+  } finally { await w.dispose(); }
+}
+
+async function section1537(): Promise<void> {
+  const { checkLetterGo } = await import('../../src/lettergo.ts');
+  const w = await letterWorkspace('c256-queued-go');
+  const prior = process.env.CLAUDE_CONFIG_DIR;
+  try {
+    process.env.CLAUDE_CONFIG_DIR = w.root;
+    const state = path.join(w.ws, '.claude');
+    const now = new Date('2026-12-19T12:00:00Z');
+    const session = '14000000-0000-4000-8000-000000001537';
+    fs.writeFileSync(path.join(state, 'seats', 'first', 'activity.json'), JSON.stringify({
+      session_id: session, assistant: 'claude', conversation_recorded_utc: now.toISOString(),
+    }));
+    const folder = path.join(w.root, 'projects', 'fixture');
+    fs.mkdirSync(folder, { recursive: true });
+    const file = path.join(folder, session + '.jsonl');
+    const queue = { type: 'queue-operation', operation: 'enqueue', timestamp: now.toISOString(), content: 'yes, do it' };
+    const user = { type: 'user', origin: { kind: 'human' }, timestamp: now.toISOString(), message: { content: queue.content } };
+    fs.writeFileSync(file, [queue, { ...user, message: { content: '<system-reminder>yes, do it</system-reminder>' } },
+      { ...user, message: { content: '<pasted_content>yes, do it</pasted_content>' } }].map(row => JSON.stringify(row)).join('\n'));
+    let refusal = '';
+    try { checkLetterGo(state, 'first', 'launcher', queue.content, now); }
+    catch (error) { refusal = (error as Error).message; }
+    check(refusal.includes('found no matching typed message'), '1537: enqueue record only is refused');
+    for (const phrase of ['this conversation', 'last 24 hours', 'Pasted passages', 'excluded tag']) {
+      check(refusal.includes(phrase), '1537: refusal explains ' + phrase);
+    }
+    fs.appendFileSync(file, '\n' + JSON.stringify(user));
+    equal(checkLetterGo(state, 'first', 'launcher', queue.content, now).typed, now.toISOString(), '1537: recorded human message after enqueue is accepted');
+  } finally {
+    if (prior === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = prior;
+    await w.dispose();
+  }
+}
+
+async function section1542(): Promise<void> {
+  const { answerReaderTool, readerContext } = await import('../../src/reader.ts');
+  const w = await letterWorkspace('c256-shelf-letter-route');
+  try {
+    const letter = w.capture(0, ['--for', 'second', '--title', 'Shelf original']);
+    const row = w.json(w.cli(1, ['letters', 'list', '--json'])).letters.find((entry: { page: string }) => entry.page === letter.page);
+    const context = readerContext(w.ws, path.join(w.ws, '.claude'), 'second');
+    const read = (route: { book: string; page: string; place?: string }) => answerReaderTool(context, 'read_open_book_page', {
+      required: name => name === 'slug' ? route.book : route.page,
+      optional: name => name === 'place' ? route.place : undefined,
+    });
+    const route = row.read_route;
+    equal(route.place, 'shelf', '1542: list chooses the Shelf');
+    check((await read(route)).text.includes('# Shelf original'), '1542: list route gets the letter');
+    const other = path.join(w.ws, 'collection', 'books', 'letters', 'wiki');
+    fs.mkdirSync(other, { recursive: true });
+    fs.writeFileSync(path.join(other, '_book.md'), '# Other Letters\n');
+    equal(w.cli(1, ['desk', 'open', 'book', 'letters', '--location', 'collection']).exit, 0, '1542: another letters Book opens');
+    let refused = '';
+    try { await read({ book: route.book, page: route.page }); }
+    catch (error) { refused = (error as Error).message; }
+    check(refused.includes('open in two places') && !refused.includes('not in this Book'), '1542: the old route refuses ambiguity: ' + refused);
+    try {
+      check((await read(route)).text.includes('# Shelf original'), '1542: explicit place resolves the Shelf letter with both Books open');
+    } catch (error) { check(false, '1542: listed route with both Books open: ' + (error as Error).message); }
+  } finally { await w.dispose(); }
+}
+
+async function section1569(): Promise<void> {
+  const { buildEnvelope } = await import('../../src/kickoffenvelope.ts');
+  const { sentElsewhere } = await import('../../src/needsyou.ts');
+  const { meanwhilePrepare } = await import('../../src/meanwhile.ts');
+  const w = await letterWorkspace('c256-meanwhile-volume');
+  try {
+    makeDevHub(w.ws, 'first');
+    const hub = path.join(w.ws, 'collection', 'projects', 'first');
+    const docs = path.join(hub, 'notes'), kickoffs = path.join(hub, 'kickoffs');
+    const outbox = path.join(w.ws, 'internal', 'postbox', 'outbox');
+    const office = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const captured = '2026-12-19T02:00:00Z';
+    const put = (file: string, body: string) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, body);
+    };
+    for (let n = 0; n < 250; n++) put(path.join(docs, '2026-12-19-note-' + n + '.md'), '# A Hub note\n\nRoutine history.\n');
+    for (let n = 1; n <= 23; n++) {
+      const id = 'w' + n, body = '# Kickoff ' + id + '\n\nROWS:\n';
+      const delivery = 'fixture-20261219t000000z-' + String(n).padStart(8, '0');
+      put(path.join(kickoffs, id + '.md'), body);
+      put(path.join(outbox, delivery + '.json'), JSON.stringify({
+        schema: 1, delivery_id: delivery, created_utc: '2026-12-19T00:00:00Z', sent_utc: '2026-12-19T01:00:00Z',
+        state: 'sent', book: 'letters', for_seat: 'builder', recipient_library_id: office, recipient_library_card: 'workshop',
+        title: 'Kickoff: ' + id, metadata: { from_seat: 'first' }, body: buildEnvelope(id, body).text,
+      }));
+    }
+    equal(sentElsewhere(w.ws, ['first']).sends.length, 23, '1569: all fixture sends are recognized');
+    for (let n = 1; n <= 23; n++) {
+      put(w.file('notes/handback-' + n), '---\ncaptured: ' + captured + '\nreview: pending\nfrom_seat: builder\nfor_seat: first\nfrom_library_id: ' + office + '\n---\n\n# w' + n + ' handback: pushed\n');
+    }
+    const args = ['meanwhile', 'prepare', '--seat', 'first', '--json'];
+    const times = [];
+    for (let run = 0; run < 3; run++) {
+      const start = performance.now();
+      const result = w.cli(0, args);
+      times.push(Math.round(performance.now() - start));
+      const data = w.json(result);
+      check(!data.runs?.some((row: { sent_only: boolean }) => row.sent_only), '1569: finished sends do not appear as active work');
+    }
+    const observed = await countedRun(w.ws, 'first', () => meanwhilePrepare(w.ws, 'first'));
+    const buckets = Object.fromEntries(['internal/postbox/outbox/', 'shelf/letters/', 'collection/projects/first/notes/', 'collection/projects/first/kickoffs/']
+      .map(prefix => [prefix, observed.reads.filter(file => file.startsWith(prefix)).length]));
+    process.stdout.write('1569 timing milliseconds ' + JSON.stringify(times) + ', reads by path ' + JSON.stringify(buckets) + ', total reads ' + observed.reads.length + ', Git calls ' + observed.git + '\n');
+  } finally { await w.dispose(); }
+}
 
 async function section1499(): Promise<void> {
   const { spawnSync } = await import('node:child_process');
@@ -3164,8 +3532,8 @@ async function section1511(): Promise<void> {
     same(f.history(), ['2026-11-01-hub-history-tidy-1.md', '2026-11-02-hub-history-tidy-2.md'], '1511: no new page is made');
     equal(f.notesText('2026-11-01-hub-history-tidy-1.md'), '# first: tidy 1\n\nOld.\n', '1511: the older page is untouched');
     // The root's pointer still named the first close's page (removed above), so this close retargets it and says so.
-    equal(f.notesText('2026-11-02-hub-history-tidy-2.md'), second + `\nReplaced pointer: Closed items: [[projects/first/notes/${made.slice(0, -3)}]]\n\n- [x] Second to close\n`,
-      '1511: the newest page gains the block under its own ## From ## Now');
+    equal(f.notesText('2026-11-02-hub-history-tidy-2.md'), second + `\n## From ## Now (2)\n\nReplaced pointer: Closed items: [[projects/first/notes/${made.slice(0, -3)}]]\n\n- [x] Second to close\n`,
+      '1511: the newest page gains the block under a ## From ## Now heading of its own');
   } finally { await w.dispose(); }
 }
 
@@ -3219,7 +3587,7 @@ async function section1513(): Promise<void> {
 
 async function section1514(): Promise<void> {
   const help = runCli(['hub', '--help']);
-  check(help.stdout.includes('check-item|close-item|replace-item'), '1514: the hub edit usage names close-item');
+  check(help.stdout.includes('check-item|close-item|replace-item|remove-item|replace-cell'), '1514: the hub edit usage names close-item and the row and cell modes');
   check(runCli(['hub', 'edit', '--help']).stdout.includes('  close-item       --match-text <t> [--section Now|Next]'), '1514: the hub edit help has a close-item line');
   const { hubRefusalJson } = await import('../../src/hubedit.ts');
   equal(hubRefusalJson('edit', "close-item was given a --plan-id that is not this edit's: the page changed.")['reason'], 'stale-plan', '1514: a stale close-item plan id is a stale-plan refusal');
@@ -5067,9 +5435,9 @@ async function section1595(): Promise<void> {
     const prepare = () => w.json(w.cli(0, ['meanwhile', 'prepare', '--seat', 'first', '--json']));
     const value = prepare();
     const request = String(value.request);
-    check(request.startsWith('side work while first runs / second has handed back'), '1595: heading reflects both runs: ' + request.slice(0, 160));
+    check(request.startsWith('side work while first has a unit marked held / second has handed back'), '1595: heading reflects both runs: ' + request.slice(0, 160));
     for (const phrase of [
-      'Prepare the release [[projects/first/kickoffs/w46]]', 'notes/2026-11-21-w46-a1', 'Minutes running:',
+      'Prepare the release [[projects/first/kickoffs/w46]]', 'notes/2026-11-21-w46-a1', 'Minutes since the attempt was recorded:',
       'notes/2026-11-21-c170-a1]] with a ## Handback', 'first-after', 'second-after', 'Written and not started: w47',
       'second: handed back', 'int/w46; never move it while the run lasts', 'desk/* commit follows this seat’s Hub Now',
       'Working tree: ' + w.root, 'Never touch a builder’s working tree or master',
@@ -5119,12 +5487,28 @@ async function section1595(): Promise<void> {
     const edgeRunning = edges.runs?.find((run: { seat: string }) => run.seat === 'first');
     equal(edgeRunning?.branch, null, '1595: no branch line leaves the branch unknown');
     check(edgeRequest.includes('The branch is unknown'), '1595: the request says the branch is unknown');
-    check(edges.problems?.some((entry: { source: string; problem: string }) => entry.source === 'projects/first/kickoffs/w46' && entry.problem.includes('running time was not read')),
+    check(edges.problems?.some((entry: { source: string; problem: string }) => entry.source === 'projects/first/kickoffs/w46' && entry.problem.includes('elapsed time was not read')),
       '1595: missing running-time evidence is named: ' + JSON.stringify(edges.problems));
     check(edges.problems?.some((entry: { problem: string }) => entry.problem.includes('no c170 handback letter was found; Reports are counted from the attempt page')),
       '1595: a missing handback letter is explained with the attempt fallback');
     const edgeBack = edges.runs?.find((run: { seat: string }) => run.seat === 'second');
     check(Array.isArray(edgeBack?.late_reports), '1595: the attempt fallback still lists late Reports');
+    const outside = path.join(w.root, 'outside.md');
+    put(outside, '## Run\n\nBranch: `outside-only`\n');
+    fs.renameSync(attemptFile, path.join(w.root, 'saved-attempt.md'));
+    let linked = false;
+    try { fs.symlinkSync(outside, attemptFile, 'file'); linked = true; }
+    catch (error) {
+      if (process.platform !== 'win32') throw error;
+      console.log('1595: file links unavailable on Windows, Linux proof required');
+    }
+    if (linked) {
+      const bad = prepare();
+      check(!JSON.stringify(bad).includes('outside-only') && String(bad.request).includes('not a regular file') &&
+        String(bad.request).includes('branch is unknown'), '1595: rejected link gives no branch evidence');
+      fs.unlinkSync(attemptFile);
+    }
+    fs.renameSync(path.join(w.root, 'saved-attempt.md'), attemptFile);
     const reportsNotes = path.join(w.ws, 'shelf/reports/wiki/notes');
     fs.renameSync(reportsNotes, path.join(w.root, 'reports-notes'));
     fs.writeFileSync(reportsNotes, 'not a folder');
@@ -6198,6 +6582,138 @@ async function section1589(): Promise<void> {
 }
 
 
+/** Every table of a page as a Markdown reader draws it: a header, its delimiter, then rows up to the first blank line. */
+function drawnTables(text: string): string[][] {
+  const lines = text.split('\n');
+  return lines.flatMap((line, i) => {
+    if (!line.startsWith('|') || !/^\|(?: *-+ *\|)+$/.test(lines[i + 1] ?? '')) return [];
+    const end = lines.findIndex((row, at) => at > i + 1 && !row.startsWith('|'));
+    return [lines.slice(i, end < 0 ? lines.length : end)];
+  });
+}
+
+/** hub tidy never parts a table's rows from its header (kickoffs/s283 row 1). */
+async function section1531(): Promise<void> {
+  const w = await letterWorkspace('s283-tidy-table');
+  try {
+    const f = closeFixture(w, ['- [ ] Open'], []);
+    const file = path.join(f.hubDir, 'train.md');
+    const head = ['| Item | State |', '| --- | --- |'];
+    const row = (name: string) => `| \`${name}\` | ready |`;
+    const tidy = (items: string[], extra: string[]) => w.json(w.cli(0, ['hub', 'tidy', 'first', '--page', 'train',
+      ...items.flatMap(item => ['--item', item]), ...extra, '--json']));
+    const run = (label: string, section: string[], items: string[], tables: string[][]) => {
+      fs.writeFileSync(file, ['# Train', '', '## Goal', '', ...section, '', '## After', '', 'Stays.', ''].join('\n'));
+      const plan = tidy(items, ['--preflight']);
+      equal(plan.proof, 'passed', `1531 (${label}): the preflight passes its proof`);
+      const wrote = tidy(items, ['--user-confirmed', '--plan-id', String(plan.plan_id)]);
+      const text = f.read(file);
+      same(drawnTables(text), tables, `1531 (${label}): the remaining rows stay in their tables: ${text}`);
+      const lines = text.split('\n');
+      const at = lines.findIndex(line => line.startsWith('Tidied '));
+      check(at > 0 && lines[at - 1] === '' && lines[at + 1] === '' && at < lines.indexOf('## After'), `1531 (${label}): the pointer is a paragraph of its own in its section: ${text}`);
+      const notes = f.read(path.join(w.ws, String(wrote.notes_page_file)));
+      for (const item of items) check(notes.includes(item) && !text.includes(item), `1531 (${label}): ${item} moved word for word`);
+      return { lines, at };
+    };
+    const [a, b, c] = [row('a'), row('b'), row('c')] as const;
+    const first = run('first row', [...head, a, b, c], [a], [[...head, b, c]]);
+    equal(first.lines[first.at - 2], c, '1531 (first row): the pointer stands after the last row');
+    run('middle row', [...head, a, b, c], [b], [[...head, a, c]]);
+    run('last row', [...head, a, b, c], [c], [[...head, a, b]]);
+    run('every row', [...head, a, b], [a, b], [head]);
+    run('rows of two tables', [...head, a, b, '', 'Between.', '', ...head, c, row('d')], [b, c], [[...head, a], [...head, row('d')]]);
+    const listed = run('a list right under the table', [...head, a, b, '- A note'], [a], [[...head, b]]);
+    equal(listed.lines[listed.at + 2], '- A note', '1531: the table ends where the list starts');
+    const prose = run('prose before a table', ['Old prose.', '', 'Kept prose.', '', ...head, a], ['Old prose.'], [[...head, a]]);
+    equal(prose.lines[prose.at + 2], 'Kept prose.', '1531: a pointer outside every table stands where the block stood');
+
+    // A second tidy of the section replaces the pointer where it stands, after the table.
+    run('again: first', [...head, a, b, c], [a], [[...head, b, c]]);
+    const plan = tidy([b], ['--preflight']);
+    equal((plan.replaced_pointers as unknown[]).length, 1, '1531: the second tidy replaces the first pointer');
+    tidy([b], ['--user-confirmed', '--plan-id', String(plan.plan_id)]);
+    same(drawnTables(f.read(file)), [[...head, c]], '1531: a second tidy keeps the last row in its table');
+
+    const { outsideTable } = await import('../../src/hubtidy.ts');
+    const { shownText } = await import('../../src/hubedit.ts');
+    const fenced = ['```', ...head, a, '```', '', 'x'];
+    equal(outsideTable(shownText(fenced), 3), 3, '1531: a table inside a fence is no table');
+    equal(outsideTable(shownText([...head, a]), 2), 3, '1531: a table that ends the page ends at its last line');
+  } finally { await w.dispose(); }
+}
+
+/** Every heading a close or a tidy adds to a history page can be read by name (kickoffs/s283 row 2). */
+async function section1532(): Promise<void> {
+  const w = await letterWorkspace('s283-history-headings');
+  try {
+    const f = closeFixture(w, ['- [ ] Now one', '- [ ] Now two', '- [ ] Now three', '- [x] Ticked'], ['- [ ] Next one']);
+    const { answerReaderTool, readerContext } = await import('../../src/reader.ts');
+    const read = async (page: string, section: string) => {
+      const args: Record<string, string> = { slug: 'first', page, section };
+      return (await answerReaderTool(readerContext(w.ws, path.join(w.ws, '.claude'), 'first'), 'read_open_project_page',
+        { required: name => args[name]!, optional: name => args[name] })).text;
+    };
+    const closes: [string, string][] = [];
+    for (const item of ['Now one', 'Now two', 'Next one', 'Now three']) {
+      const preview = w.json(f.close(item, ['--preflight']));
+      const done = w.json(f.close(item));
+      equal(done.notes_heading, preview.notes_heading, `1532: the preview names the heading ${item} gets`);
+      closes.push([item, String(done.notes_heading)]);
+    }
+    same(closes.map(([, heading]) => heading), ['From ## Now', 'From ## Now (2)', 'From ## Next', 'From ## Now (3)'], '1532: each close has a heading of its own');
+    equal(f.history().length, 1, '1532: every close went to one history page');
+    const page = `notes/${f.history()[0]!.slice(0, -3)}`;
+    for (const [item, heading] of closes) equal(await read(page, heading), `## ${heading}\n\n- [x] ${item}\n`, `1532: ${heading} reads its own entry only`);
+
+    // hub tidy makes the next page; a close after it meets the tidy's heading.
+    const plan = w.json(w.cli(0, ['hub', 'tidy', 'first', '--preflight', '--json']));
+    const tidied = w.json(w.cli(0, ['hub', 'tidy', 'first', '--user-confirmed', '--plan-id', String(plan.plan_id), '--json']));
+    same(tidied.notes_headings, ['From ## Now'], '1532: hub tidy names the heading it made');
+    fs.writeFileSync(f.root, f.rootText().replace('\n## Now\n', '\n## Now\n\n- [ ] Now four\n'));
+    equal(w.json(f.close('Now four')).notes_heading, 'From ## Now (2)', '1532: a close after a tidy is numbered after it');
+    const newest = `notes/${f.history().at(-1)!.slice(0, -3)}`;
+    check((await read(newest, 'From ## Now')).includes('- [x] Ticked') && (await read(newest, 'From ## Now (2)')).includes('- [x] Now four'), '1532: both are read apart');
+
+    // A whole section moved beside items keeps its heading, and the items' heading is named around it.
+    fs.writeFileSync(path.join(f.hubDir, 'log.md'), '# Log\n\n## Done\n\n- [x] Item\n\n## From ## Done\n\nOlder.\n');
+    const both = w.json(w.cli(0, ['hub', 'tidy', 'first', '--page', 'log', '--section', 'From ## Done', '--preflight', '--json']));
+    same(both.notes_headings, ['From ## Done (2)', 'From ## Done'], '1532: a moved section never shares a heading with moved items');
+  } finally { await w.dispose(); }
+}
+
+/** A Kickoff too large for kickoff send is warned of by kickoff check and by its page's preview (kickoffs/s283 row 3). */
+async function section1533(): Promise<void> {
+  const w = await letterWorkspace('s283-kickoff-size');
+  try {
+    const { KICKOFF_SIZE_LIMIT } = await import('../../src/kickoff.ts');
+    const { buildEnvelope } = await import('../../src/kickoffenvelope.ts');
+    const source = path.join(w.root, 'draft.md');
+    const bytes = (text: string) => buildEnvelope('s900', text).bytes;
+    const sized = (size: number) => {
+      const base = kickoffText('s900', 'é<!-- -->\n\n');
+      return base.replace('é<!-- -->', () => `é<!-- ${'x'.repeat(size - bytes(base))}-->`);
+    };
+    const warned = (answer: Record<string, any>) => (answer.warnings as string[]).filter(line => line.includes('kickoff send'));
+    const check1 = (text: string) => { fs.writeFileSync(source, text); return w.json(w.cli(0, ['kickoff', 'check', source, '--json'])); };
+    const post = (text: string, extra: string[]) => {
+      fs.writeFileSync(source, text);
+      return w.json(w.cli(0, ['hub', 'edit', 'first', '--mode', 'new-page', '--page', 'kickoffs/s900', '--content-path', source, ...extra, '--json']));
+    };
+    const atLimit = sized(KICKOFF_SIZE_LIMIT), over = sized(KICKOFF_SIZE_LIMIT + 1);
+    equal(bytes(atLimit), KICKOFF_SIZE_LIMIT, '1533: the fixture is exactly at the limit');
+    for (const [label, answer] of [['kickoff check', check1], ['the new-page preview', (text: string) => post(text, ['--preflight'])]] as const) {
+      same(warned(answer(kickoffText('s900'))), [], `1533: ${label} says nothing of a small Kickoff's size`);
+      same(warned(answer(atLimit)), [], `1533: ${label} says nothing at the limit`);
+      same(warned(answer(atLimit.replaceAll('\n', '\r\n'))), [], `1533: ${label} measures the bytes sent, not the file's CRLF`);
+      const found = warned(answer(over));
+      equal(found.length, 1, `1533: ${label} warns once over the limit`);
+      check(found[0]?.includes(`${KICKOFF_SIZE_LIMIT + 1} bytes`) === true && found[0].includes(`${KICKOFF_SIZE_LIMIT} bytes`), `1533: ${label} names both sizes: ${found[0]}`);
+    }
+    equal(post(over, []).written, true, '1533: the warning refuses nothing');
+  } finally { await w.dispose(); }
+}
+
 async function section1597(): Promise<void> {
   await withReadingFixture(1597, async t => {
     const lib = t.library('first');
@@ -6324,6 +6840,445 @@ async function section1599(): Promise<void> {
 
 function draftKickoff(fields: string, owns = '- `src/**`', header = ''): string {
   return `# c1 kickoff: form fixtures\n\nRevision: **r1**. Base as committed at \`0123456789abcdef0123456789abcdef01234567\`; branch int/c1.\n${header}\nTRAIN: fixture\nWHY NOW: exercise the draft form\nOWNS PATHS:\n${owns}\nSTAY OUT OF: everything else\nROWS:\n1. Change a source file.\n${fields}\n   Done when: fixture passes.\nCHARTER: fixture only\nCLOSE:\n**Stop.**\n`;
+}
+
+async function section1482(): Promise<void> {
+  const {syncBuiltinESMExports} = await import('node:module');
+  const {captureVerb: routeLetter} = await import('../../src/capture.ts');
+  const {shelfTidyVerb: archive} = await import('../../src/shelftidy.ts');
+  const {listFilesRecursive: files} = await import('../../src/shelfbook.ts');
+  for (const race of [false,true]) {
+    const fixture = await letterWorkspace('1482-route');
+    const prior = process.env['LIBRARY_SEAT'];
+    const open = fs.openSync;
+    try {
+      const page = String(fixture.capture(0,['--for','second','--title','Direct close']).page);
+      fixture.json(fixture.cli(1,['letters','close',page]));
+      const bytes = fs.readFileSync(fixture.file(page),'utf8');
+      const route = ['letters','--routes',page,'--for','first','--title','Forward','--body','Forward'];
+      const snapshot = () => {
+        const hash = createHash('sha256');
+        for (const root of ['shelf/letters','shelf/_archive','internal/book-manifests','internal/shelf-journals'])
+          for (const f of files(path.join(fixture.ws,root))) hash.update(f).update(fs.readFileSync(f));
+        return hash.digest('hex');
+      };
+      let before = '', archived = '';
+      const move = () => {
+        const args = ['letters','--archive'], now = Date.now()+16*86400000;
+        const plan = archive([...args,'--preflight'],fixture.ws,now);
+        const done = archive([...args,'--user-confirmed','--plan-id',String(plan.plan_id)],fixture.ws,now);
+        const slug = (done.parts as {slug:string}[])[0]!.slug;
+        fixture.json(fixture.cli(1,['desk','open','book',slug,'--location','shelf','--shelf','archive']));
+        archived = path.join(fixture.ws,'shelf','_archive',slug,'wiki',page+'.md');
+        before = snapshot();
+      };
+      process.env['LIBRARY_SEAT']='second';
+      // Interpose once immediately before the exclusive create, after the unlocked check.
+      if (race) fs.openSync = (...args: Parameters<typeof open>) => {
+        if (args[1]==='wx' && path.basename(String(args[0]))==='shelf-letters.lock') {
+          fs.openSync = open;
+          syncBuiltinESMExports();
+          move();
+        }
+        return open(...args);
+      };
+      else {
+        move();
+        const preview = fixture.cli(1,['capture',...route,'--preflight']);
+        check(preview.exit!==0 && /archived letter/i.test(preview.stderr) && snapshot()===before,
+          '1482: first check refuses the archived route before locking');
+      }
+      syncBuiltinESMExports();
+      const result = race ? routeLetter(route,fixture.ws).refusal : fixture.cli(1,['capture',...route]).stderr;
+      check(!!before,'1482: archive completed before route lock, race='+race);
+      check(/archived letter/i.test(result ?? '') && snapshot()===before,
+        '1482: archived route refused without writes, race='+race+' '+result);
+      if (!before || snapshot()!==before) continue;
+      equal(fixture.json(fixture.cli(1,['letters','close',page])).status,'already closed','1482: archived repeat close');
+      const answer = fixture.capture(1,['--answers',page,'--title','Follow up']);
+      check(fs.readFileSync(fixture.file(String(answer.page)),'utf8').includes('answers: '+page) &&
+        fs.readFileSync(archived,'utf8')===bytes,'1482: follow-up leaves archived letter intact');
+    } finally {
+      fs.openSync = open;
+      syncBuiltinESMExports();
+      if (prior===undefined) delete process.env['LIBRARY_SEAT']; else process.env['LIBRARY_SEAT']=prior;
+      await fixture.dispose();
+    }
+  }
+  const w = await letterWorkspace('1482');
+  try {
+    const file = w.file('notes/old');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const body = '---\nreview: done\nreviewed: 2020-01-01T00:00:00Z\n---\n# Old letter\n';
+    fs.writeFileSync(file, body);
+    const twin = w.file('reviewed/2020-01/old');
+    fs.mkdirSync(path.dirname(twin), { recursive: true });
+    fs.writeFileSync(twin, body + 'Different letter');
+    fs.writeFileSync(w.file('notes/neighbour'), body);
+    const args = ['shelf','tidy','letters','--archive'];
+    const {listFilesRecursive} = await import('../../src/shelfbook.ts');
+    const snapshot = () => {
+      const hash = createHash('sha256');
+      for (const root of ['shelf/letters','shelf/_archive','internal/book-manifests']) {
+        for (const f of listFilesRecursive(path.join(w.ws,root))) hash.update(f).update(fs.readFileSync(f));
+      }
+      return hash.digest('hex');
+    };
+    fs.writeFileSync(file,body.replace('review: done','review: pending'));
+    const before = snapshot();
+    const conflict = w.cli(0,[...args,'--preflight']);
+    check(conflict.exit !== 0 && /ambiguous/i.test(conflict.stderr + conflict.stdout), '1482: ambiguous old address refuses');
+    equal(snapshot(),before,'1482: collision leaves roots, neighbours, lookup and stores unchanged');
+    for (const command of [[...args,'--plan-id','stale','--user-confirmed'],['letters','close','notes/old'],
+        ['capture','letters','--answers','notes/old','--title','Follow-up','--body','Follow-up']]) {
+      const blocked = w.cli(0,command);
+      check(blocked.exit!==0 && /ambiguous/i.test(blocked.stderr+blocked.stdout) && snapshot()===before,
+        '1482: no wrong-letter operation '+command.join(' ')+' '+blocked.stderr);
+    }
+    fs.unlinkSync(twin);
+    fs.writeFileSync(file,body);
+    const preview = w.json(w.cli(0,[...args,'--preflight']));
+    equal(fs.readFileSync(file,'utf8'), body, '1482: preview moves nothing');
+    fs.appendFileSync(file, 'Changed');
+    check(w.cli(0,[...args,'--plan-id',preview.plan_id ?? '', '--user-confirmed']).exit !== 0 && fs.existsSync(w.file('notes/neighbour')), '1482: stale plan refuses before any move');
+    const {getShelfBook,getArchivedShelfBook} = await import('../../src/shelfbook.ts');
+    const {getStoredBookManifest} = await import('../../src/manifeststore.ts');
+    const {answerReaderTool,readerContext} = await import('../../src/reader.ts');
+    const {findBookPages} = await import('../../src/discovery.ts');
+    const {findOpenBookLines} = await import('../../src/fulltext.ts');
+    const {deliveryNote,incomingIdentity,receiveReportOutcome} = await import('../../src/reportsend.ts');
+    const {letterAddresses} = await import('../../src/capture.ts');
+    const book = getShelfBook(w.ws,'letters');
+    const context = readerContext(w.ws,path.join(w.ws,'.claude'),'first');
+    const read = async (slug:string,page:string) => (await answerReaderTool(context,'read_open_book_page',{
+      required: name=>name==='slug'?slug:page, optional:()=>undefined})).text;
+    const date = '2020-02-01T00:00:00Z';
+    const first = 'notes/2020-01-01-ask';
+    const reply = 'reviewed/2020-02/2020-02-01-answer';
+    fs.mkdirSync(path.dirname(w.file(reply)),{recursive:true});
+    fs.writeFileSync(w.file(first),body.replace('review: done','review: done\nanswered_by: notes/2020-02-01-answer\ndelivery_id: w93-in\nfrom_library_id: 11111111-1111-4111-8111-111111111111\npostbox_wire_digest: w93-receipt').replace('Old letter','Askheading')+'Questionbody');
+    fs.writeFileSync(w.file(reply),body.replace('review: done','review: done\nanswers: '+first+'\ndelivery_id: w93-out').replace('2020-01-01T00:00:00Z',date).replace('Old letter','Replyheading')+'Replybody');
+    fs.writeFileSync(file,body.replace('Old letter','Oldheading').replace('review: done','review: done\noutcome: declined\ndelivery_id: w93-verdict\nfrom_library_id: 11111111-1111-4111-8111-111111111111\npostbox_wire_digest: receipt2')+'Oldbody');
+    fs.writeFileSync(w.file('notes/neighbour'),body.replace('Old letter','Nextheading')+'Nextbody');
+    const keep = ['Kickoff: w93','w93 handback: parked','w93 handback\nRan: kickoffs/w93 r1','prefix handback: desk'];
+    const {sentElsewhere} = await import('../../src/needsyou.ts');
+    const {buildEnvelope} = await import('../../src/kickoffenvelope.ts');
+    const {hubStatus} = await import('../../src/hubstatus.ts');
+    const folder = path.join(w.ws,'collection','projects','first');
+    fs.mkdirSync(path.join(folder,'kickoffs'),{recursive:true});
+    fs.writeFileSync(path.join(folder,'kickoffs','w93.md'),'# W93\n');
+    const root = path.join(folder,'_project.md');
+    fs.writeFileSync(root,fs.readFileSync(root,'utf8').replace('## Now','## Now\n\n- Follow '+first));
+    equal(w.cli(0,['desk','open','project','first']).exit,0,'1482: fixture Hub opens');
+    const hub = () => JSON.stringify(hubStatus(w.ws,'first','first').lines);
+    const remote = '11111111-1111-4111-8111-111111111111';
+    const outbox = path.join(w.ws,'internal','postbox','outbox');
+    fs.mkdirSync(outbox,{recursive:true});
+    fs.writeFileSync(path.join(outbox,'fixture.json'),JSON.stringify({schema:1,delivery_id:'fixture',state:'sent',
+      book:'letters',metadata:{from_seat:'first'},for_seat:'second',recipient_library_id:remote,created_utc:date,
+      body:buildEnvelope('w93','# W93\n').text}));
+    fs.writeFileSync(w.file('notes/envelope'),body+buildEnvelope('w93','# W93\n').text);
+    fs.writeFileSync(w.file('notes/malformed'),body.replace('review: done','review: done\nreview: done'));
+    const outstanding = () => sentElsewhere(w.ws,['first']).sends.length;
+    equal(outstanding(),1,'1482: positive control for a sent Kickoff');
+    const train = path.join(w.ws,'internal','train');
+    fs.mkdirSync(train,{recursive:true});
+    fs.writeFileSync(path.join(train,'register.json'),JSON.stringify({schema:1,changed_by:'first',changed_at:'2019-12-01T00:00:00Z',items:[]}));
+    const tally = () => w.json(w.cli(0,['desk','--json'])).train?.handbacks_since;
+    for (const folder of ['notes','reviewed/2020-01']) for (const [i,title] of keep.entries())
+      fs.writeFileSync(w.file(folder+'/keep'+i+folder.slice(0,1)),body.replace('Old letter',title).replace('review: done',
+        'review: done\ncaptured: 2019-12-31T00:00:00Z\nfor_seat: first\nfrom_seat: second\nfrom_library_id: '+remote));
+    equal(outstanding(),0,'1482: finished remote unit');
+    equal(tally(),4,'1482: Desk tallies both locations');
+    fs.writeFileSync(w.file('notes/duplicate'),fs.readFileSync(w.file(first)));
+    const duplicate = w.cli(0,[...args,'--preflight']);
+    check(duplicate.exit!==0 && /Ambiguous/.test(duplicate.stderr+duplicate.stdout) && !letterAddresses(book).length,'1482: duplicate delivery stops all moves');
+    fs.unlinkSync(w.file('notes/duplicate'));
+    const ready = snapshot();
+    const plan = w.json(w.cli(0,[...args,'--preflight']));
+    equal(snapshot(),ready,'1482: preview writes no Book data');
+    check(w.cli(0,args).exit!==0 && snapshot()===ready,'1482: no move without explicit approval');
+    equal(plan.moves?.length,4,'1482: retain all handback and Kickoff variants in both locations');
+    const apply = [...args,'--plan-id',plan.plan_id,'--user-confirmed'];
+    const {shelfTidyVerb} = await import('../../src/shelftidy.ts');
+    const was = process.env['LIBRARY_SEAT'];
+    const fault = process.env['LIBRARY_LETTER_ARCHIVE_FAULT'];
+    try {
+      process.env['LIBRARY_SEAT']='first';
+      process.env['LIBRARY_LETTER_ARCHIVE_FAULT']='after-removal';
+      let stopped = '';
+      try { shelfTidyVerb(apply.slice(2),w.ws); } catch(error) { stopped=String(error); }
+      check(stopped.includes('Interrupted after source removal'), '1482: simulated interruption '+stopped);
+      delete process.env['LIBRARY_LETTER_ARCHIVE_FAULT'];
+      const repair = shelfTidyVerb([...args.slice(2),'--preflight'],w.ws);
+      equal(shelfTidyVerb([...args.slice(2),'--plan-id',String(repair.plan_id),'--user-confirmed'],w.ws).status,'recovered','1482: recover exact journal');
+      check(fs.existsSync(file) && !fs.existsSync(path.join(w.ws,'shelf','_archive','letters-2020-01')),'1482: restored without duplicates');
+    } finally {
+      if(was===undefined) delete process.env['LIBRARY_SEAT']; else process.env['LIBRARY_SEAT']=was;
+      if(fault===undefined) delete process.env['LIBRARY_LETTER_ARCHIVE_FAULT']; else process.env['LIBRARY_LETTER_ARCHIVE_FAULT']=fault;
+    }
+    w.json(w.cli(0,apply));
+    equal(w.json(w.cli(0,[...args,'--preflight'])).moves?.length,0,'1482: second preview is empty');
+    check(fs.existsSync(w.file('notes/envelope')) && fs.existsSync(w.file('notes/malformed')),'1482: embedded envelope and malformed letter retained');
+    equal(outstanding(),0,'1482: sent remains finished');
+    equal(tally(),4,'1482: handback count unchanged');
+    check(hub().includes('deskpost desk open book letters-2020-01') && !hub().includes('Questionbody'),'1482: closed part gives only route '+hub().slice(0,400));
+    const rows = letterAddresses(book);
+    equal(rows.length,4,'1482: one reservation per moved letter');
+    const closed = await read('letters',first).catch(e=>String(e));
+    check(closed.includes('deskpost desk open book letters-2020-01 --location shelf --shelf archive') && !closed.includes('Questionbody'),'1482: closed archive only gives route: '+closed);
+    for (const slug of ['letters-2020-01','letters-2020-02']) {
+      const saved = snapshot();
+      const restore = w.cli(0,['shelf','restore',slug,'--preflight']);
+      check(restore.exit!==0 && /Letter archive parts/.test(restore.stderr+restore.stdout),'1482: no ordinary restore');
+      const blocked = w.cli(0,['shelf','restore',slug,'--plan-id','no']);
+      check(blocked.exit!==0 && /Letter archive parts/.test(blocked.stderr+blocked.stdout) && snapshot()===saved,'1482: restore apply leaves both roots and records unchanged');
+      equal(w.cli(0,['desk','open','book',slug,'--location','shelf','--shelf','archive']).exit,0,'1482: archive opens');
+      check(getArchivedShelfBook(w.ws,slug).isCapture && getStoredBookManifest(w.ws,slug,'shelf-archive').status==='ok','1482: archive retains capture privacy and has manifest');
+    }
+    check(hub().includes(first+': closed'),'1482: open part confirms historical pointer '+hub().slice(0,400));
+    for (const row of rows) {
+      const raw = fs.readFileSync(path.join(getArchivedShelfBook(w.ws,row.slug).wikiPath,row.page+'.md'),'utf8');
+      const heading = /^# (.+)/m.exec(raw)![1]!;
+      const token = raw.trim().split('\n').at(-1)!;
+      const options = {workspace:w.ws,deskStateDirectory:context.deskDirectory!};
+      const discover = await answerReaderTool(context,'discover_book_pages',{required:()=>heading,optional:()=>undefined});
+      check(discover.text.includes(row.page),'1482: discover_book_pages returns '+row.page);
+      const scoped = await answerReaderTool(context,'search_open_books',{required:()=>token,optional:name=>name==='books'?[row.slug]:undefined});
+      check(scoped.text.includes(row.page),'1482: search_open_books returns '+row.page);
+      check(findBookPages({...options,query:heading}).results.some(hit=>hit.book===row.slug && hit.page===row.page),'1482: discover '+heading);
+      check((await findOpenBookLines({...options,query:token,books:[row.slug]})).results.some(hit=>hit.page===row.page),'1482: find '+token);
+      for (const [slug,page] of [[row.slug,row.page],['letters',row.original],['letters',row.page]] as const)
+        check((await read(slug,page)).includes(raw.trim()),'1482: exact content through '+slug+'/'+page);
+    }
+    check((await read('letters',first)).includes('answered_by: notes/2020-02-01-answer') && (await read('letters','notes/2020-02-01-answer')).includes('answers: '+first),'1482: both links across months');
+    equal(deliveryNote(book,'w93-out',true)?.page,reply,'1482: sender copy');
+    equal(deliveryNote(book,'w93-in',true),null,'1482: received is not sent');
+    equal(incomingIdentity(w.ws,'w93-in')?.receipt,'w93-receipt','1482: replay receipt survives without intent');
+    const {incomingConflict} = await import('../../src/reportsend.ts');
+    const filing:import('../../src/postbox.ts').PostboxFiling = {deliveryId:'w93-in',book:'letters',kind:'letter',
+      wireDigest:'w93-receipt',body:'Questionbody',droppedKeys:0,fromSeat:'first',forSeat:'second',forSeatId:'',originSeat:'first',originSeatId:'',answersDeliveryId:'',fields:[]};
+    equal(incomingConflict(w.ws,filing),null,'1482: identical replay');
+    const {captureVerb} = await import('../../src/capture.ts');
+    const replay = captureVerb(['letters','--title','Replay'],w.ws,{postbox:filing});
+    equal((replay.value as {status?:string}|null)?.status,'already-filed','1482: no duplicate after replay '+replay.refusal);
+    const outcome = receiveReportOutcome(w.ws,{...filing,kind:'outcome',deliveryId:'w93-verdict',wireDigest:'receipt2',forSeatId:'1'.repeat(32),
+      fields:[['closes_delivery_id','report'],['outcome','declined'],['outcome_gen','1']]});
+    equal(outcome.effect,'already filed','1482: no repeated effect after outcome intent expires');
+    const {applyOutcomeEffect} = await import('../../src/capture.ts');
+    const {withBookLocks} = await import('../../src/locks.ts');
+    const receiptState = snapshot();
+    const pendingEffect = { delivery_id:'w93-verdict', payload:{filing:{...filing,kind:'outcome',
+      fields:[['closes_delivery_id','absent'],['outcome_gen','1']]}} } as unknown as import('../../src/intent.ts').IntentRecord;
+    let reason = '';
+    try {
+      withBookLocks(w.ws,['shelf/reports','shelf/letters'],20,locks=>applyOutcomeEffect(w.ws,pendingEffect,
+        new Map(locks.map(lock=>[lock.bookRoot==='shelf/reports'?'reports':'letters',lock]))));
+    } catch(error) { reason=String(error); }
+    check(reason.includes('pending for recovery') && snapshot()===receiptState,'1482: never discard an unexpected archived effect or edit the part');
+    check(!fs.existsSync(file) && !fs.existsSync(w.file(first)),'1482: no recreated copies');
+    equal(incomingConflict(w.ws,{...filing,wireDigest:'changed'})?.conflict,'changed','1482: changed delivery is a conflict');
+    equal(w.cli(0,['desk','close','book','letters','--location','shelf']).exit,0,'1482: close letters');
+    check(!hub().includes(first),'1482: no pointer state with letters closed');
+    equal(w.cli(0,['desk','open','book','letters','--location','shelf']).exit,0,'1482: reopen letters');
+    const old = path.join(w.root,'old');
+    fs.mkdirSync(path.join(old,'shelf','letters','wiki','notes'),{recursive:true});
+    fs.copyFileSync(path.join(w.ws,'shelf','_catalog.md'),path.join(old,'shelf','_catalog.md'));
+    fs.writeFileSync(path.join(old,'shelf','letters','wiki',first+'.md'),body);
+    const carry = w.cli(0,['shelf','carry',old,'--book','letters','--preflight']);
+    check(carry.exit!==0 && /reserved by letter history/.test(carry.stderr+carry.stdout),'1482: carry refuses history: '+carry.stderr);
+    fs.unlinkSync(path.join(old,'shelf','letters','wiki',first+'.md'));
+    const original = String(w.capture(0,['--for','second','--title','Renewed subject']).page);
+    equal(w.cli(1,['letters','close',original]).exit,0,'1482: close once');
+    const oldFile = path.join(old,'shelf','letters','wiki',original+'.md');
+    fs.copyFileSync(w.file(original),oldFile);
+    const carryArgs = ['shelf','carry',old,'--book','letters'];
+    const carryPlan = w.json(w.cli(0,[...carryArgs,'--preflight']));
+    const future = Date.now()+16*86400000;
+    try {
+      process.env['LIBRARY_SEAT']='first';
+      const move = (now:number) => {
+        const preview = shelfTidyVerb([...args.slice(2),'--preflight'],w.ws,now);
+        return shelfTidyVerb([...args.slice(2),'--user-confirmed','--plan-id',String(preview.plan_id)],w.ws,now);
+      };
+      const edge = new Date(future-14*86400000).toISOString();
+      fs.writeFileSync(w.file('notes/exact'),body.replace('2020-01-01T00:00:00Z',edge));
+      fs.writeFileSync(w.file('notes/bad'),body.replace('2020-01-01','2020-02-30'));
+      const retained = ['W32 handback - pull request 61 at a59c34c1','w24 Handback to deskpost-lead',
+        'w27-r2 continuation handback: pull request 56 open','w42: handback','w51, handback','w42: final handback','w51, final handback',
+        'w71 - final handback','w72—final handback','w75-r2 handback\nRan: kickoffs/w75-r2 r2'];
+      // Extra retention from w93-r2 even without whitespace after the hyphen.
+      retained.push('w61-handback','Re: what the handback said','Kickoff: audit-check');
+      const moving = ['Neighbour'];
+      // needsyou.ts at 2e701d04: bare requires Ran, every heading separator counts
+      // independently of Ran. Exercise the receiver's table in both archive locations.
+      for (const id of ['w24','w27-int','w27-int-r2','audit-check','7day','w27-']) {
+        const match = '\nRan: kickoffs/'+id.toUpperCase()+' r1';
+        for (const ran of [match,'\nRan: kickoffs/w25 r1','']) {
+          // "w27- handback" also counts as a heading for w27.
+          (ran === match || id === 'w27-' ? retained : moving).push(id+' handback'+ran);
+          for (const suffix of [' Handback to deskpost-lead',': handback',', final handback',
+            '–handback','—final handback','- handback','-\tfinal handback']) {
+            retained.push(id+suffix+ran);
+          }
+        }
+      }
+      const cases = ['notes','reviewed/2020-01'].flatMap(folder => [...retained,...moving].map((title,i) =>
+        ({title,file:w.file(folder+'/form'+folder[0]+i),stays:i<retained.length})));
+      for (const item of cases) fs.writeFileSync(item.file,body.replace('Old letter',item.title));
+      move(future);
+      check(fs.existsSync(w.file('notes/exact')) && fs.existsSync(w.file('notes/bad')),'1482: strict age and calendar date');
+      const staleCarry = w.cli(0,[...carryArgs,'--plan-id',carryPlan.plan_id,'--user-confirmed']);
+      check(staleCarry.exit!==0 && /reserved by letter history/.test(staleCarry.stderr+staleCarry.stdout) && !fs.existsSync(w.file(original)),'1482: stale carry cannot recreate an archived letter');
+      for (const item of cases) equal(fs.existsSync(item.file),item.stays,'1482: '+item.file+' '+item.title);
+      const part = letterAddresses(book).find(row=>row.original===original)!.slug;
+      equal(w.cli(1,['desk','open','book',part,'--location','shelf','--shelf','archive']).exit,0,'1482: recipient opens archive');
+      equal(w.json(w.cli(1,['letters','close',original])).status,'already closed','1482: verified repeat close');
+      check(w.cli(1,['letters','list','--closed']).stdout.includes(original),'1482: list includes open archive');
+      check(w.capture(0,['--for','second','--title','Renewed subject']).page!==original,'1482: historical name not reused');
+      for(let i=0;i<4998;i++) fs.writeFileSync(w.file('notes/bulk'+i),body.replace('2020-01-01','2020-03-01'));
+      const rolled = move(future);
+      const slugs = (rolled.parts as {slug:string}[]).map(row=>row.slug);
+      same(slugs,['letters-2020-03','letters-2020-03-2'],'1482: month rolls before reaching the cap');
+      const rolledState = snapshot();
+      for (const slug of slugs) {
+        equal(getStoredBookManifest(w.ws,slug,'shelf-archive').status,'ok','1482: current continuation');
+        check(w.cli(0,['shelf','restore',slug,'--preflight']).exit!==0,'1482: restore refuses both parts');
+        const blocked = w.cli(0,['shelf','restore',slug,'--plan-id','no']);
+        check(blocked.exit!==0 && /Letter archive parts/.test(blocked.stderr+blocked.stdout) && snapshot()===rolledState,'1482: restore does not disturb full or continuation part');
+      }
+    } finally {
+      if(was===undefined) delete process.env['LIBRARY_SEAT']; else process.env['LIBRARY_SEAT']=was;
+    }
+  } finally { await w.dispose(); }
+}
+
+async function section1483(): Promise<void> {
+  const w = await letterWorkspace('1483');
+  try {
+    const { getShelfBook, listFilesRecursive } = await import('../../src/shelfbook.ts');
+    const { newBookManifestFromPages, newBookManifestForShelfBook } = await import('../../src/manifest.ts');
+    const { getStoredBookManifest } = await import('../../src/manifeststore.ts');
+    const { findBookPages } = await import('../../src/discovery.ts');
+    const book = getShelfBook(w.ws,'letters');
+    const {spawnSync} = await import('node:child_process');
+    const {bookManifestStorePath, nextGeneration, recordCommitFailure} = await import('../../src/manifeststore.ts');
+    const store = bookManifestStorePath(w.ws,'letters');
+    const marker = path.join(store,'dirty.json');
+    fs.writeFileSync(path.join(w.root,'.open-books'),'shelf/letters\n');
+    for (const phase of ['generation','pointer']) {
+      const target = phase==='generation' ? path.join(store,'generations',nextGeneration(w.ws,'letters')+'.json') : path.join(store,'current.json');
+      const child = spawnSync(isCompiled() ? 'node' : process.execPath,['--input-type=module','-e',`
+        import {enterBookMutation,completeBookMutation} from './src/mutation.ts';
+        import {enterBookLock,exitBookLock} from './src/locks.ts';
+        const workspace = process.argv[1], lock = enterBookLock(workspace,'shelf/letters');
+        try {
+          const mutation = enterBookMutation({workspace,slug:'letters',lock,reason:'fixture'});
+          const result = completeBookMutation(mutation);
+          if (result.status!=='dirty' || !result.summary.includes(process.env.LIBRARY_WRITE_FAULT_PATH)) throw Error(result.summary);
+          console.log(mutation.markerOwner);
+        } finally { exitBookLock(lock); }
+      `,w.ws],{cwd:path.join(PROGRAM_ROOT,'kernel'),encoding:'utf8',env:{...process.env,LIBRARY_WRITE_FAULT_PATH:target}});
+      equal(child.status,0,'1483: fault at '+phase+' '+child.stderr);
+      const raw = fs.readFileSync(marker,'utf8'), dirty = JSON.parse(raw);
+      equal(dirty.operation_id,child.stdout.trim(),'1483: original owner '+phase);
+      equal(dirty.failure,'commit','1483: safe cause '+phase);
+      recordCommitFailure({workspace:w.ws,slug:'letters',collection:'shelf',markerOwner:'foreign'},new Error('above the manifest cap of'));
+      const found = findBookPages({workspace:w.ws,deskStateDirectory:w.root,query:'letters'});
+      const reason = String(found.books_unavailable.find(b=>b.book==='letters')?.reason);
+      check(/commit failed/i.test(reason) && !/stopped/i.test(reason) && !found.results.some(r=>r.book==='letters') &&
+        fs.readFileSync(marker,'utf8')===raw,'1483: '+phase+' after exit '+reason);
+    }
+    equal(w.cli(0,['shelf','rebuild','letters']).exit,0,'1483: repair fault fixture');
+    const count = () => listFilesRecursive(book.wikiPath).filter(f => f.endsWith('.md')).length;
+    const write = (page:string, stamp:string, review = 'done') => {
+      const f = w.file(page);
+      fs.mkdirSync(path.dirname(f),{recursive:true});
+      fs.writeFileSync(f, '---\nreview: '+review+'\n'+(stamp ? 'reviewed: '+stamp+'\n':'')+'---\n# Heading '+page+'\nBodytoken'+path.basename(page)+'\n');
+    };
+    write('notes/invalid','2020-02-30T00:00:00Z');
+    write('notes/recent',new Date().toISOString());
+    write('notes/missing','');
+    write('notes/open','','pending');
+    write('reviewed/2020-01/old','2020-01-01T00:00:00Z');
+    write('reviewed/2020-01/_index','');
+    for(let i=count();i<5000;i++) write('notes/n'+i, i<30?'2020-01-01T00:00:00Z':'',i<30?'done':'pending');
+    const memory = (n:number) => newBookManifestFromPages({slug:'letters', title:'Letters',isCapture:true,
+      pages:Array.from({length:n},(_,i)=>({path:'notes/p'+i,text:'# Page',bytes:Buffer.from('# Page')}))});
+    equal(count(),5000,'1483: exact cap including maps');
+    check(!!memory(5000) && !!newBookManifestForShelfBook(book),'1483: both builders accept cap');
+    for(let i=0;i<8;i++) write('notes/extra'+i,'2020-01-01T00:00:00Z');
+    for(const build of [()=>memory(5008),()=>newBookManifestForShelfBook(book)]) {
+      let message = '';
+      try { build(); } catch(e) { message=String(e); }
+      check(message.includes('5008') && message.includes('5000'),'1483: both builders refuse over cap');
+    }
+    const tidy = ['shelf','tidy','letters'];
+    const apply = (args:string[]) => {
+      const plan = w.json(w.cli(0,[...args,'--preflight']));
+      return w.json(w.cli(0,[...args,'--plan-id',plan.plan_id ?? '', '--user-confirmed']));
+    };
+    const excess = w.cli(0,['shelf','rebuild','letters']);
+    check((excess.stdout+excess.stderr).includes('5008'),'1483: real over-limit failure '+excess.stderr);
+    apply(tidy);
+    check(count() >= 5008,'1483: ordinary tidy does not reduce inventory');
+    equal(getStoredBookManifest(w.ws,'letters').status,'dirty','1483: failed commit retains marker');
+    fs.writeFileSync(path.join(w.root,'.open-books'),'shelf/letters\n');
+    const discovery = findBookPages({workspace:w.ws,deskStateDirectory:w.root,query:'Heading'});
+    const failure = discovery.books_unavailable.find(b=>b.book==='letters');
+    check(!!failure && /commit failed/.test(String(failure.reason)) && String(failure.repair).includes('tidy letters --archive --preflight'), '1483: failed writer after exit '+JSON.stringify(failure));
+    equal(discovery.results.filter(hit=>hit.book==='letters').length,0,'1483: no stale results');
+    const {setBookManifestDirty} = await import('../../src/manifeststore.ts');
+    setBookManifestDirty({workspace:w.ws,slug:'letters',reason:'legacy'});
+    check(findBookPages({workspace:w.ws,deskStateDirectory:w.root,query:'Heading'}).books_unavailable.some(b=>b.book==='letters' && String(b.repair).includes('--archive --preflight')),'1483: legacy oversized marker gets archive remedy');
+    setBookManifestDirty({workspace:w.ws,slug:'reports',reason:'legacy'});
+    check(findBookPages({workspace:w.ws,deskStateDirectory:w.root,query:'Heading'}).books_unavailable.some(b=>b.book==='reports' && String(b.repair).includes('shelf rebuild reports')),'1483: ordinary repair');
+    equal(w.cli(0,['shelf','rebuild','reports']).exit,0,'1483: ordinary rebuild succeeds');
+    equal(getStoredBookManifest(w.ws,'reports').status,'ok','1483: ordinary manifest current');
+    const {findOpenBookLines} = await import('../../src/fulltext.ts');
+    const {getArchivedShelfBook} = await import('../../src/shelfbook.ts');
+    const {deskStateDirectory} = await import('../../src/seatdesk.ts');
+    const receipt = apply([...tidy,'--archive']);
+    for (const stem of ['open','missing','recent','invalid']) {
+      const retained = listFilesRecursive(book.wikiPath).find(f=>path.basename(f)===stem+'.md');
+      check(!!retained,'1483: retained '+stem);
+    }
+    const {answerReaderTool,readerContext} = await import('../../src/reader.ts');
+    const context = readerContext(w.ws,path.join(w.ws,'.claude'),'first');
+    for (const row of receipt.moves) {
+      const dest = path.join(getArchivedShelfBook(w.ws,row.slug).wikiPath,row.page+'.md');
+      check(!fs.existsSync(w.file(row.page)) && createHash('sha256').update(fs.readFileSync(dest)).digest('hex')===row.sha256,'1483: exact move '+row.page);
+    }
+    for (const slug of ['letters', ...receipt.parts.map((part:{slug:string})=>part.slug)]) {
+      if (slug!=='letters') equal(w.cli(0,['desk','open','book',slug,'--location','shelf','--shelf','archive']).exit,0,'1483: open part');
+      const b = slug==='letters'?book:getArchivedShelfBook(w.ws,slug);
+      const files = listFilesRecursive(b.wikiPath).filter(f=>f.endsWith('.md'));
+      const search = await findOpenBookLines({workspace:w.ws,deskStateDirectory:deskStateDirectory(path.join(w.ws,'.claude'),'first'),
+        query:slug==='letters'?'Bodytokenopen':'Bodytokenextra0',books:[slug]});
+      const query = slug==='letters'?'Bodytokenopen':'Bodytokenextra0';
+      const tool = await answerReaderTool(context,'search_open_books',{required:()=>query,optional:name=>name==='books'?[slug]:undefined});
+      check(tool.text.includes(query) && tool.text.includes(search.results[0]!.page),'1483: tool identifies the exact hit in '+slug);
+      check(tool.text.includes('1 matching line(s) from '+(files.length-1)+' page(s)') &&
+        !/at least 1 matching|Showing the first|Books partly searched|Books not reached|answer is incomplete|Books CLOSED while/.test(tool.text),
+        '1483: formatted scoped result gives complete exact coverage '+slug);
+      equal(search.pages_scanned,files.length-1,'1483: every page except top reader map scanned');
+      check(files.length<5000 && search.results.length===1 && !search.truncated && !search.match_count_is_floor &&
+        !search.books_unavailable.length && !search.books_partly_searched.length && !search.books_not_reached.length &&
+        !search.pages_withheld.length && !search.books_closed_during_query.length, '1483: complete scoped search '+slug+' '+JSON.stringify(search).slice(0,800));
+    }
+    const markers = await import('../../src/manifeststore.ts');
+    const legacy = markers.readBookManifestDirty(w.ws,'letters');
+    equal(legacy,null,'1483: repaired marker cleared');
+    const lookup = path.join(w.ws,'shelf','letters','_letter-addresses.json');
+    const savedLookup = fs.readFileSync(lookup,'utf8');
+    w.capture(0,['--for','second','--title','After recovery']);
+    equal(fs.readFileSync(lookup,'utf8'),savedLookup,'1483: ordinary capture cannot initiate a move');
+    equal(getStoredBookManifest(w.ws,'letters').status,'ok','1483: archive repairs active manifest');
+    for(let i=count();i<5008;i++) write('notes/new'+i,'','pending');
+    const short = w.json(w.cli(0,[...tidy,'--archive','--preflight']));
+    equal(short.shortfall,9,'1483: insufficient eligibility counts room needed below cap');
+    equal(short.moves?.length,0,'1483: never relax the age boundary');
+  } finally { await w.dispose(); }
 }
 
 async function section1485(): Promise<void> {
@@ -6532,6 +7487,145 @@ async function section1489(): Promise<void> {
     equal(raw.split(label).length - 1, 1, '1489: template names ' + label + ' once');
     equal(guide.split(label).length - 1, 1, '1489: authoring guide names ' + label + ' once');
   }
+}
+
+// Observe the original journal before the command can trim it. Faults affect only this CLI child.
+async function observeNoteChange(w: Awaited<ReturnType<typeof letterWorkspace>>, page: string,
+  args: string[], fault: 'dirty' | 'rollback' | null = null) {
+  const { pathToFileURL } = await import('node:url');
+  const { bookManifestStorePath } = await import('../../src/manifeststore.ts');
+  const slug = args[0] === 'reports' ? 'reports' : 'letters';
+  const label = args.slice(0, 2).join(' ') + ' ' + (fault ?? 'commit');
+  const wiki = path.join(w.ws, 'shelf', slug, 'wiki');
+  const note = path.join(wiki, page + '.md'), map = path.join(wiki, '_index.md');
+  const pointer = path.join(bookManifestStorePath(w.ws, slug), 'current.json');
+  const directory = path.join(w.ws, 'internal', 'shelf-journals');
+  const observation = path.join(w.root, 'original-' + args[1] + '-' + fault + '.json');
+  const preload = path.join(w.root, 'observe.mjs');
+  const conversation = 'c251-' + args[1] + '-' + fault;
+  fs.appendFileSync(map, 'Large reader map\n'.repeat(4000));
+  const before = [note, map].map(file => fs.readFileSync(file));
+  fs.writeFileSync(preload, `
+    import fs from 'node:fs';
+    import path from 'node:path';
+    import { syncBuiltinESMExports } from 'node:module';
+    const { writeFileSync, renameSync } = fs;
+    const { directory, observation, pointer, map, fault, conversation } =
+      ${JSON.stringify({ directory, observation, pointer, map, fault, conversation })};
+    process.env.CODEX_THREAD_ID = conversation;
+    process.env.CLAUDE_CODE_SESSION_ID = '';
+    fs.writeFileSync = (file, data, ...options) => {
+      const result = writeFileSync(file, data, ...options);
+      if (typeof file === 'string' && path.dirname(file) === directory && file.endsWith('.json'))
+        writeFileSync(observation, JSON.stringify({ file, data, time: fs.statSync(file).mtimeMs }));
+      return result;
+    };
+    let failed = false;
+    fs.renameSync = (from, to) => {
+      if (fault === 'dirty' && to === pointer) throw Error('fixture manifest failure');
+      renameSync(from, to);
+      if (fault === 'rollback' && to === map && !failed) {
+        failed = true;
+        throw Error('fixture failure after map replacement');
+      }
+    };
+    syncBuiltinESMExports();
+  `);
+  const old = process.env['NODE_OPTIONS'];
+  let result;
+  try {
+    process.env['NODE_OPTIONS'] = (old ?? '') + ' --import=' + pathToFileURL(preload).href;
+    result = w.cli(0, [...args, '--json']);
+  } finally {
+    if (old === undefined) delete process.env['NODE_OPTIONS']; else process.env['NODE_OPTIONS'] = old;
+  }
+  if (!fs.existsSync(observation)) throw Error(label + ' missing journal: ' + result.stderr);
+  const { file, data, time } = JSON.parse(fs.readFileSync(observation, 'utf8'));
+  const original = JSON.parse(data);
+  for (const [i, name] of [note, map].entries()) {
+    const entry = original.entries.find((e: { path: string }) => e.path === name);
+    check(entry?.sha256 === createHash('sha256').update(before[i]!).digest('hex') &&
+      entry.content_base64 === before[i]!.toString('base64'), label + ' original bytes and hash for ' + name);
+  }
+  const journal = fs.readFileSync(file, 'utf8');
+  if (fault) equal(journal === data, true, label + ' full journal unchanged');
+  if (fault === 'rollback') {
+    check(result.exit !== 0 && result.stderr.includes('fixture failure after map replacement'), label + result.stderr);
+    check(fs.readFileSync(note).equals(before[0]!) && fs.readFileSync(map).equals(before[1]!), label + ' restored both files');
+    return;
+  }
+  const receipt = w.json(result);
+  const amended = args[1] === 'amend';
+  const index = fs.readFileSync(map, 'utf8');
+  check(fs.readFileSync(note, 'utf8').includes(amended ? 'update_count: 1' : 'review: done'), label + ' changed note');
+  check(!index.includes('Large reader map') && (amended ? index.includes('(updated ') :
+    index.split('## Reviewed')[1]?.includes(page) === true), label + ' regenerated map');
+  if (fault === 'dirty') {
+    check(String(receipt.manifest).includes('fixture manifest failure'), label + ' dirty manifest');
+    return;
+  }
+  if (args[0] !== 'kickoff') check(/^generation \d+ committed$/.test(String(receipt.manifest)), label + ' committed');
+  delete original.entries.find((e: { path: string }) => e.path === map).content_base64;
+  original.trimmed_after_commit = 'reader-map';
+  check(Buffer.byteLength(journal) < 20_000, label + ' journal under 20 KB, got ' + Buffer.byteLength(journal));
+  check(JSON.stringify(JSON.parse(journal)) === JSON.stringify(original), label + ' only map bytes replaced by trim marker');
+  check(Math.abs(fs.statSync(file).mtimeMs - time) < 0.001, label + ' modification time preserved');
+  return { file, data, time, conversation, note, map };
+}
+
+async function section1496(): Promise<void> {
+  const w = await letterWorkspace('committed-journals');
+  try {
+    const page = String(w.capture(1, ['--for', 'first', '--title', 'Direct close']).page);
+    await observeNoteChange(w, page, ['letters', 'close', page, '--note', 'Finished']);
+    makeDevHub(w.ws, 'first');
+    const { letter } = await fileKickoffLetter(w, 'k1', kickoffText('k1'));
+    await observeNoteChange(w, letter, ['kickoff', 'receive', letter]);
+    equal(w.cli(0, ['desk', 'open', 'book', 'reports', '--location', 'shelf']).exit, 0, '1496: open Reports');
+    const report = String(w.json(w.cli(0, ['capture', 'reports', '--local', '--title', 'Test', '--body', 'Fixture', '--json'])).page);
+    const update = path.join(w.root, 'update.md');
+    fs.writeFileSync(update, 'More evidence.');
+    await observeNoteChange(w, report, ['reports', 'amend', report, '--content-path', update]);
+    await observeNoteChange(w, report, ['reports', 'withdraw', report, '--note', 'Resolved']);
+  } finally { await w.dispose(); }
+}
+
+async function section1497(): Promise<void> {
+  const w = await letterWorkspace('close-recovery');
+  try {
+    const page = String(w.capture(1, ['--for', 'first', '--title', 'Recovery']).page);
+    const close = ['letters', 'close', page, '--note', 'Finished'];
+    await observeNoteChange(w, page, close, 'rollback');
+    const { file, data, time, conversation, note, map } = (await observeNoteChange(w, page, close))!;
+    const readers = () => {
+      const undo = w.json(w.cli(0, ['undo', '--list', '--json']));
+      const status = w.json(w.cli(0, ['checkpoint', 'status', '--conversation', conversation, '--json']));
+      const doctor = JSON.parse(w.cli(0, ['doctor', '--json']).stdout).library_checks
+        .filter((row: { check: string }) => row.check.startsWith('undo.'));
+      equal(doctor.length, 2, '1497: both doctor undo checks ran');
+      check(status.writes?.some((row: { page: string }) => row.page === page), '1497: close tracked in conversation ' + JSON.stringify(status));
+      same(status.ledgerGaps, [], '1497: completed close leaves no ledger gap');
+      return { undo, status, doctor };
+    };
+    const trimmed = readers();
+    const { restoreBookJournal } = await import('../../src/journal.ts');
+    const current = [note, map].map(name => fs.readFileSync(name, 'utf8'));
+    let refusal = '';
+    try { restoreBookJournal(file); } catch (error) { refusal = (error as Error).message; }
+    equal(refusal, 'The capture journal was trimmed after commit and cannot be used for rollback.', '1497: rollback refused');
+    check([note, map].every((name, i) => fs.readFileSync(name, 'utf8') === current[i]), '1497: refusal changed nothing');
+    fs.writeFileSync(file, data);
+    fs.utimesSync(file, time / 1000, time / 1000);
+    same(readers(), trimmed, '1497: readers see identical results with the full close journal');
+    const other = String(w.capture(1, ['--for', 'first', '--title', 'Dirty close']).page);
+    await observeNoteChange(w, other, ['letters', 'close', other, '--note', 'Finished'], 'dirty');
+    equal(w.cli(0, ['desk', 'open', 'book', 'reports', '--location', 'shelf']).exit, 0, '1497: open Reports');
+    const report = String(w.json(w.cli(0, ['capture', 'reports', '--local', '--title', 'Dirty', '--body', 'Fixture', '--json'])).page);
+    const update = path.join(w.root, 'update.md');
+    fs.writeFileSync(update, 'More evidence.');
+    await observeNoteChange(w, report, ['reports', 'amend', report, '--content-path', update], 'rollback');
+    await observeNoteChange(w, report, ['reports', 'amend', report, '--content-path', update], 'dirty');
+  } finally { await w.dispose(); }
 }
 
 async function section1490(): Promise<void> {
@@ -6870,6 +7964,7 @@ if (selected(1457)) await section1457();
 if (selected(1458)) await section1458();
 if (selected(1459)) await section1459();
 if (selected(1460)) await section1460();
+if (selected(1461)) await section1461();
 if (selected(1462)) await section1462();
 if (selected(1463)) await section1463();
 if (selected(1464)) await section1464();
@@ -6889,6 +7984,8 @@ if (selected(1477)) await section1477();
 if (selected(1478)) await section1478();
 if (selected(1479)) await section1479();
 if (selected(1481)) await section1481();
+if (selected(1482)) await section1482();
+if (selected(1483)) await section1483();
 if (selected(1484)) await section1484();
 if (selected(1485)) await section1485();
 if (selected(1486)) await section1486();
@@ -6901,6 +7998,9 @@ if (selected(1492) && prerequisite(1492, () => !isCompiled() && KERNEL_COMMAND.l
 if (selected(1493)) await section1493();
 if (selected(1494)) await section1494();
 if (selected(1495)) await section1495();
+if (selected(1496) && prerequisite(1496, () => !isCompiled() && KERNEL_COMMAND.length === 0, 'journal observer needs the source CLI')) await section1496();
+if (selected(1497) && prerequisite(1497, () => !isCompiled() && KERNEL_COMMAND.length === 0, 'journal observer needs the source CLI')) await section1497();
+if (selected(1498)) await section1498();
 if (selected(1499)) await section1499();
 if (selected(1500)) await section1500();
 if (selected(1501)) await section1501();
@@ -6928,14 +8028,23 @@ if (selected(1522)) await section1522();
 if (selected(1523)) await section1523();
 if (selected(1524)) await section1524();
 if (selected(1525)) await section1525();
+if (selected(1526)) await section1526();
 if (selected(1527)) await section1527();
+if (selected(1528)) await section1528();
 if (selected(1529)) await section1529();
 if (selected(1530)) await section1530();
+if (selected(1531)) await section1531();
+if (selected(1532)) await section1532();
+if (selected(1533)) await section1533();
 if (selected(1534)) await section1534();
+if (selected(1535)) await section1535();
+if (selected(1536)) await section1536();
+if (selected(1537)) await section1537();
 if (selected(1538)) await section1538();
 if (selected(1539)) await section1539();
 if (selected(1540)) await section1540();
 if (selected(1541)) await section1541();
+if (selected(1542)) await section1542();
 if (selected(1543)) await section1543();
 if (selected(1544)) await section1544();
 if (selected(1545)) await section1545();
@@ -6943,6 +8052,7 @@ if (selected(1546)) await section1546();
 if (selected(1547)) await section1547();
 if (selected(1548)) await section1548();
 if (selected(1549)) await section1549();
+if (selected(1569)) await section1569();
 if (selected(1570) && prerequisite(1570, () => !isCompiled(), 'requires the source launcher stand-in')) await section1570();
 if (selected(1571) && prerequisite(1571, () => !isCompiled(), 'requires source fixtures')) await section1571();
 if (selected(1572) && prerequisite(1572, () => !isCompiled(), 'requires source fixtures')) await section1572();

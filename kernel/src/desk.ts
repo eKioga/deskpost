@@ -409,6 +409,10 @@ export function deskOverview(options: DeskOptions): Record<string, PsJsonValue> 
   const projection = readSeatMetadata(stateDirectory);
   const absentDefaults = unopenedDefaultBooks(workspace, seat, openBookRoots);
   const letterCounts = pendingLetterCounts(workspace);
+  const peerClaim = (name: string) => {
+    try { return { state: getSeatClaimState(stateDirectory, name).state }; }
+    catch (error) { return { state: 'unknown', problem: (error as Error).message.split('Remove it only')[0]!.trim() }; }
+  };
   const otherSeats = seatDirectoryNames(stateDirectory)
     .filter((other) => other !== seat)
     .map((other) => {
@@ -427,7 +431,7 @@ export function deskOverview(options: DeskOptions): Record<string, PsJsonValue> 
       const activity = readSeatActivity(stateDirectory, other);
       // ONE READ, USED TWICE. Two calls could disagree, which is exactly what the derived field
       // below exists to make impossible.
-      const claim = getSeatClaimState(stateDirectory, other);
+      const claim = peerClaim(other);
       return {
         seat: other,
         open_book_count: otherBooks.length,
@@ -436,7 +440,8 @@ export function deskOverview(options: DeskOptions): Record<string, PsJsonValue> 
         // holder gone -- used to report as unclaimed, which reads as "that seat is finished" and is
         // the opposite of true.
         claim_state: claim.state,
-        claimed: claim.state !== 'free',
+        claimed: claim.problem ? null : claim.state !== 'free',
+        ...(claim.problem ? { problem: claim.problem } : {}),
         last_activity_advisory: activity && 'last_seen_utc' in activity ? String(activity['last_seen_utc']) : null,
         // THE NAME A PEER ANSWERS TO (kickoffs/s79 row 2, plan section 2), only while it is held, from the same claim
         // read: a seat finds its peers here rather than by guessing from ListAgents. A Codex peer has no inbox, and
@@ -637,7 +642,7 @@ export function deskOverview(options: DeskOptions): Record<string, PsJsonValue> 
   // orchestrator with its liveness, and the department's seat and open counts. Numbers and liveness, the cosmetic tier;
   // `seat cards` has the cards.
   const ownDepartment = own.department === null ? null : projection.departments.find((view) => view.department === own.department) ?? null;
-  const claimStateOf = (name: string): string => (name === seat ? thisClaim.state : getSeatClaimState(stateDirectory, name).state);
+  const claimStateOf = (name: string): string => (name === seat ? thisClaim.state : peerClaim(name).state);
   const directory: Record<string, PsJsonValue> = {
     department: own.department,
     role: own.role,
@@ -1488,7 +1493,9 @@ function assertDeskBookExists(workspace: string, root: string, collectionRoot?: 
     refuse(`No Shelf Book '${book.slug}' exists at ${wiki}.`);
   }
   if (book.form === 'books' && collectionRoot && !fs.existsSync(path.join(collectionRoot, ...wiki.split('/')))) {
-    refuse(`No Book '${book.slug}' exists in this workspace's local collection at collection/${wiki}.`);
+    const onShelf = fs.existsSync(path.join(workspace, 'shelf', book.slug, 'wiki'));
+    refuse(`No Book '${book.slug}' exists in this workspace's local collection at collection/${wiki}.` +
+      (onShelf ? ` A Shelf Book '${book.slug}' exists: deskpost desk open book ${book.slug} --location shelf.` : ''));
   }
   // A SHARED BOOK IS LOOKED UP IN THE SHARED CATALOG (kickoffs/s236 row 11): a slug its Books Catalog does not list is
   // refused before the Desk is written, and a Shelf Book of that slug is named. A recorded storage folder whose Catalog

@@ -3055,6 +3055,371 @@ async function section1647(): Promise<void> {
   } finally { exitSeatClaim(claim); w.dispose(); }
 }
 
+function recoveryStore(workspace: string) {
+  const root = path.join(workspace, 'internal'), ledger = path.join(root, 'checkpoints', 'ledger');
+  const folders = ['publication', 'shelf', 'triage'].map(kind => path.join(root, kind + '-journals'));
+  for (const folder of [ledger, ...folders]) fs.mkdirSync(folder, { recursive: true });
+  const conversation = 'scan', file = path.join(ledger, conversation + '.jsonl');
+  const start = (entry: string, target = entry) => ({
+    schema: 1, entry, state: 'started', seat: 'first', at: Date.now() - 60000,
+    verb: 'book', action: 'add-page', target, mode: null, claude_session: null, codex_thread: conversation,
+  });
+  const append = (...rows: object[]) => fs.appendFileSync(file, rows.map(row => JSON.stringify(row) + '\n').join(''));
+  const page = 'shelf/alpha/wiki/test.md', target = path.join(workspace, page);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, '');
+  const proof = (name: string, hash = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855') => ({
+    operation: 'book-add-page', book_root: 'shelf/' + name,
+    undo: { written_by_seat: 'first', paths: [{ path: page, after_sha256: hash }] },
+  });
+  return { folders, ledger, conversation, file, start, append, page, target, proof };
+}
+
+// Keep the probes local to a synchronous command, including when a negative control aborts it.
+async function recoveryProbe() {
+  const { default: native } = await import('node:fs');
+  const { syncBuiltinESMExports } = await import('node:module');
+  const { statSync, readdirSync, readFileSync } = native;
+  return <T>(observe: (op: string, file: string) => void, run: () => T) => {
+    try {
+      for (const op of ['statSync', 'readdirSync', 'readFileSync'] as const) {
+        Object.assign(native, { [op]: new Proxy(native[op] as Function, {
+          apply(fn, self, args) {
+            if (typeof args[0] === 'string') observe(op, args[0]);
+            return Reflect.apply(fn, self, args);
+          },
+        }) });
+      }
+      syncBuiltinESMExports();
+      return run();
+    } finally {
+      Object.assign(native, { statSync, readdirSync, readFileSync });
+      syncBuiltinESMExports();
+    }
+  };
+}
+
+async function section1648(): Promise<void> {
+  const { runCheckpointVerb } = await import('../../src/checkpointverb.ts');
+  const probe = await recoveryProbe(), w = await checkpointFixture('scan');
+  const oldClaim = process.env.LIBRARY_SEAT_CLAIM;
+  try {
+    process.env.LIBRARY_SEAT_CLAIM = w.env.LIBRARY_SEAT_CLAIM;
+    equal(w.cp(['request', 'save']).exit, 0, '1648: pending save');
+    const s = recoveryStore(w.workspace);
+    const late = new Date('2099-01-01T00:00:00Z');
+    for (const folder of s.folders) {
+      for (let i = 0; i < 10000; i++) {
+        const file = path.join(folder, i + '.json');
+        fs.writeFileSync(file, i === 0 ? '{}' : i === 1 ? '{' : '[]');
+        if (i !== 0) fs.utimesSync(file, late, late);
+      }
+    }
+    // Fixture creation can take longer than a minute. Anchor the window to the file.
+    const verified = path.join(s.folders[0]!, '0.json');
+    fs.writeFileSync(verified, JSON.stringify(s.proof('alpha')));
+    const at = fs.statSync(verified).birthtimeMs;
+    fs.utimesSync(verified, new Date(at), new Date(at));
+    s.append({ ...s.start('verified', 'alpha'), at });
+    s.append(...Array.from({ length: 100 }, (_, i) => s.start('lost-' + i)));
+    const measure = (action: string) => {
+      const listed = new Set<string>(), discovered = new Set<string>(), read = new Set<string>();
+      let repeat = '', checks = 0, claims = 0, targets = 0;
+      const before = performance.now();
+      const result = probe((op, file) => {
+        if (op === 'readdirSync' && file === s.ledger) claims++;
+        if (op === 'readFileSync' && file === s.target) targets++;
+        const listing = op === 'readdirSync';
+        if (!s.folders.includes(listing ? file : path.dirname(file))) return;
+        if (op === 'readFileSync') { read.add(file); return; }
+        if (!listing && !file.endsWith('.json')) return;
+        if (!listing && read.delete(file)) { checks++; return; }
+        const seen = listing ? listed : discovered;
+        if (seen.has(file)) { repeat = file; throw Error('Repeated discovery'); }
+        seen.add(file);
+      }, () => runCheckpointVerb([action, '--conversation', s.conversation, '--workspace', w.workspace, '--seat', 'first']).value);
+      const ms = Math.round(performance.now() - before);
+      console.log('1648', action, JSON.stringify({ ms, listings: listed.size, stats: discovered.size, checks, claims, targets, repeat }));
+      equal(repeat, '', '1648: discovery repeated ' + repeat);
+      same([listed.size, discovered.size], [3, 30000], '1648: one discovery per path');
+      same([checks, claims, targets], action === 'status' ? [1, 1, 1] : [0, 0, 0], '1648: verify and claim only once');
+      return result as unknown as import('../../src/checkpoint.ts').CheckpointState;
+    };
+    const status = measure('status');
+    equal(status.ledgerGaps?.length, 100, '1648: all writers uncertain');
+    check(!!status.request, '1648: request still pending');
+    const cancel = measure('cancel');
+    equal(cancel.ledgerGaps?.length, 100, '1648: second read retains uncertainty');
+    check(!cancel.request, '1648: request cancelled');
+  } finally {
+    if (oldClaim === undefined) delete process.env.LIBRARY_SEAT_CLAIM;
+    else process.env.LIBRARY_SEAT_CLAIM = oldClaim;
+    w.dispose();
+  }
+}
+
+
+async function section1649(): Promise<void> {
+  const { readWriteLedger, checkpointLedger, emptyCheckpoint } = await import('../../src/checkpoint.ts');
+  const probe = await recoveryProbe(), w = refusalFixture('recovery-');
+  // Keep the default starts (cutoff minus one minute) before file creation.
+  const now = Date.now, cutoff = Math.floor(now() / 1000) * 1000 + 30000;
+  try {
+    Date.now = () => cutoff;
+    const s = recoveryStore(w.root), { start, append, proof, conversation } = s;
+    const read = () => readWriteLedger(w.root, conversation);
+    const view = () => checkpointLedger(emptyCheckpoint(conversation), w.root);
+    const claims = () => {
+      const root = path.join(s.ledger, '..', 'journal-claims');
+      return fs.readdirSync(root).map(name => fs.readFileSync(path.join(root, name), 'utf8')).sort();
+    };
+    const put = (name: string, body: unknown, at = cutoff - 1000, folder = 0) => {
+      const file = path.join(s.folders[folder]!, name + '.json');
+      fs.writeFileSync(file, typeof body === 'string' ? body : JSON.stringify(body));
+      fs.utimesSync(file, new Date(at), new Date(at));
+      return file;
+    };
+    const first = put('first', proof('alpha'), cutoff);
+    const birth = fs.statSync(first).birthtimeMs;
+    put('alternative', proof('alpha'), cutoff - 1, 1);
+    put('shape', []);
+    put('outside', '{', cutoff + 1000);
+    put('wrong', { ...proof('wrong'), operation: 'book-remove' });
+    put('bad', proof('bad', 'wrong hash'));
+    const taken = put('taken', proof('taken'));
+    fs.writeFileSync(path.join(s.ledger, 'other.jsonl'), JSON.stringify({ ...start('owner'), codex_thread: 'other', state: 'committed', settledJournal: taken }));
+    const single = put('single', proof('single'));
+    const old = put('old', proof('old'));
+    const targets = [{ kind: 'book', name: 'alpha', page: 'test', where: 'shelf', at: cutoff }];
+    const receive = (entry: string) => ({ ...start(entry), verb: 'kickoff', action: 'receive' });
+    const key = 'a'.repeat(64);
+    append({ ...start('winner', 'alpha'), at: birth }, start('one', 'single'), start('two', 'single'),
+      start('wrong'), start('bad'), start('taken'), start('interrupted'),
+      { ...start('old'), at: fs.statSync(old).birthtimeMs + 1 },
+      { ...start('rollback'), retryKey: 'retry', retryAfter: cutoff - 2 },
+      { ...start('no-retry'), retryKey: 'retry', retryAfter: cutoff - 1 },
+      { ...start('retry'), at: cutoff - 1, retryKey: 'retry' },
+      { ...start('retry'), retryKey: 'retry', state: 'committed', targets },
+      receive('refused'), { ...receive('refused'), receiveAttempt: { key, outcome: 'refused' } },
+      receive('received'), { ...receive('received'), state: 'committed', targets, receiveAttempt: { key, outcome: 'completed' } },
+      receive('later'), { ...receive('later'), receiveAttempt: { key, outcome: 'refused' } });
+    const uncertain = ['two', 'wrong', 'bad', 'taken', 'interrupted', 'old', 'no-retry', 'later'];
+    const expected = { winner: 'committed', one: 'committed', two: 'uncertain', wrong: 'uncertain', bad: 'uncertain',
+      taken: 'uncertain', interrupted: 'uncertain', old: 'uncertain', rollback: 'rolled-back', 'no-retry': 'uncertain',
+      retry: 'committed', refused: 'recovered', received: 'committed', later: 'uncertain' };
+    for (const pass of [1, 2]) {
+      const { entries } = read();
+      const states = Object.fromEntries(entries.map(row => [row.entry, row.state]));
+      const settled = entries.filter(row => row.settledJournal).map(row => [row.entry, path.relative(w.root, row.settledJournal!), row.targets]);
+      const gaps = view().ledgerGaps?.map(line => line.split(' ')[2]?.replace(':', ''));
+      console.log('1649', JSON.stringify({ pass, states, settled, gaps, claims: claims() }));
+      same(states, expected, '1649: individual outcomes');
+      same(settled, [['winner', path.relative(w.root, first), targets],
+        ['one', path.relative(w.root, single), [{ ...targets[0], at: cutoff - 1000 }]]], '1649: first eligible proof and timestamps');
+      same(claims(), ['one', 'winner'], '1649: exclusive claims');
+      same(gaps, uncertain, '1649: gaps by writer');
+    }
+    const race = recoveryStore(path.join(w.root, 'rewrite'));
+    const pending = path.join(race.folders[0]!, 'pending.json');
+    fs.writeFileSync(pending, JSON.stringify({ operation: 'book-add-page' }));
+    race.append(start('race'));
+    const raceRead = () => readWriteLedger(path.join(w.root, 'rewrite'), conversation);
+    const before = fs.readFileSync(race.file, 'utf8');
+    const claimRoot = path.join(race.ledger, '..', 'journal-claims');
+    let changed = false;
+    const raced = probe((op, file) => {
+      if (file === pending && op === 'readFileSync' && !changed) {
+        changed = true;
+        fs.writeFileSync(pending, JSON.stringify(proof('race')));
+        const late = new Date(cutoff + 1000);
+        fs.utimesSync(pending, late, late);
+      }
+    }, raceRead);
+    const state = raced.entries.at(-1)?.state;
+    console.log('1649 rewrite', state, fs.existsSync(claimRoot));
+    check(changed, '1649: rewrote between discovery and read');
+    equal(state, 'uncertain', '1649: late completion cannot settle');
+    check(before === fs.readFileSync(race.file, 'utf8'), '1649: no stale append');
+    check(!fs.existsSync(claimRoot), '1649: no stale claim');
+    Date.now = () => cutoff + 1000;
+    equal(raceRead().entries.at(-1)?.state, 'committed', '1649: fresh read sees completion');
+    equal(fs.readdirSync(claimRoot).length, 1, '1649: fresh claim');
+    Date.now = () => cutoff;
+    put('malformed', '{');
+    same(read(), { ledger: 'unreadable', entries: [] }, '1649: eligible parse error');
+    same(view().ledgerGaps, ['ledger: unreadable for this conversation.'], '1649: unreadable gap');
+  } finally { Date.now = now; w.dispose(); }
+}
+
+
+/** kickoffs/s282 rows 1 and 2: a refusal its writer gives before any write settles; a write stopped part way does not. */
+async function section1650(): Promise<void> {
+  const ledger = await import('../../src/checkpoint.ts');
+  const w = await checkpointFixture('s282-1650');
+  const main = w.env.CODEX_THREAD_ID, other = 's282-1650-uncertain';
+  const entries = (conversation = main) => ledger.readWriteLedger(w.workspace, conversation).entries;
+  const gaps = (conversation = main) => ledger.checkpointLedger(ledger.emptyCheckpoint(conversation), w.workspace).ledgerGaps ?? [];
+  const refused = (args: string[], says: string, label: string) => {
+    const ran = w.cli(args);
+    check(ran.exit !== 0 && ran.stderr.includes(says), `1650: ${label} refused: ${ran.stderr.slice(0, 300)}`);
+    equal(entries().at(-1)?.state, 'unchanged', `1650: ${label} settles as unchanged`);
+  };
+  try {
+    // Row 1: a Report withdrawal refused while the Book is closed and without its note, then done.
+    const filed = w.cli(['capture', 'reports', '--local', '--title', 'A fixture fault', '--body', 'Something broke.', '--json']);
+    equal(filed.exit, 0, '1650: Report filed: ' + filed.stderr);
+    const page = String(JSON.parse(filed.stdout || '{}').note_page ?? '').replace(/^.*\/wiki\//, '').replace(/\.md$/, '');
+    check(/^notes\/[^/]+$/.test(page), '1650: Report page ' + page);
+    refused(['reports', 'withdraw', page, '--note', 'not a defect'], "Shelf Book 'reports' is closed.", 'withdraw from a closed Book');
+    const opened = w.cli(['desk', 'open', 'book', 'reports', '--location', 'shelf']);
+    equal(opened.exit, 0, '1650: open reports: ' + opened.stderr);
+    refused(['reports', 'withdraw', page], 'reports withdraw needs --note', 'withdraw without its note');
+    refused(['reports', 'withdraw', 'nonsense', '--note', 'x'], 'names one Report as notes/<page>', 'withdraw of no page');
+    const done = w.cli(['reports', 'withdraw', page, '--note', 'not a defect', '--json']);
+    equal(done.exit, 0, '1650: withdraw with its note: ' + done.stderr);
+    const withdrawn = entries().at(-1);
+    equal(withdrawn?.state, 'committed', '1650: the withdrawal is committed');
+    same(withdrawn?.targets?.map(t => [t.kind, t.name, t.page]), [['book', 'reports', page]], '1650: the withdrawal names its Report');
+
+    // Row 2: captures refused before writing.
+    refused(['capture', 'letters', '--body', 'A body with no heading.'], 'Title is required', 'capture with no heading and no --title');
+    refused(['capture', 'status', '--title', 'Wrong Book', '--body', 'Text.'], "No Shelf Book 'status' is listed", 'capture to no such Book');
+    refused(['capture', 'letters', '--body', '# Only a heading'], 'holds only its heading', 'capture of a heading alone');
+    same(gaps(), [], '1650: closeout finds no gap after the refusals and the withdrawal');
+    // The checkpoint's own status is closeout's reading of this conversation's ledger.
+    const status = w.cp(['status', '--json']);
+    equal(status.exit, 0, '1650: checkpoint status: ' + status.stderr);
+    const read = JSON.parse(status.stdout || '{}');
+    same(read.ledgerGaps, [], '1650: checkpoint status names no ledger gap');
+    check((read.writes ?? []).some((write: { name?: string; page?: string }) => write.name === 'reports' && write.page === page), '1650: checkpoint status records the withdrawal: ' + status.stdout.slice(0, 400));
+
+    // Negative controls, in their own conversation: a write that failed after it began stays uncertain.
+    w.conversation(other);
+    const fault = w.env as Record<string, string>;
+    const again = w.cli(['reports', 'withdraw', page, '--note', 'again']);
+    check(again.exit !== 0, '1650: a second withdrawal of the same Report is refused');
+    equal(entries(other).at(-1)?.state, 'uncertain', '1650: a refusal off the list stays uncertain');
+    const second = w.cli(['capture', 'reports', '--local', '--title', 'Another fault', '--body', 'Broke again.', '--json']);
+    const secondPage = String(JSON.parse(second.stdout || '{}').note_page ?? '').replace(/^.*\/wiki\//, '').replace(/\.md$/, '');
+    fault.LIBRARY_REPORTS_FAULT = 'after-note';
+    const rolled = w.cli(['reports', 'withdraw', secondPage, '--note', 'stopped part way']);
+    delete fault.LIBRARY_REPORTS_FAULT;
+    check(rolled.exit !== 0 && rolled.stderr.includes('The Report was not withdrawn.'), '1650: a fault under the lock is refused: ' + rolled.stderr.slice(0, 300));
+    equal(entries(other).at(-1)?.state, 'uncertain', '1650: a withdrawal stopped under the lock stays uncertain');
+    const at = Date.now(), interrupted: import('../../src/checkpoint.ts').LedgerRecord = { schema: 1, entry: 's282-interrupted-capture', state: 'started', at,
+      verb: 'capture', action: '', mode: null, seat: 'first', claude_session: other, codex_thread: other };
+    fs.appendFileSync(path.join(w.workspace, 'internal/checkpoints/ledger', other + '.jsonl'), JSON.stringify(interrupted) + '\n');
+    equal(entries(other).find(e => e.entry === interrupted.entry)?.state, 'uncertain', '1650: an interrupted capture stays uncertain');
+    const unlisted = { ...interrupted, entry: 's282-unlisted-capture' };
+    ledger.finishWriteLedger({ workspace: w.workspace, record: unlisted, receipts: [] }, 1, false, 'The note was not captured. A disk fault. Rollback: complete.');
+    equal(entries(other).find(e => e.entry === unlisted.entry)?.state, 'uncertain', '1650: a capture refusal off the list stays uncertain');
+    const withdrawShape = { ...interrupted, entry: 's282-amend-closed', verb: 'reports', action: 'amend' };
+    ledger.finishWriteLedger({ workspace: w.workspace, record: withdrawShape, receipts: [] }, 1, false, 'reports withdraw needs --note "<reason>", one line saying why the Report is withdrawn, for example --note "not a defect: my setup". Nothing was changed.');
+    equal(entries(other).find(e => e.entry === withdrawShape.entry)?.state, 'uncertain', '1650: a withdrawal refusal settles only a withdrawal');
+    const gapsOther = gaps(other);
+    for (const entry of ['s282-interrupted-capture', 's282-unlisted-capture', 's282-amend-closed']) {
+      check(gapsOther.some(gap => gap.includes(entry)), '1650: closeout names the gap ' + entry);
+    }
+    equal(gapsOther.length, 5, '1650: every negative control is a gap: ' + gapsOther.join(' | '));
+  } finally { w.dispose(); }
+}
+
+/** kickoffs/s282 row 3: a shared add-page whose map write failed is settled by the map-only repair of its own change. */
+async function section1651(): Promise<void> {
+  const { spawn } = await import('node:child_process');
+  const ledger = await import('../../src/checkpoint.ts');
+  const w = refusalFixture('s282-1651-'), workspace = path.join(w.root, 'ws'), storage = path.join(w.root, 'server');
+  const agent = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 600000)'], { stdio: 'ignore', windowsHide: true });
+  let server: ReturnType<typeof spawn> | null = null;
+  const conversation = 's282-1651', other = 's282-1651-other';
+  const env = { ...w.env, CLAUDE_PID: String(agent.pid), CODEX_HOME: path.join(w.root, 'codex'), CLAUDE_CONFIG_DIR: path.join(w.root, 'claude') };
+  const ids = { CODEX_THREAD_ID: conversation, CLAUDE_CODE_SESSION_ID: conversation };
+  const cli = (args: string[], more: Record<string, string> = {}) => runCli([...args, '--workspace', workspace], { cwd: w.root, env: { ...env, ...more } });
+  const put = (relative: string, text: string) => { const file = path.join(w.root, relative); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); return file; };
+  const entries = (id = conversation) => ledger.readWriteLedger(workspace, id).entries;
+  const gaps = (id = conversation) => ledger.checkpointLedger(ledger.emptyCheckpoint(id), workspace).ledgerGaps ?? [];
+  try {
+    equal(cli(['init', workspace, '--registry-root', w.env.LIBRARY_WORKSPACES]).exit, 0, '1651: init');
+    equal(cli(['hub', 'new', 'alpha', '--title', 'Alpha']).exit, 0, '1651: Hub');
+    const enter = ['seat', 'enter', 'first', '--create', '--project', 'alpha', '--agent-pid', String(agent.pid), '--deadline-seconds', '10'];
+    equal(cli([...enter, '--plan-id', JSON.parse(cli([...enter, '--preflight']).stdout).plan_id]).exit, 0, '1651: seat');
+    put('server/books/README.md', '# Books\n\n## Open a Book\n'); put('server/projects/README.md', '# Projects\n\n## Projects\n');
+    put('server/books/demo/wiki/_book.md', '# Demo\n'); put('server/books/demo/wiki/_index.md', '# Map\n');
+    // Another writer changes the reader map before each of add-page's two map writes, as section 1225 does.
+    const port = path.join(w.root, 'server.port');
+    server = spawn(process.execPath, [path.join(HERE, 'fake-basic-memory.ts'), storage, port, '--change-before', 'bm_write:7', '--change-before', 'bm_write:11'], { stdio: 'ignore', windowsHide: true });
+    const until = Date.now() + 15000;
+    while (!fs.existsSync(port) || !fs.readFileSync(port, 'utf8').trim()) {
+      if (Date.now() > until) throw Error('1651: stand-in server did not start');
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    const url = 'http://127.0.0.1:' + fs.readFileSync(port, 'utf8').trim() + '/mcp';
+    put('ws/internal/postbox/state.json', JSON.stringify({ schema: 1, url, project_name: 'deskpost', project_id: 'aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa',
+      library_id: 'bbbbbbbb-2222-4bbb-8bbb-bbbbbbbbbbbb', library_card: 'Fixture' }));
+    equal(cli(['basic-memory', 'setup', '--url', url, '--collection', 'stand-in-collection', '--shared-writes', 'on', '--json']).exit, 0, '1651: connection');
+    const gated = (args: string[]) => {
+      const preview = cli([...args, '--seat', 'first', '--preflight', '--json'], ids);
+      equal(preview.exit, 0, '1651: preview: ' + preview.stderr);
+      return cli([...args, '--seat', 'first', '--user-confirmed', '--plan-id', String(JSON.parse(preview.stdout || '{}').plan_id), '--json'], ids);
+    };
+    const content = put('content.md', '# Page\n\nKept unchanged.\n');
+    const failed = gated(['shared', 'add-page', 'demo', 'page', '--content-path', content]);
+    const answer = failed.stderr + failed.stdout;
+    check(failed.exit !== 0 && answer.includes('reader map was not written'), '1651: the page lands and its map does not: ' + answer.slice(0, 400));
+    const record = /Page change record: ([^\s]+)/.exec(answer)?.[1];
+    check(!!record, '1651: the refusal names the page change record: ' + answer.slice(-300));
+    const partial = entries().at(-1);
+    equal(partial?.state, 'uncertain', '1651: the partial write is uncertain before its repair');
+    equal(partial?.sharedPageRecord, record, '1651: the ledger keeps the partial write\'s change record');
+    check(gaps().some(gap => gap.includes(partial?.entry ?? '?')), '1651: closeout names the partial write before its repair');
+    // The named repair is the same command; it is run with the same arguments rather than parsed from its quoted path.
+    const repair = /Repair: (deskpost shared [^\r\n]* --preflight)/.exec(answer)?.[1] ?? '';
+    check(repair.startsWith('deskpost shared add-page demo page --content-path '), '1651: the repair is the same command: ' + repair);
+    const fixed = gated(['shared', 'add-page', 'demo', 'page', '--content-path', content]);
+    equal(fixed.exit, 0, '1651: the map-only repair applies: ' + fixed.stderr);
+    equal(JSON.parse(fixed.stdout || '{}').completed_record_id, record, '1651: the repair names the change it verified');
+    const settled = entries();
+    equal(settled.find(e => e.entry === partial?.entry)?.state, 'recovered', '1651: the partial write is settled by its repair');
+    const repaired = settled.at(-1);
+    equal(repaired?.state, 'committed', '1651: the repair is committed');
+    equal(repaired?.sharedRepairOf, record, '1651: the repair records the change it verified');
+    same(repaired?.targets?.map(t => [t.kind, t.name, t.where, t.page]), [['book', 'demo', 'shared', 'page']], '1651: closeout attributes the page write');
+    same(gaps(), [], '1651: closeout finds no gap after the repair');
+
+    // Negative controls in another conversation: only the repair of the same change, after it, settles a partial write.
+    const file = path.join(workspace, 'internal/checkpoints/ledger', other + '.jsonl');
+    const at = Date.now(), target = { kind: 'book' as const, name: 'demo', page: 'page', where: 'shared', at };
+    const id = (n: number) => `20261219T000000Z-bbbbbbbb-2222-4bbb-8bbb-bbbbbbbbbbbb-0000000${n}`;
+    const line = (entry: string, action: string, state: string, extra: Record<string, unknown> = {}) => fs.appendFileSync(file, JSON.stringify({
+      schema: 1, entry, state, at, verb: 'shared', action, mode: null, seat: 'first', claude_session: other, codex_thread: other, ...extra }) + '\n');
+    const partialLines = (entry: string, action: string, page: string) => { line(entry, action, 'started'); line(entry, action, 'started', { sharedPageRecord: page }); };
+    const repairLines = (entry: string, action: string, of: string | undefined) => { line(entry, action, 'started'); line(entry, action, 'committed', { targets: [target], ...(of ? { sharedRepairOf: of } : {}) }); };
+    partialLines('neg-other-write', 'add-page', id(1)); repairLines('neg-other-write-replace', 'replace-page', undefined);
+    partialLines('neg-other-change', 'add-page', id(2)); repairLines('neg-other-change-repair', 'add-page', id(9));
+    repairLines('neg-early-repair', 'add-page', id(3)); partialLines('neg-before-repair', 'add-page', id(3));
+    line('neg-interrupted', 'add-page', 'started');
+    partialLines('neg-other-action', 'add-page', id(4)); repairLines('neg-other-action-repair', 'remove-page', id(4));
+    partialLines('neg-bad-id', 'add-page', 'not-a-record'); repairLines('neg-bad-id-repair', 'add-page', 'not-a-record');
+    const negatives = ['neg-other-write', 'neg-other-change', 'neg-before-repair', 'neg-interrupted', 'neg-other-action', 'neg-bad-id'];
+    const states = entries(other);
+    for (const entry of negatives) equal(states.find(e => e.entry === entry)?.state, 'uncertain', '1651: stays uncertain: ' + entry);
+    same(gaps(other).length, negatives.length, '1651: closeout names each negative control: ' + gaps(other).join(' | '));
+    partialLines('pos-matched', 'add-page', id(5)); repairLines('pos-matched-repair', 'add-page', id(5));
+    equal(entries(other).find(e => e.entry === 'pos-matched')?.state, 'recovered', '1651: the positive control settles beside them');
+    // A repair whose own map write failed names the same record, so the later repair settles both.
+    partialLines('pos-first', 'add-page', id(6)); partialLines('pos-failed-repair', 'add-page', id(6)); repairLines('pos-later-repair', 'add-page', id(6));
+    for (const entry of ['pos-first', 'pos-failed-repair']) equal(entries(other).find(e => e.entry === entry)?.state, 'recovered', '1651: settled by the later repair: ' + entry);
+  } finally {
+    server?.kill(); agent.kill();
+    // Remove only this section's disposable Library and stand-in server after stopping its children.
+    for (let attempt = 0; attempt < 50; attempt++) {
+      try { fs.rmSync(w.root, { recursive: true, force: true }); break; }
+      catch { await new Promise(resolve => setTimeout(resolve, 100)); }
+    }
+    check(!fs.existsSync(w.root), '1651: fixture children stopped and cleanup finished');
+  }
+}
+
 export async function runLane(h: Harness): Promise<void> {
   ({ selected, prerequisite, check, equal, same, failures, runCli, runCliAsync, HERE, PROGRAM_ROOT, KERNEL_COMMAND, isCompiled } = h);
 if (selected(1600)) await section1600();
@@ -3098,4 +3463,8 @@ if (selected(1644)) await section1644();
 if (selected(1645)) await section1645();
 if (selected(1646)) await section1646();
 if (selected(1647)) await section1647();
+if (selected(1648)) await section1648();
+if (selected(1649)) await section1649();
+if (selected(1650)) await section1650();
+if (selected(1651) && prerequisite(1651, () => !isCompiled(), 'requires the source fake server')) await section1651();
 }

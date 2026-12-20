@@ -45,7 +45,7 @@ for a department, template and card. It makes:
   `letters` Book too when the Shelf has one.
 
 Your assistant and access are saved before the seat starts. Every Codex launch gets `--no-daemon`
-automatically.
+automatically. Codex controls its own startup update prompt.
 
 **Next time, `deskpost` shows your seats**, with the most recently used free seats first and seats
 open in another window grouped below. Type to search seats and actions immediately. Choose a seat,
@@ -85,7 +85,7 @@ happened.
 > **"What Books are there?"** … then … **"Open the *X* Book."** … then ask it something the Book
 > covers.
 
-Browsing the catalog changes nothing. Opening a Book is a change, so it needs your seat. Once a Book
+Browsing lists what the Library holds. The first ordinary command that resolves a Library can run recovery for the current boot. Opening a Book needs your seat. Once a Book
 is open, the Librarian reads real pages through the Library's validated reader and cites them. It
 never assembles an answer from a search.
 
@@ -116,6 +116,8 @@ If something in the Library itself misbehaves, say **"report this to the Report 
 is the same kind of note, filed where a defect belongs, with the command that failed and what it
 printed. And a note meant for **another seat** is a letter: say "leave a letter for *that seat*", and
 it waits in the `letters` Book until that seat reads it.
+
+See [Archiving closed letters](README.md#archiving-closed-letters) for the preview, approval and opening an archive Book from an old address.
 
 Closed notes do not pile up: "tidy the Holding Shelf" moves notes closed more than two weeks ago out
 of the way, after a preview, and deletes none of them.
@@ -151,10 +153,10 @@ file. Deskpost writes only inside `Librarian/`; the vault's own files outside it
 
 Ask "what needs me?" for the work waiting across the seats: ready Kickoffs, letters, Hub items
 addressed to you, stopped saves and Reports to triage. `deskpost needs-you [--json]` reads local
-records and changes nothing. From 1.7.8, its text form lists a seat whose save or close-out
+records. An ordinary run that resolves a Library can also run the first restart check of the current boot. Its text form lists a seat whose save or close-out
 stopped on a gap of its own apart, under "Stopped on a gap the seat fixes (nothing for you to
 do)": the seat fixes it, and it is not counted as yours. From 1.7.9, a Kickoff sent to a seat
-in another office names that office and says its run state there is unknown here. With the
+in another office names that office and says its run state there is unknown here. An interrupted or unreadable attempt is named separately. A held seat means the work may be running. A later revision, verified stop or matching handback applies to the destination it names. With the
 connection's `needs-you` feature on, `deskpost needs-you --write` puts that view in
 `Librarian/needs-you.md`, leaving an unchanged page alone.
 
@@ -165,11 +167,11 @@ only; it touches no vault file. The connection and its page are optional.
 ## An optional Desk dashboard
 
 For a compact view beside your conversation, ask for the Desk dashboard. It shows the seat's open
-Books and Hubs and how long inbox items have waited. It only reads; it opens and changes nothing.
+Books and Hubs and how long inbox items have waited. The dashboard reads those records. Its first ordinary run that resolves a Library can also check the current boot.
 From 1.7.7 it shows only that seat's own Desk; an orchestrator's view adds one line for what needs
 you, one per builder and one for the train's front car. From 1.7.8 that view also adds one
 `Gap for <seat> to fix:` line when a seat's save or close-out stopped on a gap of its own.
-From 1.7.9 a builder line for a Kickoff sent to another office names that office.
+A builder line can name an interrupted attempt, an unknown state or the office a Kickoff was sent to. A seat claim or a remote send alone does not prove the Kickoff has started. Certain refusals before writing and verified repairs can settle new closeout gaps. Older gaps still need matching evidence.
 
 ```text
 deskpost dashboard [--seat <name>] [--width <n>] [--json]
@@ -200,7 +202,7 @@ Three questions answer almost everything, and "what's on my desk?" answers all t
    open at yours.
 
 `deskpost doctor` in your Library checks the installation itself: the guards, the reader, and each
-assistant's settings. Every result it prints names its own remedy.
+assistant's settings. As an ordinary command it can also run a restart check when it resolves a Library, and it can repeat a notice from the current boot. Every check result names its remedy when one is needed.
 
 ## Where to go next
 

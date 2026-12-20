@@ -33,6 +33,8 @@ import type { SeatIncarnation } from './shelfnote.ts';
 import * as path from 'node:path';
 import type { PsJsonValue } from './psjson.ts';
 import { parseArguments } from './argv.ts';
+import { getShelfBook } from './shelfbook.ts';
+import { archivedLetter, letterAddresses, archiveOpenCommand } from './capture.ts';
 import { argumentTable } from './verbs.ts';
 import { writeAtomicText } from './fsx.ts';
 import { readMarker, requireWorkspace } from './workspace.ts';
@@ -466,11 +468,12 @@ async function readConnectionRecord(
   context: ReaderContext,
   requested: string,
   words: { rejected: string; unreadable: string; different: string; empty: string },
+  nearMatch?: (filePath: string) => boolean,
 ): Promise<{ content: string } | 'absent'> {
   const connection = connectionFor(context);
   const session = new McpSession(connection.url, 'deskpost-shared-book-reader');
   await session.initialize();
-  return readValidatedRecord(session, connection.collectionId, requested, words);
+  return readValidatedRecord(session, connection.collectionId, requested, words, nearMatch);
 }
 
 /**
@@ -558,6 +561,16 @@ async function readValidatedBookPageContent(context: ReaderContext, slug: string
   assertPage(page);
   const state = deskState(context);
   const bookRoot = selectOpenRoot(context, state.openBooks, slug, place);
+  if (bookRoot.root === 'shelf/letters') {
+    const letters = getShelfBook(context.workspace, slug);
+    const row = letterAddresses(letters).find(item => item.original === page || item.page === page);
+    if (row) {
+      const root = 'shelf/_archive/' + row.slug;
+      if (!state.openBooks.includes(root)) refuse('The destination Book is closed. Run ' + archiveOpenCommand(row.slug));
+      archivedLetter(letters,row);
+      return readShelfBookPage(context.workspace, root + '/wiki', row.page);
+    }
+  }
   if (bookRoot.form === 'shelf') return readShelfBookPage(context.workspace, bookRoot.wikiRoot, page);
   const words = {
     rejected: 'The shared Library rejected this exact page request.',
@@ -567,9 +580,19 @@ async function readValidatedBookPageContent(context: ReaderContext, slug: string
   };
   // THE ROOT'S FORM DECIDES HOW IT IS READ, not the marker's backend (step 1): `shared/` over the connection,
   // everything else from the collection the workspace is attached to.
+  let match = '';
+  const noteNearMatch = (filePath: string): boolean => {
+    const prefix = bookRoot.storeWiki + '/';
+    if (!filePath.startsWith(prefix) || !filePath.endsWith('.md')) return false;
+    const candidate = filePath.slice(prefix.length, -3);
+    if (candidate.includes('//') || candidate.includes(':')) return false;
+    try { assertPage(candidate); } catch { return false; }
+    match = candidate;
+    return true;
+  };
   const record =
     bookRoot.form === 'shared'
-      ? await readConnectionRecord(context, `${bookRoot.storeWiki}/${page}`, words)
+      ? await readConnectionRecord(context, `${bookRoot.storeWiki}/${page}`, words, noteNearMatch)
       : await readCollectionRecord(context, state.projectId, `${bookRoot.wikiRoot}/${page}`, words);
   if (record === 'absent') {
     // AN ARCHIVED BOOK IS NAMED, NOT SEARCHED FOR (S87, ruling 3): when the Book's own `_book` is gone too, the Book left
@@ -604,7 +627,9 @@ async function readValidatedBookPageContent(context: ReaderContext, slug: string
       ...pagesEndingIn(path.join(openCollection(context.workspace).root, ...bookRoot.wikiRoot.split('/')), page),
       ...pagesCutShort(path.join(openCollection(context.workspace).root, ...bookRoot.wikiRoot.split('/')), page),
     ] : await sharedPageSuggestions(context, bookRoot, page, state.projectId);
-    refuse('That page is not in this Book.' + didYouMean(near) + capturePageHint(context.workspace, slug));
+    const advice = bookRoot.form === 'shared' ? ' See the reader map (_index).' : '';
+    const hint = match && deskState(context).openBooks.includes(bookRoot.root) ? ` Basic Memory found a near match: ${match}.` : '';
+    refuse('That page is not in this Book.' + advice + hint + didYouMean(near) + capturePageHint(context.workspace, slug));
   }
   return record.content;
 }

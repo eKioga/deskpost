@@ -29,9 +29,8 @@
  */
 
 import * as fs from 'node:fs';
-import { uptime } from 'node:os';
-import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { predatesWindowsBoot, setBootProbeForSelfTest, utcTimestampMs } from './boot.ts';
 import { nativeProcessCalls, nativeProcessStartUtc, nativeProcessTable, runInstalledProcess } from './win32proc.ts';
 
 /** The sentinel for a process that exists and whose start time cannot be read. Alive, never gone. */
@@ -137,58 +136,6 @@ function completeWindowsPidList(): number[] | null {
   }
 }
 
-function windowsBootTimeMs(): number | null {
-  if (probe?.windowsBootTimeMs) return probe.windowsBootTimeMs();
-  if (process.platform !== 'win32') return null;
-  try {
-    const now = Date.now();
-    const uptimeSeconds = uptime();
-    if (!Number.isFinite(uptimeSeconds) || uptimeSeconds <= 0) return null;
-    return now - uptimeSeconds * 1000;
-  } catch {
-    return null;
-  }
-}
-
-function utcTimestampMs(value: string): number {
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|\+00:00)$/.test(value)) return NaN;
-  const ms = Date.parse(value);
-  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 19) === value.slice(0, 19) ? ms : NaN;
-}
-
-function windowsBootEvents(): string | null {
-  if (probe?.windowsBootEvents) return probe.windowsBootEvents();
-  const root = process.env['SystemRoot'];
-  if (!root) return null;
-  try {
-    // Newest first, with a bounded read. If the boot record fell outside this window we cannot use it as proof.
-    const query = "*[System[Provider[@Name='Microsoft-Windows-Kernel-General'] and (EventID=1 or EventID=12)]]";
-    return execFileSync(join(root, 'System32', 'wevtutil.exe'), ['qe', 'System', `/q:${query}`, '/rd:true', '/c:128', '/f:xml', '/e:Events'], {
-      encoding: 'utf8', timeout: 1000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
-    });
-  } catch {
-    return null;
-  }
-}
-
-/** A wall-clock estimate alone can move past a live process's creation time when the clock changes. */
-function predatesWindowsBoot(startMs: number): boolean {
-  const estimatedBoot = windowsBootTimeMs();
-  if (estimatedBoot === null || !(startMs < estimatedBoot - 1000)) return false;
-  let earliestClock = estimatedBoot;
-  const events = windowsBootEvents() ?? '';
-  for (const [event] of events.matchAll(/<Event\b[^>]*>[\s\S]*?<\/Event>/g)) {
-    const id = event.match(/<EventID>(1|12)<\/EventID>/)?.[1];
-    const field = id === '12' ? 'StartTime' : 'NewTime';
-    const eventMs = utcTimestampMs(event.match(new RegExp(`<Data Name=['"]${field}['"]>([^<]+)</Data>`))?.[1] ?? '');
-    if (!id || !Number.isFinite(eventMs)) return false;
-    // A backwards clock correction can make a process from this boot look older than the boot event.
-    earliestClock = Math.min(earliestClock, eventMs);
-    if (id === '12') return Math.abs(eventMs - estimatedBoot) <= 5000 && startMs < earliestClock - 1000;
-  }
-  return false;
-}
-
 /** Fresh evidence that the unreadable process is not the binding's original agent. */
 export function agentProcessAbsence(pid: number, startUtc: string): 'before-boot' | 'unlisted' | null {
   if (agentProcessIdentity(pid, { fresh: true }) !== UNREADABLE_IDENTITY) return null;
@@ -214,6 +161,10 @@ let probe: ProcessProbe | null = null;
 export function setProcessProbeForSelfTest(next: ProcessProbe | null): void {
   probe = next;
   identityCache.clear();
+  // THE BOOT ANSWERS LIVE IN boot.ts SINCE kickoffs/s281 row 1, reached by the same route section 143 always used.
+  setBootProbeForSelfTest(next && (next.windowsBootTimeMs || next.windowsBootEvents)
+    ? { ...(next.windowsBootTimeMs ? { windowsBootTimeMs: next.windowsBootTimeMs } : {}), ...(next.windowsBootEvents ? { windowsBootEvents: next.windowsBootEvents } : {}) }
+    : null);
 }
 
 function processExists(pid: number): boolean {

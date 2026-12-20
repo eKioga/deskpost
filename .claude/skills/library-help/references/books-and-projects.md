@@ -11,7 +11,7 @@ fix, so pass it on rather than working around it.
 
 **Browsing and listing are reads and need none of that.** Both catalogs, `library desk`, and every
 validated-reader tool work at any seat or none. So "which Books are there?" is always answerable,
-while "open one" is not. The contract is in [Seats](https://github.com/eKioga/deskpost/blob/v1.7.10/docs/seats.md).
+while "open one" is not. The contract is in [Seats](https://github.com/eKioga/deskpost/blob/v1.7.11/docs/seats.md).
 
 ## Books
 
@@ -199,12 +199,12 @@ way the Hub carries only the pointer, and pointers are **operative only**. Reaso
 On a dev Hub, `hub edit` quotes each new pointer it refuses in Now, Next or Decisions. Now and Next
 refusals also suggest `close-item` for completed work.
 
-`hub edit` has **seven** modes. `add-section`, `append-section` and `check-item` apply directly and
-are checked so they cannot lose text. `replace-item`, `replace-section`, `remove-section` and
-`replace-body` need a `--preflight` plan id and one clear approval (`--user-confirmed --plan-id`); a
-standing grant for a seat's own Hub (above) is that approval only for the writes it names.
-There is no remove-item mode. An archived Hub is read-only, and those seven edit only pages that
-already **exist**. On a local collection an eighth, `--mode new-page --page <path> --content-path <f>`,
+`add-section`, `append-section` and `check-item` apply directly and are checked so they cannot lose
+text. `remove-item`, `replace-section`, `remove-section` and `replace-body` need a `--preflight` plan
+id and one clear approval (`--user-confirmed --plan-id`). `replace-item` and `replace-cell` use that
+same gate whenever an existing line would be lost. A standing grant for a seat's own Hub (above)
+covers only the writes it names. An archived Hub is read-only. On a local collection,
+`--mode new-page --page <path> --content-path <f>`,
 makes a page that does not exist -- the dated `notes/` page history belongs on -- and never replaces one;
 on Basic Memory a new page goes through `deskpost hub copy-pages`. `hub archive` and
 `hub copy-pages` work against a shared collection only.
@@ -229,6 +229,11 @@ refuses while a seat is bound to the old Hub, or while a session holds a seat th
   sub-items. `check-item` ticks the item's first line only. With one `--match-text`, either mode takes
   `--occurrence <n>` to select a match in page order starting at 1. A single-target `replace-item`
   refuses a replacement identical to a sibling in the same section.
+- **Remove one list item or table row** with `remove-item --match-text <t>`, optionally scoped with
+  `--section` and `--occurrence`. The preview shows the complete item, including nested lines.
+- **Change one table cell** with `replace-cell --match-text <t> --column <header> --content <line>`.
+  The preview shows the row before and after.
+- **Position a new section** with `add-section --section <new> --before <existing heading>`.
 - **`## Now` takes checkboxes or paragraphs.** A list entry at column zero without `- [ ]` or `- [x]` is refused.
 - **Ticked items leave `## Now` and `## Next` with `deskpost hub tidy <slug>`.** Its `--preflight` lists what moves
   and the history page it makes, and runs the kernel's proof; the apply takes `--user-confirmed --plan-id <id>`. It

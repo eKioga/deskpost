@@ -47,8 +47,10 @@ import { argumentTable } from './verbs.ts';
 import { appendHistoryCommit, appendHistoryRecords, newAttemptId } from './seathistory.ts';
 import { BasicMemoryRefusal, field, isLocalBackend, listFolderNodes, markerConnection, noteBody, readExactOrNull, readListedRecord, text, typedRefusal } from './basicmemory.ts';
 import type { BmVerdict, McpSession } from './basicmemory.ts';
-import { createNote, deleteNote, replaceNote } from './bmwrite.ts';
+import { createNote, deleteNote, replaceNote, WriteBudget, type WriteRecovery } from './bmwrite.ts';
 import { openServer } from './bmconnection.ts';
+import { enterSharedWriter } from './locks.ts';
+import { homeDirectory } from './workspace.ts';
 import { postboxCache } from './postbox.ts';
 import { assertSeatClaimHeld } from './seatclaim.ts';
 import { deskStateDirectory, requireSeat } from './seatdesk.ts';
@@ -65,7 +67,7 @@ import { psConvertToJson } from './psjson.ts';
 import { ownedLines, placeOwnedEntry, withoutLine, splitLocalFrontmatter } from './localcatalog.ts';
 import { renderSourceList, SOURCE_LIST_FILE, sourceListBlock, validateSourceList } from './booksources.ts';
 import { unfilledPlaceholderRefusal } from './collectionpage.ts';
-import { headings, newProjectBody, sectionSpan, toLines } from './hubedit.ts';
+import { headings, newProjectBody, removeTrailingBlank, sectionSpan, toLines } from './hubedit.ts';
 import { sharedPages, SharedReadFailure } from './sharedmanifests.ts';
 import { pageManifestDigest, psSortCompare, splitFrontmatter } from './publish.ts';
 import { pageComparisonSha256 } from './sha.ts';
@@ -129,6 +131,26 @@ export function decodePage(stored: string): string | null {
   }
   const bytes = Buffer.from(body.join(''), 'base64');
   return sha256(bytes) === head[1] && bytes.length === Number(head[2]) ? bytes.toString('utf8') : null;
+}
+
+
+/** Use the section editor to locate the insertion and keep the original line endings on either side. */
+function insertInMixedBody(
+  body: string, lines: string[], through: number, mode: 'AddSection' | 'AppendSection',
+  heading: string, addition: string,
+): string {
+  const before = removeTrailingBlank(lines.slice(0, through));
+  const after = toLines(newProjectBody(before.join('\n'), mode, heading, addition, '', false, false));
+  const addedCount = after.length - 1 - before.length;
+  let at = 0;
+  while (at < before.length && before[at] === after[at]) at++;
+  const endings = [...body.matchAll(/\r?\n/g)];
+  const preceding = endings[at - 1];
+  const offset = at === 0 ? 0 : preceding ? preceding.index + preceding[0].length : body.length;
+  const ending = (preceding ?? endings[at - 2])?.[0] ?? '\n';
+  const separator = at > 0 && !preceding ? ending : '';
+  const inserted = after.slice(at, at + addedCount).join(ending) + ending;
+  return body.slice(0, offset) + separator + inserted + body.slice(offset);
 }
 
 const bodyOf = (listed: string): string => noteBody({ file_path: '', title: '', content: listed });
@@ -232,6 +254,7 @@ export function restoreLine(target: string, slug: string, notePath: string, base
 
 interface Context {
   session: McpSession;
+  budget?: WriteBudget;
   project: string;
   slug: string;
 }
@@ -313,8 +336,28 @@ function unsettled(context: Context, what: string, reason: string, recordId: str
   if (!recordId) refuse(`The write of Catalog ${what} is unsettled: ${reason}. Run deskpost shared init --preflight to see whether it landed.`);
   refuse(
     `The write of ${what} is unsettled: ${reason}. Its change record is ${recordId}; run deskpost shared reconcile ${context.slug} ` +
-      'to see whether it landed. It was not sent again.',
+      'to see whether it landed. Check the page before repeating an append. Run the same command with --preflight before trying again.',
   );
+}
+
+function recoveryFor(context: Context, notePath: string, recordId: string, inputs?: Plan['refreshInputs']): WriteRecovery {
+  const stop: WriteRecovery['stop'] = (state, why) => {
+    if (state === 'unsettled') unsettled(context, notePath, why, recordId);
+    const outcome = state === 'changed' ? 'changed during the wait. The write was not sent again' : 'was not written';
+    refuse(`${notePath} ${outcome}. ${why} Change record ${recordId}. Run deskpost shared reconcile ${context.slug}, then the same command with --preflight before trying again.`);
+  };
+  return {
+    budget: context.budget ??= new WriteBudget(),
+    matches: notePath.endsWith('/_book.md') ? sameBookMetadata : sameText,
+    stop,
+    async beforeRetry() {
+      if (!inputs) return;
+      const now = await readRefreshPages(context).catch(error => stop('unsettled', error.message));
+      if (now.size !== inputs.length || inputs.some(([file, checksum]) => now.get(file)?.checksum !== checksum)) {
+        stop('not written', 'The shared Book changed during the wait.');
+      }
+    },
+  };
 }
 
 /**
@@ -346,9 +389,10 @@ async function confirmCreated(context: Context, notePath: string, body: string, 
 
 /** One record piece: created, confirmed by listing, and checked; anything else names the record damaged. */
 async function writeRecordPiece(context: Context, notePath: string, body: string, recordId: string, check: (listed: string) => boolean): Promise<void> {
-  const verdict = await createNote(context.session, context.project, notePath, body);
+  const verdict = await createNote(context.session, context.project, notePath, body, recoveryFor(context, notePath, recordId));
   if (verdict.form !== 'written') {
-    const said = verdict.form === 'refused' ? `refused ${verdict.code}: ${verdict.message}` : `unknown: ${verdict.reason}`;
+    if (verdict.form === 'unknown') unsettled(context, notePath, verdict.reason, recordId);
+    const said = `refused ${verdict.code}: ${verdict.message}`;
     refuse(`The change record ${recordId} is damaged: ${notePath} was ${said}. Nothing more was written.`);
   }
   const listed = await confirmCreated(context, notePath, body, recordId);
@@ -482,6 +526,8 @@ function oneOwnedLine(text: string, slug: string): { index: number; line: string
 // --- one change, through the safe path --------------------------------------------------------------------------------
 
 interface Change {
+  /** Optional whole-page comparison from get-page, including frontmatter. */
+  baseSha256?: string;
   target: Target;
   notePath: string;
   /** The note's whole text as the preview read it, or null when it is absent. */
@@ -496,6 +542,16 @@ type Outcome = { form: 'written'; recordId: string; recordPath: string; checksum
 
 /** Steps 5 and 6 for one change, after its plan id was accepted. A REVISION_CONFLICT or ALREADY_EXISTS comes back as a conflict. */
 async function writeChange(opened: Opened, workspace: string, change: Change, madeBy: MadeBy = '', refreshInputs?: Plan['refreshInputs']): Promise<Outcome> {
+  const { context } = opened;
+  const budget = context.budget ??= new WriteBudget();
+  const release = await enterSharedWriter(homeDirectory(), context.session.endpoint, () => budget.remaining())
+    .catch(error => refuse(`${change.notePath} was not written. ${error.message} This lock excludes init, upkeep and Postbox writes. Run deskpost shared reconcile ${context.slug}, then the same command with --preflight before trying again.`));
+  try {
+    return await writeRecordedChange(opened, workspace, change, madeBy, refreshInputs);
+  } finally { release(); }
+}
+
+async function writeRecordedChange(opened: Opened, workspace: string, change: Change, madeBy: MadeBy = '', refreshInputs?: Plan['refreshInputs']): Promise<Outcome> {
   const { context } = opened;
   const { notePath, current, recordBase, proposed } = change;
 
@@ -556,15 +612,20 @@ async function writeChange(opened: Opened, workspace: string, change: Change, ma
   }
   const again = refreshed ? refreshed.get(notePath) ?? null
     : await readExactOrNull(context.session, context.project, notePath, { stopped: 'the note was not written' })
-      .then(found => found === null ? null : { text: noteBody(found), checksum: found.checksum });
+      .then(found => {
+        if (change.baseSha256 && (!found || pageComparisonSha256(found.content) !== change.baseSha256)) {
+          refuse(`${notePath} changed after the apply read. The page was not written. The change record ${recordId} stays. Take the page out again with deskpost shared get-page.`);
+        }
+        return found === null ? null : { text: noteBody(found), checksum: found.checksum };
+      });
   if ((again?.text ?? null) !== current) {
     refuse(`${notePath} changed after its change record ${recordId} was written, so it was not written; the record stays. Preview it again.`);
   }
   let verdict: BmVerdict;
   if (again !== null && !again.checksum) refuse(`${notePath} was read without the checksum a conditional write needs, so it was not written; the record ${recordId} stays.`);
   if (proposed === null) verdict = await deleteNote(context.session, context.project, notePath, again!.checksum);
-  else if (again === null) verdict = await createNote(context.session, context.project, notePath, proposed);
-  else verdict = await replaceNote(context.session, context.project, notePath, proposed, again.checksum!);
+  else if (again === null) verdict = await createNote(context.session, context.project, notePath, proposed, recoveryFor(context, notePath, recordId, refreshInputs));
+  else verdict = await replaceNote(context.session, context.project, notePath, proposed, again.checksum!, recoveryFor(context, notePath, recordId, refreshInputs));
   if (verdict.form === 'refused') {
     if (verdict.code === 'REVISION_CONFLICT' || verdict.code === 'ALREADY_EXISTS') {
       const now = verdict.currentChecksum ?? (await readExactOrNull(context.session, context.project, notePath, { stopped: 'nothing more was read' }))?.checksum ?? 'unreadable';
@@ -604,6 +665,8 @@ interface Plan {
   readerSha256?: string | null;
   refreshInputs?: [string, string, string][];
   refreshMetadata?: Record<string, PsJsonValue>;
+  /** A map-only repair's verified page change: this Library's own change record (kickoffs/s282 row 3). */
+  completedRecord?: string;
 }
 
 function readContentFile(workspace: string, contentPath: string): string {
@@ -753,13 +816,26 @@ async function planWrite(action: SharedAction, parsed: ParsedArguments, opened: 
     // readNow's one read, kept whole so the preview can also give the reader's hash of the page.
     const found = await readExactOrNull(context.session, context.project, notePath, { stopped: 'nothing was written' });
     const current = found === null ? null : noteBody(found);
+    const readerSha256 = found === null ? null : pageComparisonSha256(found.content);
+    const baseSha256 = parsed.options.get('base-sha256');
+    if (baseSha256 !== undefined) {
+      if (!SHA256.test(baseSha256)) refuse('--base-sha256 needs the 64 lowercase hexadecimal digits printed by shared get-page. Nothing was written.');
+      if (readerSha256 !== baseSha256) {
+        refuse(`The shared page has changed. Take it out again with deskpost shared get-page ${slug} ${early.page} --out <new-file>. Nothing was written.`);
+      }
+    }
     // A partial add/remove can finish only its map after this Library's completed page change is verified.
+    // Its record id names the verified change, so the write ledger can settle the command that made it (kickoffs/s282 row 3).
+    let completedRecord: string | undefined;
     const completedHere = async (expected: string | null): Promise<boolean> => {
       const files = await listedFiles(context, `_deskpost/changes/${slug}`);
       for (const id of recordIds(files, slug).reverse()) {
         const loaded = await loadRecord(context, files, id, true);
         if (loaded?.damaged === null && loaded.record?.libraryId === opened.libraryId && loaded.record.target === 'page'
-          && loaded.record.page === notePath && sameValue(loaded.body === null ? null : splitLocalFrontmatter(loaded.body).body, expected)) return true;
+          && loaded.record.page === notePath && sameValue(loaded.body === null ? null : splitLocalFrontmatter(loaded.body).body, expected)) {
+          completedRecord = id;
+          return true;
+        }
       }
       return false;
     };
@@ -797,25 +873,34 @@ async function planWrite(action: SharedAction, parsed: ParsedArguments, opened: 
         // ONE SECTION, AND NOTHING ELSE MOVES (kickoffs/s211 row 1): the page is built from its current body as `hub edit`
         // builds a Hub page, so the record, the conflict check, the upkeep grant and the restore line are replace-page's own.
         const { option, mode, heading } = early.section;
-        const lines = toLines(current ?? '');
+        const body = current ?? '';
+        const mixed = body.includes('\r\n') && /(?<!\r)\n/.test(body);
+        // A lone CR in a mixed page is part of its original line. Only the editor's view is normalized.
+        const lines = mixed ? body.split(/\r?\n/).map(line => line.replace(/\r/g, '\uFFFD')) : toLines(body);
         const title = headings(lines)[0];
         const span = sectionSpan(lines, heading);
         const appendUnderTitle = mode === 'AppendSection' && span === null && title?.level === 1 && title.text === heading;
         if (mode === 'AppendSection' && span === null && !appendUnderTitle) refuse(`${notePath} has no section '## ${heading}', so ${option} has nothing to extend. Add it with --add-section '${heading}'. Nothing was written.`);
         if (mode === 'AddSection' && span !== null) refuse(`${notePath} already has a section '## ${heading}', so ${option} would make a second one. Extend it with --append-section '${heading}'. Nothing was written.`);
-        if ((current ?? '').includes('\r\n') && /(?<!\r)\n/.test(current ?? '')) refuse(`${notePath} has mixed LF and CRLF line endings; a section edit cannot preserve them. Nothing was written.`);
         if (appendUnderTitle) {
           // Reuse the section editor's list and fence rules under the page title.
           const titleLine = lines[title.index]!;
           lines[title.index] = titleLine.replace('#', '##');
-          const changed = toLines(newProjectBody(lines.join('\n'), mode, heading, proposed, '', false, false));
-          changed[title.index] = titleLine;
-          proposed = changed.join('\n');
+          if (mixed) {
+            const end = sectionSpan(lines, heading)!.end;
+            proposed = insertInMixedBody(body, lines, end, mode, heading, proposed);
+          } else {
+            const changed = toLines(newProjectBody(lines.join('\n'), mode, heading, proposed, '', false, false));
+            changed[title.index] = titleLine;
+            proposed = changed.join('\n');
+          }
+        } else if (mixed) {
+          proposed = insertInMixedBody(body, lines, span?.end ?? lines.length, mode, heading, proposed);
         } else {
-          proposed = newProjectBody(current ?? '', mode, heading, proposed, '', false, false);
+          proposed = newProjectBody(body, mode, heading, proposed, '', false, false);
         }
-        // A CRLF page keeps CRLF (kickoffs/s211-r2 row 2): newProjectBody joins with LF, and the preview's diff folds endings.
-        if ((current ?? '').includes('\r\n')) proposed = proposed.replace(/\r?\n/g, '\r\n');
+        // On homogeneous CRLF pages, keep the existing section editor's output converted to CRLF.
+        if (!mixed && body.includes('\r\n')) proposed = proposed.replace(/\r?\n/g, '\r\n');
       } else if (action === 'replace-page') {
         const frontmatter = splitLocalFrontmatter(proposed);
         if (frontmatter.fields !== null) {
@@ -852,9 +937,10 @@ async function planWrite(action: SharedAction, parsed: ParsedArguments, opened: 
       if (next !== map) second = { change: { target: 'page', notePath: mapPath, current: map, recordBase: map, proposed: next }, reapply };
     }
     return {
-      change: { target: 'page', notePath, current, recordBase: current, proposed },
+      change: { target: 'page', notePath, current, recordBase: current, proposed, ...(baseSha256 === undefined ? {} : { baseSha256 }) },
       ...(second === undefined ? {} : { second }),
-      readerSha256: found === null ? null : pageComparisonSha256(found.content),
+      ...(completedRecord === undefined ? {} : { completedRecord }),
+      readerSha256,
       operation,
       scope: `Records the change first under _deskpost/changes/${slug}/ (the page's current text, the new text, and who wrote it), then ${how}, and confirms it by listing.${early.section === null ? '' : ` The new text is the current page with only the lines shown here added under '${early.section.heading}'.`}${second ? ' Then records and writes the reader-map change shown here, retrying once on a revision conflict.' : ' Nothing else is changed.'}${action === 'add-page' ? ` The page title is its file name; title: ${path.posix.basename(early.page)}.` : ''}`,
     };
@@ -1005,7 +1091,7 @@ const USAGE: Record<SharedAction, string> = {
   refresh: 'library shared refresh <slug> [--from-change <record-id> --base] (--preflight | --user-confirmed --plan-id <id>)',
   init: 'library shared init (--preflight | --user-confirmed --plan-id <id>) [--seat <s>]',
   'add-page': 'library shared add-page <slug> <page> --content-path <file> (--preflight | [--user-confirmed] --plan-id <id>)',
-  'replace-page': 'library shared replace-page <slug> <page> (--content-path <file> [--append-section <heading> | --add-section <heading>] | --from-change <record-id> (--base | --body)) (--preflight | [--user-confirmed] --plan-id <id>); --content-path takes the page body without frontmatter, or the section lines with a section option',
+  'replace-page': 'library shared replace-page <slug> <page> [--base-sha256 <exported-sha256>] (--content-path <file> [--append-section <heading> | --add-section <heading>] | --from-change <record-id> (--base | --body)) (--preflight | [--user-confirmed] --plan-id <id>); --content-path takes the page body without frontmatter, or the section lines with a section option',
   'remove-page': 'library shared remove-page <slug> <page> [--from-change <record-id>] (--preflight | --user-confirmed --plan-id <id>)',
   'catalog-line': 'library shared catalog-line <slug> (--title <t> --summary <s> [--collection <c>] | --from-change <record-id> --base) (--preflight | [--user-confirmed] --plan-id <id>)',
   sources: 'library shared sources <slug> (--content-path <file> | --from-change <record-id> (--base | --remove)) (--preflight | [--user-confirmed] --plan-id <id>)',
@@ -1183,7 +1269,7 @@ async function runWrite(action: SharedAction, parsed: ParsedArguments, workspace
   const baseDigest = change.current === null ? 'absent' : sha256(change.current);
   const bodyDigest = change.proposed === null ? 'absent' : sha256(change.proposed);
   const map = plan.second?.change;
-  const planId = 'shared-write-' + sha256([context.project, slug, action, change.notePath, baseDigest, bodyDigest, ...(map ? [map.notePath, sha256(map.current!), sha256(map.proposed!)] : []), ...(plan.refreshInputs ? [JSON.stringify(plan.refreshInputs)] : [])].join('|'));
+  const planId = 'shared-write-' + sha256([context.project, slug, action, change.notePath, baseDigest, bodyDigest, ...(change.baseSha256 ? ['base-sha256', change.baseSha256] : []), ...(map ? [map.notePath, sha256(map.current!), sha256(map.proposed!)] : []), ...(plan.refreshInputs ? [JSON.stringify(plan.refreshInputs)] : [])].join('|'));
   // UPKEEP (item 16, second and third bullets): a seat this Library granted writes without a yes. The grant is read fresh
   // for every preview and every apply without --user-confirmed, since the plan_id does not bind it; an apply with the
   // reader's yes needs no grant and reads none.
@@ -1242,10 +1328,14 @@ async function runWrite(action: SharedAction, parsed: ParsedArguments, workspace
     const message = (error as Error).message;
     const contentPath = parsed.options.get('content-path');
     const repair = `deskpost shared ${action} ${slug} ${early.page}` + (contentPath ? ` --content-path ${quoteSharedCommandPath(contentPath)}` : '') + ' --preflight';
-    refuse(`The page was ${action === 'remove-page' ? 'removed' : 'written'}; ${/unsettled/i.test(message) ? 'the reader map outcome is unsettled' : 'the reader map was not written'}. ${message}\nRepair: ${repair}\nThe same command verifies the completed page change and updates only the reader map; apply its new preview.`);
+    // The last line names the page's change record; the repair's receipt names it again as completed_record_id.
+    refuse(`The page was ${action === 'remove-page' ? 'removed' : 'written'}; ${/unsettled/i.test(message) ? 'the reader map outcome is unsettled' : 'the reader map was not written'}. ${message}\nRepair: ${repair}\nThe same command verifies the completed page change and updates only the reader map; apply its new preview.` +
+      // A repair whose own map write fails names the change it verified, so a later repair settles it too.
+      (done !== null ? `\nPage change record: ${done.outcome.recordId}` : plan.completedRecord !== undefined ? `\nPage change record: ${plan.completedRecord}` : ''));
   }
   if (done === null) return { schema: 1, operation: plan.operation, book: `shared/${slug}`, page: change.notePath, verdict: 'written', status: 'written',
     ...(mapDone ? { map_record_id: mapDone.form === 'written' ? mapDone.outcome.recordId : mapDone.recordId } : {}),
+    ...(plan.completedRecord === undefined ? {} : { completed_record_id: plan.completedRecord }),
     shared_library_write: true, next: 'Only the reader map was updated; the completed page change was left unchanged.' };
   const { written, outcome, retriedAfter } = done;
   const restore = restoreLine(written.target, slug, written.notePath, written.recordBase === null, outcome.recordId, madeBy);

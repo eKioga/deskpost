@@ -253,6 +253,8 @@
     "1479": [
       "kernel/src/hubstatus.ts"
     ],
+    "1461": ["kernel/src/hubedit.ts"],
+    "1498": ["kernel/src/hubedit.ts", "kernel/src/verbs.ts"],
     "1499": [
       "kernel/src/kickoffcheck.ts"
     ],
@@ -348,9 +350,11 @@
     "1525": [
       "kernel/src/hubtidy.ts"
     ],
+    "1526": ["kernel/src/hubedit.ts"],
     "1527": [
       "kernel/src/hubedit.ts"
     ],
+    "1528": ["kernel/src/capture.ts"],
     "1529": [
       "kernel/src/needsyou.ts"
     ],
@@ -360,6 +364,9 @@
     "1534": [
       "kernel/src/hubedit.ts"
     ],
+    "1535": ["kernel/src/verbs.ts"],
+    "1536": ["kernel/src/desk.ts"],
+    "1537": ["kernel/src/lettergo.ts"],
     "1538": [
       "kernel/src/hubedit.ts",
       "kernel/src/kickoff.ts"
@@ -376,6 +383,7 @@
     "1541": [
       "kernel/src/hubedit.ts"
     ],
+    "1542": ["kernel/src/capture.ts"],
     "1543": [
       "kernel/src/collection.ts"
     ],
@@ -400,6 +408,7 @@
     "1549": [
       "kernel/src/hubstatus.ts"
     ],
+    "1569": ["kernel/src/meanwhile.ts"],
     "1570": [
       "kernel/src/desk.ts"
     ],
@@ -575,6 +584,9 @@
       "kernel/src/desk.ts",
       "kernel/src/verbs.ts"
     ],
+    "1531": ["kernel/src/hubtidy.ts"],
+    "1532": ["kernel/src/hubtidy.ts"],
+    "1533": ["kernel/src/hubnewpage.ts"],
     "1485": ["kernel/src/kickoffcheck.ts"],
     "1486": ["kernel/src/kickoffcheck.ts"],
     "1487": ["kernel/src/kickoffcheck.ts", "kernel/src/hubnewpage.ts", "kernel/src/hubedit.ts", "kernel/src/verbs.ts"],
@@ -586,6 +598,24 @@
     "1493": ["kernel/src/kickoffcheck.ts"],
     "1494": ["kernel/src/kickoffcheck.ts"],
     "1495": ["kernel/src/kickoffcheck.ts"],
+    "1496": ["kernel/src/capture.ts", "kernel/src/journal.ts", "kernel/src/kickoff.ts"],
+    "1497": ["kernel/src/capture.ts", "kernel/src/journal.ts", "kernel/src/mutation.ts", "kernel/src/manifeststore.ts", "kernel/src/undo.ts", "kernel/src/checkpoint.ts", "kernel/src/doctor.ts"],
+    "1482": [
+      "kernel/src/shelftidy.ts",
+      "kernel/src/capture.ts",
+      "kernel/src/shelfcarry.ts",
+      "kernel/src/postbox.ts",
+      "kernel/src/reportsend.ts",
+      "kernel/src/reader.ts",
+      "kernel/src/hubstatus.ts",
+      "kernel/src/shelfwriters.ts"
+    ],
+    "1483": [
+      "kernel/src/manifest.ts",
+      "kernel/src/manifeststore.ts",
+      "kernel/src/mutation.ts",
+      "kernel/src/discovery.ts"
+    ],
     "1484": [
       "kernel/src/cli.ts",
       "kernel/src/desk.ts"

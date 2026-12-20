@@ -86,6 +86,10 @@
     "1644": ["kernel/src/checkpoint.ts"],
     "1645": ["kernel/src/init.ts"],
     "1646": ["kernel/src/doctor.ts", "kernel/src/notebook.ts", "kernel/src/seat.ts"],
-    "1647": ["kernel/src/compile.ts"]
+    "1647": ["kernel/src/compile.ts"],
+    "1648": ["kernel/src/checkpoint.ts"],
+    "1649": ["kernel/src/checkpoint.ts"],
+    "1650": ["kernel/src/checkpoint.ts", "kernel/src/capture.ts"],
+    "1651": ["kernel/src/checkpoint.ts", "kernel/src/sharedwrite.ts"]
   }
 }

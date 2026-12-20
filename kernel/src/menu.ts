@@ -27,7 +27,8 @@ import * as path from 'node:path';
 import { parseArguments } from './argv.ts';
 import { argumentTable, verbTable, VERBS } from './verbs.ts';
 import type { PsJsonValue } from './psjson.ts';
-import { findWorkspaceByMarker, markerField, markerPath, readMarker, readTextFile, registryPath, requireWorkspace, toWorkspaceRoot, withMarkerLock } from './workspace.ts';
+import { findWorkspaceByMarker, libraryResolved, markerField, markerPath, readMarker, readTextFile, registryPath, requireWorkspace, toWorkspaceRoot, withMarkerLock } from './workspace.ts';
+import { cachedRestartReport } from './restartrecovery.ts';
 import { writeAtomicText } from './fsx.ts';
 import { sha256OfText } from './sha.ts';
 import { psConvertToJson } from './psjson.ts';
@@ -449,6 +450,8 @@ export async function runMenu(options: MenuOptions, talk: Talk): Promise<number>
     }
     throw error;
   }
+  // THE RESTART RECOVERY PASS, immediately after the Library is chosen and before the first seat read (kickoffs/s281 row 3).
+  if (workspace !== null) libraryResolved(workspace);
   if (workspace === null) {
     talk.say(`No Library is set up on this machine yet. A Library is the folder where the Librarian keeps your Books.`);
     talk.say(`Make one with: ${COMMAND_NAME} setup <folder>   (in the folder you want, ${COMMAND_NAME} setup is enough)`);
@@ -1426,8 +1429,10 @@ export async function runMenuVerb(argv: string[]): Promise<MenuVerbResult> {
     const script = readScript(parsed.options.get('script'));
     if (script === null && !interactive()) {
       const workspace = options.explicit?.trim() ? requireWorkspace({ explicit: options.explicit }) : findWorkspaceByMarker(options.cwd);
+      // RECOVERY BEFORE THIS SEAT READ TOO (kickoffs/s281 row 3): this branch reads seats through menuRows without runMenu.
+      if (workspace) libraryResolved(workspace);
       const rows = workspace ? menuRows(workspace, { skipTitles: true, fallbackAssistant: options.assistant }) : [];
-      for (const line of plainSeatLines(rows, new Date(), options.assistant)) process.stdout.write(plainText(line) + '\n');
+      for (const line of plainSeatLines(rows, new Date(), options.assistant, null, workspace ? restartNoticeLines(workspace) : [])) process.stdout.write(plainText(line) + '\n');
       return { refusal: nonInteractiveRefusal(options), exitCode: 1 };
     }
     return { refusal: null, exitCode: await runMenu(options, makeTalk(script)) };
@@ -1486,11 +1491,11 @@ function updateMenuItem(update: string | null): ScreenItem[] {
   const version = update?.match(/Deskpost (\S+) is ready/)?.[1];
   return version ? [{ id: 'upgrade', text: 'Upgrade to ' + version }] : [];
 }
-export function firstMenuScreen(rows: MenuRow[], search = '', now = new Date(), fallback: Assistant = 'claude', update: string | null = null): ScreenModel {
+export function firstMenuScreen(rows: MenuRow[], search = '', now = new Date(), fallback: Assistant = 'claude', update: string | null = null, notice: string[] = []): ScreenModel {
   const upgrade = updateMenuItem(update);
   const actions: ScreenItem[] = [{ id: 'create', text: '+ New seat' }, ...upgrade, { id: 'help', text: 'Help and more' }, { id: 'quit', text: 'Quit' }];
   if (!rows.length && !search) return {
-    title: 'Deskpost', before: [...(update ? [update] : []), '   A seat is a place for one line of work: its own', '   assistant, its own folders and its own notes.', '   You have none yet.', ''],
+    title: 'Deskpost', before: [...notice, ...(update ? [update] : []), '   A seat is a place for one line of work: its own', '   assistant, its own folders and its own notes.', '   You have none yet.', ''],
     items: [{ id: 'create', text: '+ Make your first seat' }, { id: 'tour', text: 'Show me around' }, ...upgrade, actions.at(-1)!], esc: 'quit',
   };
   const free = rows.filter(row => row.state === 'free').sort((a, b) => b.last_active_utc.localeCompare(a.last_active_utc) || a.seat.localeCompare(b.seat));
@@ -1509,7 +1514,7 @@ export function firstMenuScreen(rows: MenuRow[], search = '', now = new Date(), 
   if (search && items.length) items[0]!.group = items[0]!.id.startsWith('create:') ? 'No seat called ' + search : items.length + ' match' + (items.length === 1 ? '' : 'es');
   const fullRows = rows.filter(row => items.some(item => item.id === 'seat:' + row.seat) && fullAccessSettings(rowAssistant(row, fallback), row.launchArgs ?? []));
   const allNeverAsk = fullRows.every(row => rowAssistant(row, fallback) === 'claude' || (row.launchArgs ?? []).includes('--dangerously-bypass-approvals-and-sandbox') || accessOptionValue(row.launchArgs ?? [], '--ask-for-approval', '-a') === 'never');
-  return { title: 'Deskpost', search: true, items, before: update ? [update] : [], esc: 'quit',
+  return { title: 'Deskpost', search: true, items, before: [...(search ? [] : notice), ...(update ? [update] : [])], esc: 'quit',
     after: search && !items.length ? ['   No seat or action matches ' + search + '.'] : fullRows.length ? [allNeverAsk ? '   (!) full access: never asks before acting' : '   (!) full access: can act outside this seat'] : [] };
 }
 export function seatActionScreen(row: MenuRow, now = new Date(), fallback: Assistant = 'claude'): ScreenModel {
@@ -1565,10 +1570,11 @@ async function seatActionMenu(state: MenuState, original: MenuRow): Promise<numb
   }
 }
 /** Preserve the script grammar and view while sharing the screen menu's controller. */
-async function scriptedScreenChoice(state: MenuState, rows: MenuRow[], empty: {shown:boolean;upgrade:boolean}): Promise<{id:string;text:string}> {
+async function scriptedScreenChoice(state: MenuState, rows: MenuRow[], empty: {shown:boolean;upgrade:boolean}, notice: string[] = []): Promise<{id:string;text:string}> {
   const { talk, workspace } = state;
   if (!rows.length) {
     if (!empty.shown) {
+      for (const line of notice) talk.say(line);
       talk.say(`\n  Library  ${workspace}`);
       talk.say('\nThis Library has no seats yet. A seat is a place to work, with its own Desk and one Project.');
       // `h` IS SHOWN AS WELL AS ENTER (S58 #6): the closing words say "`h`, or Enter", and `h` is the key every later menu
@@ -1586,7 +1592,7 @@ async function scriptedScreenChoice(state: MenuState, rows: MenuRow[], empty: {s
     return action ? {id:action,text:''} : {id:'legacy-again',text:`'${key}' is not one of the keys above.`};
   }
   talk.say('Library  ' + workspace);
-    for (const line of plainSeatLines(rows, new Date(), state.assistant ?? 'claude')) talk.say(plainText(line));
+    for (const line of plainSeatLines(rows, new Date(), state.assistant ?? 'claude', null, notice)) talk.say(plainText(line));
     const update = updateLineDue(state);
     if (update !== null) talk.say(update);
   const choice = resolveChoice(await talk.ask('Seat › '), rows.length, readyVersion(state.installRoot, state.running) !== null);
@@ -1604,7 +1610,8 @@ async function screenMenuLoop(state: MenuState): Promise<number> {
   const update = talk.scripted ? null : updateLineDue(state);
   for (;;) {
     const rows = talk.scripted && empty.shown ? [] : menuRows(state.workspace, { fallbackAssistant: state.assistant ?? undefined, transcriptRoot: state.options.transcriptRoot });
-    const answer = talk.scripted ? await scriptedScreenChoice(state, rows, empty) : state.options.plain ? await plainMainChoice(state, rows, update) : await chooseScreen(state, text => firstMenuScreen(rows, text, new Date(), state.assistant ?? 'claude', update));
+    const notice = restartNoticeLines(state.workspace);
+    const answer = talk.scripted ? await scriptedScreenChoice(state, rows, empty, notice) : state.options.plain ? await plainMainChoice(state, rows, update, notice) : await chooseScreen(state, text => firstMenuScreen(rows, text, new Date(), state.assistant ?? 'claude', update, notice));
     if (answer.id === 'quit' || answer.id === 'back') {
       if (talk.scripted) { if (!rows.length) { talk.say(`Nothing was created. Type \`${COMMAND_NAME}\` whenever you are ready.`); } else { talk.say('No seat was chosen.'); } }
       return 0;
@@ -1882,9 +1889,9 @@ export function commandMenuScreen(seat: string, command: string, width = 60): Sc
   for (let at = 0; at < command.length; at += room) chunks.push({ id: 'command:' + at, text: command.slice(at, at + room), disabled: true, group: 'Command (read only)' });
   return { title: 'Exact command for ' + seat, items: [{ id: 'back', text: 'Back' }, ...chunks] };
 }
-export function plainSeatLines(rows: MenuRow[], now = new Date(), fallback: Assistant = 'claude', update: string | null = null): string[] {
+export function plainSeatLines(rows: MenuRow[], now = new Date(), fallback: Assistant = 'claude', update: string | null = null, notice: string[] = []): string[] {
   const upgrade = updateMenuItem(update);
-  return [...(update ? [update] : []), 'Deskpost seats', ...rows.map(row => {
+  return [...notice, ...(update ? [update] : []), 'Deskpost seats', ...rows.map(row => {
     const assistant = rowAssistant(row, fallback);
     const access = fullAccessSettings(assistant, row.launchArgs ?? []) ? ', full access' : '';
     return row.index + '. ' + seatLabel(row.seat, row.nickname) + formerlyMark(row) + ': ' + ASSISTANT_LABEL[assistant] + access + ', ' +
@@ -1989,11 +1996,11 @@ async function screenBasicMemory(state: MenuState): Promise<void> {
     ['   Basic Memory shares Books across machines.', '   Set it up with:', '   deskpost basic-memory setup --url <mcp-url>', '     --collection <name> --preflight']);
 }
 
-async function plainMainChoice(state: MenuState, rows: MenuRow[], update: string | null = null): Promise<{ id: string; text: string }> {
-  if (!rows.length) return choosePlainScreen(state, firstMenuScreen([], '', new Date(), state.assistant ?? 'claude', update));
+async function plainMainChoice(state: MenuState, rows: MenuRow[], update: string | null = null, notice: string[] = []): Promise<{ id: string; text: string }> {
+  if (!rows.length) return choosePlainScreen(state, firstMenuScreen([], '', new Date(), state.assistant ?? 'claude', update, notice));
   rows = [...rows].sort((a,b) => Number(a.state !== 'free') - Number(b.state !== 'free') || b.last_active_utc.localeCompare(a.last_active_utc) || a.seat.localeCompare(b.seat)).map((row,index)=>({...row,index:index+1}));
   const upgrade = updateMenuItem(update).length;
-  for (const line of plainSeatLines(rows, new Date(), state.assistant ?? 'claude', update)) state.talk.say(plainText(line));
+  for (const line of plainSeatLines(rows, new Date(), state.assistant ?? 'claude', update, notice)) state.talk.say(plainText(line));
   for (;;) {
     const typed = await state.talk.ask('Seat: ');
     const number = Number(typed);
@@ -2198,5 +2205,14 @@ async function launchSettingsScreen(state: MenuState, row: MenuRow): Promise<voi
       if (approve === '') { const changed = settings({ ...change, planId: String(proposed['plan_id']) }); talk.say('Launch settings saved.'); showLaunch(changed); }
       else talk.say('Nothing was changed.');
     } catch (error) { talk.say((error as Error).message); }
+  }
+}
+
+/** THE RESTART NOTICE THE MAIN MENU KEEPS (kickoffs/s281 row 8): the cached report, until the next boot or 24 hours. */
+export function restartNoticeLines(workspace: string): string[] {
+  try {
+    return cachedRestartReport(workspace)?.lines ?? [];
+  } catch {
+    return [];
   }
 }

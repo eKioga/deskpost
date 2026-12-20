@@ -100,10 +100,9 @@ export function meanwhilePrepare(workspace: string, seat: string, now = Date.now
     if (page != null && title === null && kickoff) problem(kickoff, 'the page has no title');
     const headings = page == null ? null : kickoffHeadings(page);
     // THE BRANCH FROM THE ATTEMPT PAGE (kickoffs/s236 row 14), never assumed from the unit's name; unknown when unwritten.
-    const attempt = row.attempt_page ? hubPage(row.hub, row.attempt_page) ?? null : null;
-    const branch = row.current ? /\bbranch:?\s+`([^`]+)`/i.exec(attempt ?? '')?.[1] ?? null : null;
-    if (row.state === 'running' && row.minutes_running == null && kickoff) {
-      problem(kickoff, 'the running time was not read: no journal records when the attempt page was written');
+    const branch = row.branch ?? null;
+    if (row.reason && row.minutes_running == null && kickoff) {
+      problem(kickoff, 'the elapsed time was not read: no journal records when the attempt page was written');
     }
     // A Kickoff sent to another office (kickoffs/s269-r2-r2) has no working tree here: the sender's Hub names none for it.
     const body = row.state === undefined || row.sent_only ? null : root(row.hub);
@@ -122,10 +121,7 @@ export function meanwhilePrepare(workspace: string, seat: string, now = Date.now
       // NO HANDBACK LETTER (kickoffs/s236 row 14): say so, and count from the attempt page's last change when it was read.
       let since = handback;
       if (inventory !== null && since === undefined) {
-        let changed: number | undefined;
-        if (row.attempt_page) {
-          try { changed = fs.statSync(path.join(workspace, 'collection', 'projects', row.hub, row.attempt_page + '.md')).mtimeMs; } catch { changed = undefined; }
-        }
+        const changed = row.changed;
         problem(row.source, changed === undefined
           ? `no ${row.current} handback letter was found and no attempt page was read, so late Reports were not read`
           : `no ${row.current} handback letter was found; Reports are counted from the attempt page's last change instead`);
@@ -161,14 +157,15 @@ export function meanwhilePrepare(workspace: string, seat: string, now = Date.now
 
   const head = active?.map(run => run.state === 'handed back' ? `${run.seat} has handed back`
     : run.sent ? `side work while ${run.seat}’s Kickoff ${run.current} is ${plain(sentWords(run.sent))}`
-    : `side work while ${run.seat} ${run.state === 'running' ? 'runs' : 'has a Kickoff posted'}`).join(' / ');
+    : `side work while ${run.seat} ${run.state === 'posted' ? 'has a Kickoff posted' : 'has a unit marked ' + run.state}`).join(' / ');
   const request = [head || (active === null ? 'Builder runs were not read.' : 'Side work while builders are idle.'), ''];
   for (const run of runs ?? []) {
     request.push(`${run.seat}: ${run.state === null ? 'idle' : run.state ?? 'not read'}${run.sent ? `, ${plain(sentWords(run.sent))}` : ''}${run.problem ? ` (${plain(run.problem)})` : ''}`);
+    if (run.reason) request.push(plain(run.reason));
     if (run.kickoff) {
       request.push(`Kickoff: ${plain(run.title ?? 'not read')} [[${run.kickoff}]]`);
       if (run.attempt_page) request.push(`Attempt: [[projects/${run.hub}/${run.attempt_page}]]${run.outcome ? ' with a ## Handback' : ''}`);
-      if (run.state === 'running') request.push(`Minutes running: ${shown(run.minutes_running ?? null)}`);
+      if (run.reason) request.push(`Minutes since the attempt was recorded: ${shown(run.minutes_running ?? null)}`);
       if (!run.sent_only) request.push(run.branch ? `The branch is ${plain(run.branch)}; never move it while the run lasts.` : 'The branch is unknown: the attempt page names none. Never move the builder’s branch while the run lasts.');
     }
     if (!run.sent_only) request.push(`Working tree: ${plain(run.tree ?? 'not read')}`, `Written and not started: ${run.waiting?.join(', ') || (run.waiting ? 'none' : 'not read')}`);
@@ -183,7 +180,7 @@ export function meanwhilePrepare(workspace: string, seat: string, now = Date.now
     if (run.state === 'handed back') request.push(
       `Review ${run.seat}’s handback. Record the review on a page named notes/<date>-${run.current}-review-....`,
       'Draft the next Kickoff in the Notebook and write it to the Hub only on Eric’s word.');
-    if (run.state === 'running') {
+    if (run.reason) {
       request.push('Keep review notes in the Notebook. Sketch the next Kickoff from the backlog’s candidates.');
       request.push(run.headings === null ? 'Kickoff headings were not read.' : `Read these Kickoff headings: ${run.headings.join(', ') || 'none'}.`);
     }

@@ -72,7 +72,8 @@ message that names the letter and gives the recipient nothing else to act on.
 - **To or from a Codex seat in Orca.** Use Orca mail. Match the recipient's Library folder to
   `worktreePath` in `orca terminal list --json` and use only those terminals and their `tabId` values.
   From `orca agent list --json`, find the single terminal agent in those tabs whose agent entry title
-  equals the seat name. Split its `paneKey` at the colon into `tabId` and `leafId` and use the
+  equals the seat name, or is a nickname followed by the seat name in brackets, such as
+  `2.0 Lead (deskpost-2-lead)`. Accept no looser match. Split its `paneKey` at the colon into `tabId` and `leafId` and use the
   `handle` of the single terminal in that Library matching both IDs. Never pick a terminal by title
   or screen text, because a Desk pane can show the seat's name. Apply the same lookup to a saved
   handle or a ring back. If either match is missing or ambiguous, leave the letter on the Desk.

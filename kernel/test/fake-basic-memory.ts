@@ -134,6 +134,12 @@ const outcomeUnknown = faults('outcome-unknown');
 const dropSessionAfter = faults('drop-session-after');
 const loseResponse = faults('lose-response');
 const changeBefore = faults('change-before');
+// --write-step call:result:delayMs (c250). Keep the existing argument-free log unchanged outside this fixture.
+const steps = new Map(options('write-step').map(step => {
+  const [call, result, delay] = step.split(':');
+  return [Number(call), { result, delay: Number(delay || 0) }];
+}));
+let failNextList = false;
 const race = rest.includes('--race');
 const faultBothWin = rest.includes('--fault-both-win');
 const offerProjectDelete = rest.includes('--offer-project-delete');
@@ -831,7 +837,7 @@ const server = http.createServer((request, response) => {
       result = toolsList === 'empty' ? {} : { tools: offered.map((name) => ({ name, inputSchema: { type: 'object' } })) };
     } else if (method === 'tools/call') {
       const name = String(params['name'] ?? '');
-      const answerCall = (args: Record<string, unknown>): void => {
+      const answerCall = async (args: Record<string, unknown>): Promise<void> => {
         // THE LOST-ANSWER FAULTS (kickoffs/s178-r2 rows 4 and 5), by the n-th call of a tool.
         const nth = (callCounts.get(name) ?? 0) + 1;
         callCounts.set(name, nth);
@@ -840,12 +846,36 @@ const server = http.createServer((request, response) => {
           changeNamedNote('bm_read', { ...args, identifier: lateBookPage });
         }
         if (hit(changeBefore)) changeNamedNote(name, args);
+        const step = name === 'bm_write' ? steps.get(nth) : undefined;
+        const event = (phase: string) => {
+          if (steps.size && name === 'bm_write') fs.appendFileSync(path.join(folder!, '.calls.log'), JSON.stringify({ phase, nth }) + '\n');
+        };
+        event('start');
+        if (step?.delay) await new Promise(resolve => setTimeout(resolve, step.delay));
+        const mode = step?.result;
+        const busy = { isError: true, content: [{ type: 'text', text: '(sqlite3.OperationalError) Database is locked' }] };
         const unknownFault = hit(outcomeUnknown);
-        let result: unknown = unknownFault?.lost
+        if (mode === 'input-changed') changeNamedNote('bm_read', { ...args, identifier: 'books/demo/wiki/start.md' });
+        let result: unknown = mode === 'busy' || mode === 'unsettled' || mode === 'input-changed' ? busy
+          : mode === 'other' ? { rpcError: 'other failure' }
+          : mode?.startsWith('typed-') ? refusal(mode.slice(6), 'database is locked', args)
+          : unknownFault?.lost
           ? refusal('OUTCOME_UNKNOWN', `The stand-in was told to lose call ${nth} of ${name} without applying it.`, args)
           : name === droppedTool
             ? { content: [{ type: 'text', text: `Unknown tool: '${name}'` }], isError: true }
             : isBm ? callBm(name, args) : call(name, args);
+        if (mode === 'unsettled') failNextList = true;
+        if (failNextList && name === 'bm_list') {
+          failNextList = false;
+          result = { rpcError: 'listing failed' };
+        }
+        if (steps.size && name === 'bm_write') {
+          const receipt = result as { structuredContent?: { result?: { checksum?: string } } };
+          if (receipt?.structuredContent?.result?.checksum) event('accepted');
+          event('finish');
+          if (mode === 'landed') result = busy;
+          if (mode === 'hang') return;
+        }
         if (unknownFault && !unknownFault.lost) result = refusal('OUTCOME_UNKNOWN', `The stand-in applied call ${nth} of ${name} and was told to say it may not have.`, args);
         if (name === 'bm_list' && malformedList.length > 0) result = malformList(nth, result, args);
         if (hit(dropSessionAfter)) result = DROPPED;

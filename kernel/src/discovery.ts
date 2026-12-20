@@ -31,7 +31,7 @@ import {
   resolveSearchResultCap,
   testSearchContains,
 } from './rawsearch.ts';
-import { getMarkdownHeadings, getShelfBookPageDigest, type Heading } from './manifest.ts';
+import { MAX_PAGES_PER_BOOK, getMarkdownHeadings, getShelfBookPageDigest, type Heading } from './manifest.ts';
 import { parseBookRoot } from './places.ts';
 import { collectionBookSlugs } from './collectionbooks.ts';
 import { isLocalBackend, markerConnection } from './basicmemory.ts';
@@ -544,6 +544,13 @@ export function findBookPages(options: {
       }
       const stored = resolveFailure ? null : getStoredBookManifest(root, slug, manifestCollection);
       if (resolveFailure || stored === null || stored.status !== 'ok') {
+        let repair = plan.repair.replace('<slug>', slug);
+        if (manifestCollection === 'shelf' && slug === 'letters' && book && stored?.status === 'dirty') {
+          try {
+            if (listFilesRecursive(book.wikiPath).filter(file => /\.md$/i.test(file)).length > MAX_PAGES_PER_BOOK)
+              repair = 'run deskpost shelf tidy letters --archive --preflight';
+          } catch { /* keep the ordinary repair hint if inventory is unavailable */ }
+        }
         unavailable.push({
           book: slug,
           book_root: bookRoot,
@@ -553,7 +560,7 @@ export function findBookPages(options: {
           book_open: isOpen,
           status: resolveFailure ? 'unresolvable' : stored!.status,
           reason: resolveFailure ? resolveFailure : stored!.reason,
-          repair: plan.repair.replace('<slug>', slug),
+          repair,
         });
         continue;
       }

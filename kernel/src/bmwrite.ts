@@ -1,6 +1,6 @@
 /**
  * THE BASIC MEMORY 1.0 WRITE PRIMITIVES (kickoffs/s178-r2 row 5; PLAN-basic-memory-1-0.md Unit A item 2). Five changes
- * -- create, conditional replace, guarded edit, guarded move, guarded delete -- each sent EXACTLY ONCE and answered with a
+ * -- create, conditional replace, guarded edit, guarded move, guarded delete -- sent once except for opted-in conditional writes on database contention and answered with a
  * typed verdict (`BmVerdict`): `written`, `refused` (the server's own typed refusal: nothing changed) or `unknown`.
  *
  * WHEN A CHANGE IS UNCERTAIN -- `OUTCOME_UNKNOWN`, a dropped session (`SessionDropped`: re-opened and never resent), a
@@ -17,7 +17,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { BasicMemoryRefusal, field, judgeBmWrite, listFolderNodes, McpSession, noteBody, readExactOrNull, readListedRecord, refuse, SessionDropped, text, TransportUncertain } from './basicmemory.ts';
+import { BasicMemoryRefusal, field, judgeBmWrite, listFolderNodes, McpSession, mcpTimeoutMs, noteBody, readExactOrNull, readListedRecord, refuse, SessionDropped, text, TransportUncertain } from './basicmemory.ts';
 import type { BmVerdict, Json, NoteRecord } from './basicmemory.ts';
 
 /** The edit commands that add their text again when applied twice: never sent without a checksum (Book `basic-memory`). */
@@ -76,51 +76,125 @@ async function settling(reason: string, settle: () => Promise<BmVerdict>): Promi
   }
 }
 
-/**
- * ONE CHANGE, SENT ONCE. The server's verdict when it gives one; otherwise (`unknown`, a dropped session, a transport
- * failure after sending) the primitive's own settlement, run once.
- */
-async function change(session: McpSession, tool: string, args: Record<string, Json>, settle: (reason: string) => Promise<BmVerdict>): Promise<BmVerdict> {
-  let response: unknown;
-  try {
-    response = await session.callToolOnce(tool, args);
-  } catch (error) {
-    if (error instanceof SessionDropped || error instanceof TransportUncertain) return settling(error.message, () => settle(error.message));
-    throw error;
+/** One deadline from the first contention or uncertain reply, shared by all pieces of a command. */
+export class WriteBudget {
+  private deadline?: number;
+  remaining(): number {
+    this.deadline ??= performance.now() + this.duration('BUDGET', 240_000);
+    return this.deadline - performance.now();
   }
-  const verdict = judgeBmWrite(response);
-  if (verdict.form !== 'unknown') return verdict;
-  return settling(verdict.reason, () => settle(verdict.reason));
+  duration(kind: 'WAIT' | 'BUDGET', normal: number): number {
+    const ms = Number(process.env['LIBRARY_TEST_WRITE_' + kind + '_MS']);
+    return ms > 0 && ms < normal ? ms : normal;
+  }
+}
+
+export interface WriteRecovery {
+  budget: WriteBudget;
+  matches: (listed: string, proposed: string) => boolean;
+  beforeRetry?: () => Promise<void>;
+  stop: (state: 'not written' | 'unsettled' | 'changed', why: string) => never;
+}
+
+/** Never replay transport failures. Only an explicit database lock can enter the conditional retry loop. */
+async function change(session: McpSession, tool: string, args: Record<string, Json>, settle: (reason: string) => Promise<BmVerdict>, recovery?: WriteRecovery): Promise<BmVerdict> {
+  const previous = session.recoveryDeadline;
+  const bound = () => {
+    if (recovery) session.recoveryDeadline = performance.now() + recovery.budget.remaining();
+  };
+  try {
+    for (;;) {
+      let response: unknown;
+      try {
+        response = await session.callToolOnce(tool, args);
+      } catch (error) {
+        if (!(error instanceof SessionDropped || error instanceof TransportUncertain)) {
+          if (recovery && session.recoveryDeadline <= performance.now() + 1) recovery.stop('unsettled', 'The recovery time ran out.');
+          throw error;
+        }
+        bound();
+        return await settling(error.message, () => settle(error.message));
+      }
+      const verdict = judgeBmWrite(response);
+      if (verdict.form === 'unknown') {
+        bound();
+        return await settling(verdict.reason, () => settle(verdict.reason));
+      }
+      if (!recovery || verdict.form !== 'refused' || !verdict.databaseBusy) return verdict;
+      bound();
+      const landed = await settleBusy(session, args, recovery);
+      if (landed) return landed;
+    }
+  } finally {
+    session.recoveryDeadline = previous;
+  }
+}
+
+async function settleBusy(session: McpSession, args: Record<string, Json>, recovery: WriteRecovery): Promise<BmVerdict | null> {
+  const { budget, matches, stop } = recovery;
+  const notePath = [args.directory, args.title].filter(Boolean).join('/') + '.md';
+  const delay = budget.duration('WAIT', 5000);
+  const retry = budget.remaining() > delay + mcpTimeoutMs();
+  if (retry) {
+    process.stderr.write('Database is locked. Waiting before checking ' + notePath + '.\n');
+    await new Promise(resolve => setTimeout(resolve, delay));
+  }
+  const project = String(args.project);
+  const list = () => listedNode(session, project, notePath).catch(error => stop('unsettled', error.message));
+  let node = await list();
+  if (!node && !args.overwrite) {
+    // A path read can veto a resend but never proves success. Only trust a listed revision.
+    const found = await readExactOrNull(session, project, notePath).catch(error => stop('unsettled', error.message));
+    if (found) {
+      node = await list();
+      if (!node) return stop('unsettled', 'The new note is readable but not yet listed.');
+    }
+  }
+  if (node) {
+    const read = await readNode(session, project, node).catch(error => stop('unsettled', error.message));
+    if (!read) return stop('unsettled', 'The listed note could not be read.');
+    if (matches(read.text, String(args.content))) return { form: 'written', filePath: notePath, checksum: read.checksum };
+    if (!read.checksum) return stop('unsettled', 'The listed note has no checksum.');
+    if (read.checksum !== args.expected_checksum) {
+      // Only a server refusal may trigger a recalculated Catalog or reader map write.
+      return stop('changed', `Current checksum: ${read.checksum}.`);
+    }
+  } else if (args.overwrite) {
+    return stop('unsettled', 'The original note is no longer listed.');
+  }
+  if (retry) await recovery.beforeRetry?.();
+  if (!retry || budget.remaining() <= mcpTimeoutMs()) return stop('not written', 'Too little time remains to retry the locked database.');
+  return null; // Only the original base (or absence for a create) permits another send.
 }
 
 /** Create and replace: `written` when the listed file's text is the proposed text; else `unknown`, with what was seen. */
-async function settleText(session: McpSession, project: string, notePath: string, body: string, reason: string): Promise<BmVerdict> {
+async function settleText(session: McpSession, project: string, notePath: string, body: string, reason: string, matches = sameText): Promise<BmVerdict> {
   const node = await listedNode(session, project, notePath);
   if (node === null) return unknown(`${reason}; its folder does not list ${notePath}`);
   const read = await readNode(session, project, node);
   if (read === null) return unknown(`${reason}; ${notePath} was listed but read NOT_FOUND`);
-  if (sameText(read.text, body)) return { form: 'written', filePath: notePath, checksum: read.checksum };
+  if (matches(read.text, body)) return { form: 'written', filePath: notePath, checksum: read.checksum };
   return unknown(`${reason}; ${notePath} holds other text`, read.checksum);
 }
 
 /** A new note at `notePath`, never over an existing one: `ALREADY_EXISTS` is `refused`, never a retry. */
-export async function createNote(session: McpSession, project: string, notePath: string, body: string): Promise<BmVerdict> {
+export async function createNote(session: McpSession, project: string, notePath: string, body: string, recovery?: WriteRecovery): Promise<BmVerdict> {
   needBm(session, 'createNote');
   const { directory, title } = pathParts(notePath);
   return change(session, 'bm_write', { directory, title, content: body, note_type: 'note', overwrite: false, output_format: 'json', project },
-    (reason) => settleText(session, project, notePath, body, reason));
+    (reason) => settleText(session, project, notePath, body, reason, recovery?.matches), recovery);
 }
 
 /**
  * The note at `notePath` replaced only while it is still the revision `expectedChecksum` names -- the checksum of the very
  * `bm_read` its base text came from, passed verbatim, never a digest Deskpost computes.
  */
-export async function replaceNote(session: McpSession, project: string, notePath: string, body: string, expectedChecksum: string): Promise<BmVerdict> {
+export async function replaceNote(session: McpSession, project: string, notePath: string, body: string, expectedChecksum: string, recovery?: WriteRecovery): Promise<BmVerdict> {
   needBm(session, 'replaceNote');
   const { directory, title } = pathParts(notePath);
   if (!expectedChecksum) refuse(`replaceNote '${notePath}' needs the checksum of the read its base came from. Nothing was sent.`);
   return change(session, 'bm_write', { directory, title, content: body, note_type: 'note', overwrite: true, expected_checksum: expectedChecksum, output_format: 'json', project },
-    (reason) => settleText(session, project, notePath, body, reason));
+    (reason) => settleText(session, project, notePath, body, reason, recovery?.matches), recovery);
 }
 
 /** The body an edit leaves, for the commands whose result the helper can compute; null for any other (STANDING ANSWER 5). */

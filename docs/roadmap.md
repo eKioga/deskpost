@@ -29,7 +29,7 @@ The next milestones are listed below.
 
 ## Next
 
-**1.7.10 is released.** When an ordinary capture's Book manifest commits, Deskpost drops the saved copy of the Book's reader map from that capture's journal and marks the journal `trimmed_after_commit`, so that part of a capture journal no longer grows with the size of the Book. Next are seats working from Webtop and the remaining work for builders sharing the gate.
+**1.7.11 is released.** Deskpost reports what a restart left behind, can free a proven older seat binding on Windows while keeping its conversation, and can archive eligible closed letters after approval. Closeout and shared Book edits show more clearly which actions landed and which still need checking. Next are seats working from Webtop and the remaining work for builders sharing the gate.
 
 ### Libraries on more than one computer (plan signed off 2026-10-08)
 
@@ -132,6 +132,13 @@ Set aside on purpose, not planned, until real use calls for them again:
   may see your material.
 
 ## Released
+
+### 1.7.11: Restart Recovery and Letter Archives (released 2026-12-20)
+
+- An ordinary command that opens a Library can check the current boot. On Windows, Deskpost can free a binding whose process is proven older than the boot and preserve its conversation or a newer one. Linux reports what it finds.
+- An approved archive makes room in the letters Book by moving eligible closed letters to read-only monthly parts. Their old addresses still work for lookup and, when the sender can be resolved, linked follow-ups.
+- Save and closeout recognize certain refusals before writing and can verify a later map-only repair of a shared page change. Covered shared writes handle some Basic Memory lock conflicts, and shared section edits preserve mixed line endings.
+- Hub previews can remove one item or table row, change one cell, or add a section before an existing heading. Tidy keeps history pointers out of tables. Builder status distinguishes interrupted and unreadable attempts and shows where a remote Kickoff was sent.
 
 ### 1.7.10: Deskpost drops the reader map copy from a committed capture's journal (released 2026-12-11)
 

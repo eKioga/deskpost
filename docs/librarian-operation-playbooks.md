@@ -313,28 +313,30 @@ deskpost hub edit <slug> --mode append-section --section Now --content-path <loc
 ```
 
 The Project must be open on the Virtual Desk, and only an active `projects/<slug>` Hub is editable;
-an archived Hub is read-only. Seven modes exist:
+an archived Hub is read-only. These modes edit sections, checklist items and tables.
 
 | Mode | Use it for | Gate |
 | --- | --- | --- |
-| `add-section` | a section the page does not have yet | applies directly |
+| `add-section` | a new section at the end or `--before <existing heading>` | applies directly |
 | `append-section` | adding to the end of a section | applies directly |
 | `check-item` | ticking (or with `--uncheck`, unticking) one checklist item | applies directly |
-| `replace-item` | rewriting one list item or line | preflight `plan_id` + `--user-confirmed` |
+| `replace-item` | rewriting one list item or line | preflight `plan_id` + `--user-confirmed` if an existing line is lost |
+| `remove-item` | removing one list item with its nested lines or one table data row | preflight `plan_id` + `--user-confirmed` |
+| `replace-cell` | changing one table cell with `--column <header>` and one line of content | preflight `plan_id` + `--user-confirmed` if an existing line is lost |
 | `replace-section` | rewriting a whole section | preflight `plan_id` + `--user-confirmed` |
 | `remove-section` | deleting a whole section | preflight `plan_id` + `--user-confirmed` |
 | `replace-body` | rewriting the whole page | preflight `plan_id` + `--user-confirmed` |
 
 The three direct modes cannot lose text: the two additive ones are checked to preserve every
-existing line, and `check-item` is checked to alter nothing but one checkbox marker. For the four
-gated modes, run `--preflight` first, show the before and after with the returned `plan_id`, and
+existing line, and `check-item` is checked to alter nothing but one checkbox marker. When an edit
+requires confirmation, run `--preflight` first, show the before and after with the returned `plan_id`, and
 rerun with `--user-confirmed --plan-id <id>` after one clear yes.
 
 `remove-section` takes neither `--content` nor `--match-text`, and refuses `Purpose`, `Now` and `Next`
-by name as structural. **There is no remove-item mode:** `replace-item` requires non-empty content,
-so retiring one closed `Now` entry means a `replace-section` that rewrites the section without it.
+by name as structural. `remove-item` previews the item or row it will remove, and refuses a table
+header or separator.
 
-`check-item` and `replace-item` find their target with `--match-text`, text that appears in exactly one
+`check-item`, `replace-item`, `remove-item` and `replace-cell` find their target with `--match-text`, text that appears in exactly one
 item, matched case-sensitively; an ambiguous match is refused and lists what it hit. `--section` is
 required for the section modes and optional for the item modes, where it narrows the search. A
 wrapped item counts as one item: its indented continuation lines travel with it.
@@ -383,9 +385,7 @@ since 2026-09-07:
   page every session touches at close and the most structured page in the collection, so a whole-page
   overwrite of it goes through this helper — which journals the previous body, holds the lock, and
   verifies the readback. Every other page under `projects/<slug>/` keeps the direct path on purpose:
-  `notes/` and `limits/` are append-only narrative, collisions there are least likely, and the escape
-  hatch matters more, because there is no remove-item mode and retiring one closed entry already
-  costs a whole `ReplaceSection`.
+  `notes/` and `limits/` are append-only narrative, where collisions are least likely.
 - **`edit_note` with anything but `replace_section` or `find_replace`.** `append`, `prepend`,
   `insert_before_section` and `insert_after_section` duplicate content silently on a second
   application, and nothing on the direct path journals a previous body or reads back what it wrote.

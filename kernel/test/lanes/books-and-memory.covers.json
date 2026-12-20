@@ -2,6 +2,7 @@
   "schema": 1,
   "about": "The kernel/src files each section of kernel/test/lanes/books-and-memory.ts covers, as kernel/test/section-covers.json says for selftest.ts (kickoffs/s210).",
   "sections": {
+    "1399": ["kernel/src/basicmemory.ts", "kernel/src/reader.ts", "kernel/src/mcpserve.ts"],
     "1398": ["kernel/src/mcpserve.ts", "kernel/src/remedy.ts"],
     "1200": [
       "kernel/src/localarchive.ts",
@@ -188,6 +189,23 @@
       "kernel/src/reader.ts",
       "kernel/src/mcpserve.ts"
     ],
+    "1256": [
+      "kernel/src/basicmemory.ts",
+      "kernel/src/bmwrite.ts",
+      "kernel/src/sharedwrite.ts"
+    ],
+    "1257": [
+      "kernel/src/basicmemory.ts",
+      "kernel/src/bmwrite.ts",
+      "kernel/src/sharedwrite.ts"
+    ],
+    "1258": [
+      "kernel/src/locks.ts",
+      "kernel/src/sharedwrite.ts"
+    ],
+    "1259": ["kernel/src/sharedwrite.ts", "kernel/src/collectionreplace.ts", "kernel/src/verbs.ts", "kernel/src/reader.ts"],
+    "1270": ["kernel/src/sharedwrite.ts"],
+    "1271": ["kernel/src/sharedmanifests.ts"],
     "1397": [
       "kernel/src/basicmemory.ts",
       "kernel/src/bmconnection.ts",

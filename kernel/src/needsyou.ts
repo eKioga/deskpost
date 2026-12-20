@@ -13,7 +13,9 @@ import * as path from 'node:path';
 import { validateCheckpoint } from './checkpointverb.ts';
 import { openCollection } from './collection.ts';
 import { captureBookRows } from './desk.ts';
-import { handbackOutcome } from './kickoff.ts';
+import { nextShownLines, toLines } from './hubedit.ts';
+import { pendingRunIds } from './kickoffcheck.ts';
+import { attemptReader, attemptWords, hubNotesNames, unfinished, unitState, type AttemptReader, type UnitState } from './runstate.ts';
 import { canonicalPayload, parseEnvelope } from './kickoffenvelope.ts';
 import { postboxCache, readOutbox, type OutboxEntry } from './postbox.ts';
 import { sha256OfText } from './sha.ts';
@@ -80,105 +82,6 @@ function seatLabel(seat: string, nicknames: Map<string, string | null>): string 
   return nickname ? `${nickname} (${seat})` : seat;
 }
 
-// --- a unit's attempt pages and its state: the one reading needs-you and the dashboard both call (kickoffs/s250) ----
-
-/** A Hub's attempt page, `notes/<date>-<unit>-a<n>`. */
-export type AttemptPage = { page: string; id: string; date: string; attempt: number };
-/** What a unit's attempt pages say: no page yet, a page with no Outcome, a Handback with one, or a page not read. */
-export type UnitState = { unit: string; state: 'posted' | 'running' | 'handed back' | 'unknown'; page: string | null; outcome: string | null; problem: string | null };
-
-// An attempt number is short: `notes/2026-11-09-c135-review-accepted-a504733` ends in a commit, not an attempt.
-const ATTEMPT_PAGE = /^(\d{4}-\d{2}-\d{2})-([A-Za-z0-9._-]+)-a([1-9]\d{0,2})$/;
-
-/**
- * The `.md` entries directly in a Hub's `notes/` folder, without `.md`, each marked whether it is a regular file; none when
- * it has no such folder. Other failures throw. An entry that is no file (a folder, a link) is still listed, so an attempt
- * page of that kind reads as unknown, by name, instead of vanishing.
- */
-export function hubNotesNames(workspace: string, hub: string): { name: string; file: boolean }[] {
-  try {
-    return fs.readdirSync(path.join(workspace, 'collection', 'projects', hub, 'notes'), { withFileTypes: true })
-      .filter(entry => entry.name.endsWith('.md')).map(entry => ({ name: entry.name.slice(0, -3), file: entry.isFile() }));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw error;
-  }
-}
-
-/**
- * When a Hub page was first written: the UTC time in its oldest new-page publication journal's file name, or null. The
- * journal folder is listed once, on the first question, however many pages are asked about (a Library keeps thousands).
- */
-export function pageCreationTimes(workspace: string): (hub: string, page: string) => number | null {
-  let first: Map<string, number> | null = null;
-  return (hub, page) => {
-    if (first === null) {
-      first = new Map();
-      let names: string[] = [];
-      try { names = fs.readdirSync(path.join(workspace, 'internal', 'publication-journals')); } catch { /* no journals: no times */ }
-      for (const name of names) {
-        const stamp = /^project-new-page-(.+)-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-[A-Za-z0-9]+\.json$/.exec(name);
-        if (!stamp) continue;
-        const at = Date.UTC(+stamp[2]!, +stamp[3]! - 1, +stamp[4]!, +stamp[5]!, +stamp[6]!, +stamp[7]!);
-        const was = first.get(stamp[1]!);
-        if (Number.isFinite(at) && (was === undefined || at < was)) first.set(stamp[1]!, at);
-      }
-    }
-    return first.get(`${hub}-${page.replace(/\//g, '-')}`) ?? null;
-  };
-}
-
-/**
- * The attempt pages among a Hub's note names, oldest first: by date, then by when each was first written (asked only when
- * two share a date), then by attempt number.
- */
-export function attemptPages(names: string[], createdAt: (page: string) => number | null): AttemptPage[] {
-  return names.flatMap(name => {
-    const found = ATTEMPT_PAGE.exec(name);
-    return found ? [{ page: `notes/${name}`, id: found[2]!, date: found[1]!, attempt: Number(found[3]) }] : [];
-  }).sort((a, b) => a.date.localeCompare(b.date) || (createdAt(a.page) ?? 0) - (createdAt(b.page) ?? 0) || a.attempt - b.attempt || a.page.localeCompare(b.page));
-}
-
-/** One attempt page's state: running with no Handback Outcome, handed back with one, unknown (naming the page) when unread. */
-export function attemptState(workspace: string, hub: string, attempt: AttemptPage): UnitState {
-  const { id: unit, page } = attempt;
-  try {
-    // A link is never followed out of the Hub, and a folder is no page: either is a page that cannot be read.
-    const file = path.join(workspace, 'collection', 'projects', hub, page + '.md');
-    if (!fs.lstatSync(file).isFile()) throw new Error('it is not a regular file');
-    const outcome = handbackOutcome(fs.readFileSync(file, 'utf8'));
-    return { unit, state: outcome === null ? 'running' : 'handed back', page, outcome, problem: null };
-  } catch (error) {
-    const reason = String((error as Error).message ?? error).split(/\r?\n/)[0]!.replace(/[\x00-\x1f\x7f-\x9f]/g, '');
-    return { unit, state: 'unknown', page, outcome: null, problem: `projects/${hub}/${page} is unreadable: ${reason}` };
-  }
-}
-
-/** Reads an attempt page of a Hub once, and gives that reading again to every later ask in the same command. */
-export type AttemptReader = (hub: string, attempt: AttemptPage) => UnitState;
-export function attemptReader(workspace: string): AttemptReader {
-  const read = new Map<string, UnitState>();
-  return (hub, attempt) => {
-    const key = `${hub}/${attempt.page}`;
-    if (!read.has(key)) read.set(key, attemptState(workspace, hub, attempt));
-    return read.get(key)!;
-  };
-}
-
-/**
- * A unit's state from its newest attempt page (`attemptPages` order, its id matched without case); posted when it has none.
- * `read` lets a caller that has already read a page give that reading again, so one command reads each page once.
- */
-export function unitState(attempts: AttemptPage[], unit: string, read: (attempt: AttemptPage) => UnitState): UnitState {
-  const newest = attempts.findLast(attempt => attempt.id.toLowerCase() === unit.toLowerCase());
-  return newest === undefined ? { unit, state: 'posted', page: null, outcome: null, problem: null } : read(newest);
-}
-
-/** Whether a note name is an attempt page of `unit` (its id matched without case). */
-function isAttemptOf(name: string, unit: string): boolean {
-  return ATTEMPT_PAGE.exec(name)?.[2]!.toLowerCase() === unit.toLowerCase();
-}
-
 // --- a Kickoff sent to another office (kickoffs/s269) ---------------------------------------------------------------
 
 /** A posted Kickoff that `kickoff send` delivered to another office, whose run there this Library cannot see. */
@@ -243,8 +146,8 @@ export type SentElsewhere = { hub: string; seat: string; for_seat: string; unit:
  * pointer (only `kickoff receive`, in the receiving office, writes one), so the pointer route above never sees it. A
  * `sent` Kickoff record of the outbox counts here when its sender's registered Hub (one of `hubs`) holds the page as
  * sent (the hash rule of `sentKickoffReader`, the newest such send), that Hub's `## Next` has no Run pointer for it (the
- * pointer route reads those), and no handback letter from the seat and Library it went to, addressed to its sender, has
- * arrived (the letters Book's notes and its reviewed folders): one headed `<unit> handback:`, or headed `<unit> handback`
+ * pointer route reads those), and no higher revision or stop letter was sent to that destination. A handback from that
+ * seat and Library to the sender ends the send too, including the bare heading `<unit> handback`
  * with a `Ran: kickoffs/<unit>` line (kickoffs/s269-r3). What could not be read is named in `problems`, never taken as
  * nothing sent.
  */
@@ -280,7 +183,7 @@ export function sentElsewhere(workspace: string, hubs: readonly string[]): { sen
       }
     }
     const escaped = unit.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const colon = new RegExp(`^${escaped} handback:`, 'i');
+    const heading = new RegExp(`^${escaped}(?:[ :,–—]|-(?=\\s))[^\\n]*\\bhandback\\b`, 'i');
     // kickoffs/s269-r3: a workshop builder heads its letter `# <unit> handback`, with no colon. That bare heading counts
     // only beside the loop's `Ran: kickoffs/<unit> r<N>, sha256 ...` line, so no other letter about the unit ends it.
     const bare = new RegExp(`^${escaped} handback$`, 'i');
@@ -295,11 +198,23 @@ export function sentElsewhere(workspace: string, hubs: readonly string[]): { sen
     // From the seat it went to, in the Library it went to (a seat of the same name in another office is not it), and
     // addressed to the seat that sent it (a copy for another seat is not the handback).
     return handbacks.some(note => note.fromSeat === seat && (note.fromLibraryId ?? '').toLowerCase() === library && note.forSeat === sender
-      && (colon.test(note.title) || (bare.test(note.title) && ranLine(note.fullPath))));
+      && (bare.test(note.title.trim()) ? ranLine(note.fullPath) : heading.test(note.title)));
   };
   const sends: SentElsewhere[] = [];
-  for (const key of [...new Set(records.map(row => `${row.seat}\n${row.id}`))]) {
-    const [seat, id] = key.split('\n') as [string, string];
+  const revision = (id: string) => {
+    const match = /-r(\d+)$/i.exec(id);
+    return { base: match ? id.slice(0, match.index) : id, number: match ? Number(match[1]) : 1 };
+  };
+  const destination = (entry: OutboxEntry) => JSON.stringify([entry.metadata?.['from_seat'], entry.for_seat, cleanText(entry.recipient_library_id).toLowerCase()]);
+  const groups = new Map<string, typeof records>();
+  for (const row of records) {
+    const key = destination(row.entry) + ':' + row.id;
+    const group = groups.get(key) ?? [];
+    group.push(row);
+    groups.set(key, group);
+  }
+  for (const group of groups.values()) {
+    const { seat, id } = group[0]!;
     const hub = String(rows.find(row => String(row['seat'] ?? '') === seat)?.['project'] ?? '');
     if (!hub || !hubs.includes(hub)) continue;
     const folder = path.join(workspace, 'collection', 'projects', hub);
@@ -310,7 +225,7 @@ export function sentElsewhere(workspace: string, hubs: readonly string[]): { sen
       continue;
     }
     const hash = sha256OfText(canonicalPayload(page, id));
-    const newest = records.filter(row => row.seat === seat && row.id === id && row.sha256 === hash).map(row => row.entry)
+    const newest = group.filter(row => row.sha256 === hash).map(row => row.entry)
       .sort((a, b) => String(a.sent_utc ?? '').localeCompare(String(b.sent_utc ?? ''))).at(-1);
     if (newest === undefined) continue;
     try { root = fs.readFileSync(path.join(folder, '_project.md'), 'utf8'); }
@@ -318,6 +233,26 @@ export function sentElsewhere(workspace: string, hubs: readonly string[]): { sen
     const pointer = new RegExp(`^- \\[[ xX]\\] Run ${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:`, 'i');
     if (items(sectionLines(root, 'Next')).some(item => pointer.test(item))) continue;
     const forSeat = cleanText(newest.for_seat);
+    const target = destination(newest);
+    const current = revision(id);
+    if (records.some(other => destination(other.entry) === target && revision(other.id).base === current.base
+      && revision(other.id).number > current.number)) continue;
+    const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const stop = new RegExp(`^${escaped}(?:[ :,–—]|-(?=\\s)).*?\\bis (?:paused|superseded|withdrawn)\\b`, 'i');
+    if (entries.some(entry => {
+      if (entry.state !== 'sent' || entry.book !== 'letters' || destination(entry) !== target || !stop.test(entry.title)) return false;
+      // readOutbox normalizes every non-report Book to letters. Check the original field before hiding a delivery.
+      try {
+        const file = path.join(workspace, 'internal', 'postbox', 'outbox', entry.delivery_id + '.json');
+        if (!fs.lstatSync(file).isFile()) throw new Error('not a regular file');
+        const original = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as OutboxEntry;
+        return (original.book === undefined || original.book === 'letters') && original.state === 'sent'
+          && original.delivery_id === entry.delivery_id && original.title === entry.title && destination(original) === target;
+      } catch (error) {
+        problems.push('Stop letter ' + entry.delivery_id + ' could not be verified: ' + firstLine(error));
+        return false;
+      }
+    })) continue;
     if (handedBack(id, seat, forSeat, cleanText(newest.recipient_library_id).toLowerCase())) continue;
     sends.push({ hub, seat, for_seat: forSeat || 'a seat', unit: id, sent: sentRecord(newest) });
   }
@@ -391,24 +326,21 @@ export function readNeedsYou(workspace: string, read: AttemptReader = attemptRea
     const next = items(sectionLines(text, 'Next'));
     // THE FIRST POINTER IS THE ONE TO START (PLAN-hub-redesign.md A1-04; kickoffs/s213 row 5): a dev Hub queues up to
     // three, run in page order, so only the first waits on a start and a yes; the rest are one counted line.
-    const runs = next.map((item) => /^- \[ \] Run ([A-Za-z0-9][A-Za-z0-9-]*):/.exec(item)?.[1]).filter((id): id is string => id !== undefined);
-    // A STARTED UNIT IS NOT WAITING TO START (kickoffs/s250): a builder writes its attempt page before it ticks the
-    // pointer, and a pointer can stay open for a whole run, so the first pointer's unit is read from its attempt pages.
-    if (runs.length > 0) {
-      const unit = runs[0]!;
-      let found: UnitState;
-      try {
-        // Only this unit's pages are ranked, and the journal folder is listed after them, only when two share a date.
-        const createdAt = pageCreationTimes(workspace);
-        const names = hubNotesNames(workspace, hub).map(entry => entry.name).filter(name => isAttemptOf(name, unit));
-        found = unitState(attemptPages(names, (page) => createdAt(hub, page)), unit, (attempt) => read(hub, attempt));
-      } catch (error) {
-        found = { unit, state: 'unknown', page: 'notes', outcome: null, problem: `projects/${hub}/notes is unreadable: ${String((error as Error).message).split(/\r?\n/)[0]}` };
-      }
+    const shown = (nextShownLines(toLines(text)) ?? []).map(line => line.text);
+    const runs = pendingRunIds(shown);
+    const owner = rows.find(row => String(row['project'] ?? '') === hub);
+    let states: UnitState[] = [];
+    try {
+      states = read(hub, String(owner?.['seat'] ?? ''), hubNotesNames(workspace, hub).map(entry => entry.name), shown);
+    } catch (error) {
+      states.push({ unit: runs[0] ?? 'attempts', state: 'unknown', page: 'notes', outcome: null, problem: `projects/${hub}/notes is unreadable: ${String((error as Error).message).split(/\r?\n/)[0]}` });
+    }
+    const found = runs.length ? unitState(states, runs[0]!) : null;
+    if (found) {
+      const unit = found.unit;
       // A KICKOFF SENT TO ANOTHER OFFICE IS NOT WAITING HERE (kickoffs/s269): with no attempt page on this Hub, the
       // sender's outbox says where it went; its run there is not read, so its state is said to be unknown here.
       let posted = 'waiting for you to start the seat and say yes.';
-      const owner = rows.find((row) => String(row['project'] ?? '') === hub);
       if (found.state === 'posted' && owner) {
         try {
           const went = sent(hub, String(owner['seat']), unit);
@@ -418,12 +350,14 @@ export function readNeedsYou(workspace: string, read: AttemptReader = attemptRea
         }
       }
       const said = found.state === 'posted' ? posted
-        : found.state === 'running' ? `running now (its attempt page projects/${hub}/${found.page}); there is nothing to start.`
         : found.state === 'handed back' ? `handed back (Outcome: ${found.outcome}); its handback waits for its orchestrator, not for a start.`
-        : `state unknown, because ${found.problem}.`;
+        : attemptWords(found, hub);
       // The item names what was not read, so it is no problem of the reading: the page is written with it, never with
       // an older start line left in place.
       kickoffs.push({ seat: hubSeat(hub), text: `${hubSeat(hub)}: ${unit}, ${said}` });
+    }
+    for (const row of states) if (row !== found && unfinished(row)) {
+      kickoffs.push({ seat: hubSeat(hub), text: hubSeat(hub) + ': ' + row.unit + ', ' + attemptWords(row, hub) });
     }
     if (runs.length > 1) kickoffs.push({ seat: hubSeat(hub), text: `${hubSeat(hub)}: ${runs.length - 1} more queued` });
     for (const item of [...items(sectionLines(text, 'Now')), ...next]) {

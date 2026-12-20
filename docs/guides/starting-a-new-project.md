@@ -84,7 +84,7 @@ That makes the seat, binds it to the Project, opens the Hub on its Desk, and sta
 there. Add `--command codex` for a Codex launch; from 1.6.1, a new seat also saves that assistant
 for later visits. To change an existing seat to Codex, type `deskpost`,
 choose this seat, then **Settings**, **Assistant**, and **Codex**. **Access** saves a named choice
-or your own typed settings after a preview. Every Codex launch gets `--no-daemon` automatically.
+or your own typed settings after a preview. Every Codex launch gets `--no-daemon` automatically. Codex controls its startup update prompt.
 
 **Or from the menu, in one go.** Type `deskpost`, choose **New seat** (or **Make your first seat**),
 and enter a name such as `fallout-settlements`. Use arrows to move, Enter to choose, and Esc to go
@@ -200,7 +200,7 @@ That is the whole cold start. The Hub holds what the project is and what is open
 what you had on the Desk and in your Notebook.
 
 **Close a session by asking the Librarian to bring the Hub current.** Keep the Hub's front page to
-orientation and open items, never a session log. Closing a completed item moves it word for word into history with a pointer. Ask for the Hub's live status to check what is still open. See [Hubs that show their state](README.md#hubs-that-show-their-state-in-170), including builder queues.
+orientation and open items, never a session log. Closing a completed item moves it word for word under its own history heading and leaves a pointer. Ask for the Hub's live status to check what is still open. See [Hubs that show their state](README.md#hubs-that-show-their-state-in-170) and [Hub item and section edits](README.md#hub-item-and-section-edits).
 
 **Closing a session retires nothing.** The seat, its Desk, its Notebook and its Project are all
 still there next time.

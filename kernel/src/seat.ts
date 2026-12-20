@@ -1957,6 +1957,12 @@ async function seatStart(argv: string[], options: { human?: boolean } = {}): Pro
     if (launchPlan.record.state === 'invalid' || launchPlan.record.state === 'unreadable') process.stderr.write('Ignored launch record: ' + launchPlan.record.reason + '\n');
     if (launchPlan.notice) process.stdout.write(launchPlan.notice + '\n');
     if (options.human) {
+      // THE POSTBOX CHECK ON THE HUMAN LAUNCH LINE when it did not start (kickoffs/s281 row 7; A4, RR-50): the JSON result
+      // always carried it; the menu's launch shows only these lines.
+      const postboxCheck = result['postbox_check'];
+      if (typeof postboxCheck === 'string' && (postboxCheck.startsWith('deferred') || postboxCheck.startsWith('not started'))) {
+        process.stdout.write(`Postbox check ${postboxCheck.startsWith('deferred') ? 'deferred' : 'not started'}: ${postboxCheck.replace(/^(?:deferred|not started): /, '')}.\n`);
+      }
       process.stdout.write('Launch: ' + escapedArgv([command, ...agentArguments]) + '\n');
       if (launchPlan.approval) process.stdout.write('Stored flags for ' + assistant + ': approved ' + launchPlan.approval.utc + ' (plan ' + launchPlan.approval.plan_id.slice(0, 24) + ')\n');
       const what = conversationAction === 'resume' ? `resuming conversation ${conversationId}` : conversationId ? `conversation ${conversationId}` : 'a new conversation';
@@ -2462,44 +2468,165 @@ export function seatRelease(argv: string[]): Record<string, PsJsonValue> {
     const stamp =
       `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}-` +
       `${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}`;
-    fs.mkdirSync(archiveRoot, { recursive: true });
     let archived = path.join(archiveRoot, `${seat}-${stamp}.json`);
     for (let n = 2; fs.existsSync(archived); n += 1) archived = path.join(archiveRoot, `${seat}-${stamp}-${n}.json`);
-    fs.writeFileSync(archived, bytes, { flag: 'wx' });
-    if (!bytes.equals(fs.readFileSync(archived))) {
-      refuse(`Nothing was released: ${archived} did not read back identical to ${bindingFile}. The binding is where it was.`);
-    }
-    if (seeds) syncSeatConversationSeed(workspace, stateDirectory, seat);
-    // SOME ACTIVITY WRITERS TAKE NO REGISTRY LOCK (the s233 third read): one that landed during this apply is newer than
-    // the approval, so it is never overwritten; the binding stays, beside its archived copy.
-    if (carries && recordSha256(activityFile) !== plannedActivity) {
-      refuse(
-        `Nothing was released: the activity record of seat '${seat}' changed while the release ran, so the approval no longer covers it. ` +
-          `The binding is where it was (a copy is at ${archived}). Rerun the preflight and ask again.`,
-      );
-    }
-    if (carries) {
-      // AN UNPARSEABLE STAMP IS NOT CARRIED (the reader would refuse it and lose the resume); the seat's last-seen time is
-      // kept, so an old seat does not jump to the top of the menu.
-      const parseable = (value: unknown): string | undefined => (typeof value === 'string' && !Number.isNaN(Date.parse(value)) ? value : undefined);
-      const recorded = parseable(last.recorded_utc);
-      const previous = readSeatActivity(stateDirectory, seat);
-      writeSeatActivity({
-        stateDirectory,
-        seat,
-        note: `seat release: kept the conversation of the released binding (${path.basename(archived)})`,
-        conversation: last.session_id,
-        conversationRecordedUtc: recorded,
-        lastSeenUtc: parseable(previous?.['last_seen_utc']) ?? recorded,
-        assistant: last.assistant,
-      });
-    }
-    fs.rmSync(bindingFile);
+    archiveSeatBinding({ workspace, stateDirectory, seat, bytes, destination: archived, decision: { last, seeds, carries, plannedActivity }, fail: refuse, exclusive: true });
     const after = getSeatClaimState(stateDirectory, seat);
     return { ...base, plan_id: planId, released: true, archived_to: archived, keeps, state_after: after.state, shared_library_write: false };
   } finally {
     exitBookLock(lock);
   }
+}
+
+/** What a binding's archive keeps of its conversation, decided before anything is written (kickoffs/s233). */
+export interface BindingArchiveDecision {
+  last: ReturnType<typeof seatConversationRecord>;
+  /** The seat has no conversations record and the committed binding names one: it is seeded from the binding. */
+  seeds: boolean;
+  /** The binding is the only record naming the seat's last conversation: the activity record takes it over. */
+  carries: boolean;
+  /** The activity record's sha256 when decided (`absent` for none). */
+  plannedActivity: string;
+}
+
+/** The conversation decision for a seat's binding as it stands now. Throws when the activity record cannot be read. */
+export function decideBindingArchive(stateDirectory: string, seat: string): BindingArchiveDecision {
+  const activityFile = seatActivityPath(stateDirectory, seat);
+  const hash = () => (fs.existsSync(activityFile) ? crypto.createHash('sha256').update(fs.readFileSync(activityFile)).digest('hex') : 'absent');
+  // ONE READING (the s281 self-review): the activity hash is taken before and after the record is read, so a newer
+  // activity landing in between cannot supply the hash while the old binding supplies the decision.
+  const plannedActivity = hash();
+  const last = seatConversationRecord(stateDirectory, seat);
+  const binding = readSeatBinding(stateDirectory, seat);
+  if (hash() !== plannedActivity) throw new Error(`the activity record of seat '${seat}' changed while it was read`);
+  const seeds = !fs.existsSync(seatConversationsPath(stateDirectory, seat)) && binding !== null && binding.state === 'committed' && Boolean((binding.session_id ?? '').trim());
+  return { last, seeds, carries: last.source === 'binding', plannedActivity };
+}
+
+/**
+ * THE ONE ARCHIVE OPERATION (kickoffs/s281 row 4): the approved `seat release` and the restart recovery pass both call it,
+ * so the two routes cannot drift. The caller holds the seat-registry lock and has made its checks. The binding's bytes are
+ * staged beside the destination, read back identical and published by rename (a crash leaves at most the staging file,
+ * never a partial archive); an archive already at the destination is accepted only when it holds exactly these bytes (a
+ * rerun finishing its own work). Then the conversation is kept, exactly as the release always kept it, and only then is the
+ * binding removed. `fault` is the restart pass's self-test interruption point, and nothing else passes it.
+ */
+export function archiveSeatBinding(options: {
+  workspace: string;
+  stateDirectory: string;
+  seat: string;
+  bytes: Buffer;
+  destination: string;
+  decision: BindingArchiveDecision;
+  fail: (message: string) => never;
+  note?: string;
+  /** The approved release: the destination must not exist, and the binding must still be there to remove. */
+  exclusive?: boolean;
+  /** Called immediately before each write (the publish, the conversation records, the unlink); throws to stop there. */
+  beforeWrite?: () => void;
+  fault?: (point: 'after-staging' | 'after-publish' | 'after-archive' | 'after-unlink') => void;
+}): { archived: string; reused: boolean } {
+  const { workspace, stateDirectory, seat, bytes, destination: archived, decision, fail } = options;
+  const { last, seeds, carries, plannedActivity } = decision;
+  const bindingFile = seatBindingPath(stateDirectory, seat);
+  const activityFile = seatActivityPath(stateDirectory, seat);
+  const recordSha256 = (file: string): string => (fs.existsSync(file) ? crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex') : 'absent');
+  options.beforeWrite?.();
+  fs.mkdirSync(path.dirname(archived), { recursive: true });
+  let reused = false;
+  if (fs.existsSync(archived)) {
+    if (options.exclusive) fail(`Nothing was released: ${archived} already exists. The binding is where it was.`);
+    if (!bytes.equals(fs.readFileSync(archived))) fail(`Nothing was released: ${archived} already holds a different record. The binding is where it was.`);
+    reused = true;
+  } else {
+    const staging = `${archived}.staging`;
+    options.beforeWrite?.();
+    fs.rmSync(staging, { force: true });
+    options.beforeWrite?.();
+    fs.writeFileSync(staging, bytes, { flag: 'wx' });
+    if (!bytes.equals(fs.readFileSync(staging))) {
+      options.beforeWrite?.();
+      fs.rmSync(staging, { force: true });
+      fail(`Nothing was released: ${archived} did not read back identical to ${bindingFile}. The binding is where it was.`);
+    }
+    options.fault?.('after-staging');
+    if (fs.existsSync(archived)) fail(`Nothing was released: ${archived} appeared while the archive was staged. The binding is where it was.`);
+    options.beforeWrite?.();
+    // PUBLISHED BY RENAME. Every writer of this folder (the approved release and the restart pass) holds the seat-registry
+    // lock, so no other archive can appear between the check above and this rename.
+    fs.renameSync(staging, archived);
+    if (!bytes.equals(fs.readFileSync(archived))) {
+      fail(`Nothing was released: ${archived} did not read back identical to ${bindingFile}. The binding is where it was.`);
+    }
+  }
+  options.fault?.('after-publish');
+  options.beforeWrite?.();
+  if (seeds) {
+    options.beforeWrite?.();
+    syncSeatConversationSeed(workspace, stateDirectory, seat);
+  }
+  options.beforeWrite?.();
+  // SOME ACTIVITY WRITERS TAKE NO REGISTRY LOCK (the s233 third read): one that landed during this apply is newer than
+  // the approval, so it is never overwritten; the binding stays, beside its archived copy.
+  if (carries && recordSha256(activityFile) !== plannedActivity) {
+    fail(
+      `Nothing was released: the activity record of seat '${seat}' changed while the release ran, so the approval no longer covers it. ` +
+        `The binding is where it was (a copy is at ${archived}). Rerun the preflight and ask again.`,
+    );
+  }
+  if (carries) {
+    // AN UNPARSEABLE STAMP IS NOT CARRIED (the reader would refuse it and lose the resume); the seat's last-seen time is
+    // kept, so an old seat does not jump to the top of the menu.
+    const parseable = (value: unknown): string | undefined => (typeof value === 'string' && !Number.isNaN(Date.parse(value)) ? value : undefined);
+    const recorded = parseable(last.recorded_utc);
+    const previous = readSeatActivity(stateDirectory, seat);
+    // CHECKED AGAIN AS CLOSE TO THE WRITE AS THE RECORD ALLOWS: a newer conversation is never overwritten, and the barrier is
+    // the last thing asked before the write.
+    if (recordSha256(activityFile) !== plannedActivity) {
+      fail(`Nothing was released: the activity record of seat '${seat}' changed while the release ran. The binding is where it was (a copy is at ${archived}).`);
+    }
+    options.beforeWrite?.();
+    writeSeatActivity({
+      stateDirectory,
+      seat,
+      note: options.note ?? `seat release: kept the conversation of the released binding (${path.basename(archived)})`,
+      conversation: last.session_id,
+      conversationRecordedUtc: recorded,
+      lastSeenUtc: parseable(previous?.['last_seen_utc']) ?? recorded,
+      assistant: last.assistant,
+    });
+  }
+  // THE CONVERSATION VERIFIED BEFORE THE BINDING GOES (kickoffs/s281 row 4): with the binding set aside, the seat's own
+  // records still name the binding's conversation, or a newer one.
+  const boundSession = (() => { try { return String((JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, '')) as { session_id?: unknown }).session_id ?? ''); } catch { return ''; } })();
+  const kept = (seeds || carries) ? String(last.session_id ?? '') : boundSession;
+  if (kept) {
+    const listed = (() => {
+      try {
+        const raw = (JSON.parse(fs.readFileSync(seatConversationsPath(stateDirectory, seat), 'utf8').replace(/^\uFEFF/, '')) as { conversations?: unknown }).conversations;
+        return (Array.isArray(raw) ? raw : raw ? [raw] : []).some((entry) => entry && typeof entry === 'object' && (entry as Record<string, unknown>)['session_id'] === kept);
+      } catch {
+        return false;
+      }
+    })();
+    const activity = readSeatActivity(stateDirectory, seat);
+    // A NEWER CONVERSATION already recorded beside the binding's own also keeps the seat resumable (it wins the menu's pick).
+    const boundAt = (() => { try { return Date.parse(String((JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, '')) as { bound_utc?: unknown }).bound_utc ?? '')); } catch { return NaN; } })();
+    const newer = !(seeds || carries) && activity !== null && isConversationId(String(activity['session_id'] ?? ''))
+      && Number.isFinite(boundAt) && Date.parse(String(activity['conversation_recorded_utc'] ?? '')) >= boundAt;
+    const named = activity?.['session_id'] === kept || listed || newer;
+    if (!named) fail(`Nothing was released: the records of seat '${seat}' do not name its conversation ${kept} after it was kept. The binding is where it was (a copy is at ${archived}).`);
+  }
+  options.fault?.('after-archive');
+  options.beforeWrite?.();
+  try {
+    fs.rmSync(bindingFile, { force: !options.exclusive });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') fail(`Nothing was released: ${bindingFile} was removed by something else while the release ran. Its copy is at ${archived}.`);
+    throw error;
+  }
+  options.fault?.('after-unlink');
+  return { archived, reused };
 }
 
 function isFile(file: string): boolean {

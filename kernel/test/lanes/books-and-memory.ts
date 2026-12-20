@@ -20,7 +20,7 @@ import { McpSession, readProjectToolSurface, SessionDropped, structuredRecord } 
 import { createServerProject, listServerProjects } from '../../src/bmconnection.ts';
 import { createHash } from 'node:crypto';
 import { createNote } from '../../src/bmwrite.ts';
-import { readExportPage, readerContext } from '../../src/reader.ts';
+import { answerReaderTool, readExportPage, readerContext } from '../../src/reader.ts';
 
 /** A child server: synchronous CLI calls must not block its event loop. */
 async function startFakeBasicMemory(folder: string, extra: string[] = []): Promise<{ url: string; stop(): void }> {
@@ -72,6 +72,59 @@ async function fixture(label: string, extra: string[] = []) {
     };
     return { root, workspace, storage, put, cli, json, gated, book, dispose, session };
   } catch (error) { await dispose(); throw error; }
+}
+
+async function section1270(): Promise<void> {
+  const f = await fixture('1270');
+  try {
+    equal(f.gated(['shared', 'new-book', 'demo', '--title', 'Demo', '--summary', 'Endings.']).exit, 0, '1270: Book');
+    equal(f.cli(['basic-memory', 'open', 'demo', '--seat', 'first', '--json']).exit, 0, '1270: open');
+    const content = f.put('content.md', '- added\n- second\n');
+    const title = '# Page\r\n\n- first\rinside\r\n';
+    const section = '## Log\n\n- log\r\n';
+    const trailing = '\n\r\n';
+    const last = '## End\n\n- last';
+    const cases = [
+      ['--append-section', 'Page', title + trailing + section + trailing, title + '- added\r\n- second\r\n' + trailing + section + trailing],
+      ['--append-section', 'Log', title + trailing + section + trailing, title + trailing + section + '- added\r\n- second\r\n' + trailing],
+      ['--append-section', 'End', title + trailing + last, title + trailing + last + '\n- added\n- second\n'],
+      ['--add-section', 'Added', title + trailing + last, title + trailing + last + '\n\n## Added\n\n- added\n- second\n'],
+      ['--add-section', 'Added', title + trailing + section + trailing, title + trailing + section + '\r\n## Added\r\n\r\n- added\r\n- second\r\n' + trailing],
+    ];
+    for (const [index, [option, heading, body, expected]] of cases.entries()) {
+      const page = 'page-' + index;
+      const stored = f.put('server/books/demo/wiki/' + page + '.md', body!);
+      const args = ['shared', 'replace-page', 'demo', page, option!, heading!, '--content-path', content, '--seat', 'first', '--json'];
+      const preview = f.cli([...args, '--preflight']);
+      equal(preview.exit, 0, '1270: preview ' + preview.stderr);
+      if (preview.exit !== 0) continue;
+      equal(f.json(preview).proposed_sha256, createHash('sha256').update(expected!).digest('hex'), '1270: byte-exact proposed body');
+      const apply = f.cli([...args, '--user-confirmed', '--plan-id', String(f.json(preview).plan_id)]);
+      equal(apply.exit, 0, '1270: apply ' + apply.stderr);
+      if (apply.exit !== 0) continue;
+      const companion = String(f.json(apply).record).replace(/\.md$/, '.body.md');
+      const record = fs.readFileSync(path.join(f.storage, companion), 'utf8');
+      const encoded = /deskpost-page-base64 v1 [^\n]+\n([A-Za-z0-9+/=\n]+)/.exec(record)?.[1] ?? '';
+      equal(Buffer.from(encoded, 'base64').toString('utf8'), expected, '1270: change record body');
+      const written = fs.readFileSync(stored, 'utf8');
+      const storedBody = written.replace(/^---\n[\s\S]*?\n---\n\n?/, '');
+      equal(storedBody, expected!.replace(/\r\n/g, '\n'), '1270: server-folded body');
+    }
+  } finally { await f.dispose(); }
+}
+
+async function section1271(): Promise<void> {
+  const f = await fixture('1271');
+  try {
+    f.put('server/archive/projects/old/_project.md', '# Old Project\n');
+    await createNote(f.session, 'aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa', 'archive/retired/wiki/_book.md', '# Retired Book\n');
+    const rebuilt = f.cli(['collection', 'rebuild', '--json']);
+    equal(rebuilt.exit, 0, '1271: rebuild ' + rebuilt.stderr);
+    check(!rebuilt.stdout.includes('archive/projects/wiki/_book.md'), '1271: the Project archive is skipped');
+    const context = readerContext(f.workspace, path.join(f.workspace, 'internal'), 'first');
+    const result = await answerReaderTool(context, 'discover_book_pages', { required: () => 'Retired', optional: () => undefined });
+    check(result.text.includes('shared archive: all 1 Book(s) searched'), '1271: only the genuine Book is counted: ' + result.text);
+  } finally { await f.dispose(); }
 }
 
 async function section1200(): Promise<void> {
@@ -696,13 +749,8 @@ async function section1222(): Promise<void> {
       const stored = f.put('server/books/demo/wiki/page.md', body);
       const args = ['shared', 'replace-page', 'demo', 'page', '--append-section', 'Log', '--content-path', content];
       const r = f.cli([...args, '--seat', 'first', '--preflight', '--json']);
-      if (ending === 'mixed') {
-        check(r.exit !== 0 && /mixed/i.test(r.stderr) && /nothing was written/i.test(r.stderr), `1222: mixed endings refused: ${r.stderr}`);
-        equal(fs.readFileSync(stored, 'utf8'), body, '1222: mixed page untouched');
-      } else {
-        equal(r.exit, 0, `1222: ${JSON.stringify(ending)} preview ${r.stderr}`);
-        equal(f.json(r)['proposed_sha256'], digest(body + '- added' + ending), '1222: all existing endings preserved');
-      }
+      equal(r.exit, 0, `1222: ${JSON.stringify(ending)} preview ${r.stderr}`);
+      equal(f.json(r)['proposed_sha256'], digest(body + '- added' + (ending === 'mixed' ? '\n' : ending)), '1222: all existing endings preserved');
     }
     f.put('server/books/demo/wiki/page.md', '# Page\n');
     const special = path.join(f.root, process.platform === 'win32' ? 'space $dollar `tick' : 'space "quote $dollar `tick', 'page.md');
@@ -1922,6 +1970,274 @@ async function section1253(): Promise<void> {
   }
 }
 
+type WriteFixture = Awaited<ReturnType<typeof fixture>>;
+function events(f: WriteFixture) {
+  return fs.readFileSync(path.join(f.storage, '.calls.log'), 'utf8').trim().split('\n')
+    .map(line => JSON.parse(line) as { phase?: string; nth?: number; tool?: string });
+}
+
+function plannedWrite(f: WriteFixture, page: string, add = false) {
+  const args = ['shared', add ? 'add-page' : 'replace-page', 'demo', page, '--seat', 'first',
+    '--content-path', f.put(page + '.md', '# New\n'), '--json'];
+  const preview = f.cli([...args, '--preflight']);
+  check(preview.exit === 0, 'shared preview: ' + preview.stderr);
+  return [...args, '--user-confirmed', '--plan-id', String(f.json(preview).plan_id)];
+}
+
+async function writeScenario(label: string, steps: string[], add = false) {
+  const target = 'books/demo/wiki/start.md';
+  const f = await fixture(label, [...steps.flatMap(step => ['--write-step', step]),
+    ...(label === 'during' ? ['--change-before', 'bm_write:4'] : []),
+    ...(label === 'add-landed' ? ['--hide-listed', 'start.md:1'] : []),
+    ...(label === 'changed' ? ['--late-book-page', target] : [])]);
+  try {
+    f.put('server/books/demo/wiki/_book.md', '# Demo\n');
+    if (!add) f.put('server/' + target, '---\npermalink: books/demo/wiki/start\n---\n\n# Start\n');
+    const args = plannedWrite(f, 'start', add);
+    if (label === 'stale') f.put('server/' + target, '# Later\n');
+    const result = f.cli(args, { HOME: f.root, USERPROFILE: f.root, LIBRARY_MCP_TIMEOUT_MS: '1500',
+      LIBRARY_TEST_WRITE_WAIT_MS: label === 'budget' ? '1100' : '20',
+      LIBRARY_TEST_WRITE_BUDGET_MS: label === 'budget' ? '3300' : '10000' });
+    if (label === 'during') check(fs.readFileSync(path.join(f.storage, target), 'utf8').includes('Changed by another writer'),
+      '1257 another writer kept the page');
+    const log = events(f);
+    return { result, receipt: f.json(result), log, writes: log.filter(x => x.tool === 'bm_write').length };
+  } finally { await f.dispose(); }
+}
+
+async function section1256(): Promise<void> {
+  for (const mode of ['replace', 'add', 'landed', 'hang', 'add-landed', 'add-hang']) {
+    const add = mode.startsWith('add'), n = add ? 3 : 4, retry = mode === 'add' || mode === 'replace';
+    const { result, receipt, log, writes } = await writeScenario(mode,
+      retry ? [n + ':busy', (n + 1) + ':busy'] : [n + ':' + mode.replace('add-', '')], add);
+    check(result.exit === 0 && receipt.verdict === 'written', '1256 ' + mode + ': ' + result.stderr);
+    equal(writes, n + (retry ? 2 : 0), '1256 ' + mode + ': target sent three times on busy, once if landed');
+    same(log.filter(x => x.phase === 'accepted').map(x => x.nth),
+      [...Array.from({ length: n - 1 }, (_, i) => i + 1), writes], '1256 ' + mode + ': companions, record and target accepted once');
+    if (retry) {
+      equal((result.stderr.match(/waiting/gi) ?? []).length, 2, '1256 two visible waits');
+      for (const call of [n, n + 1]) {
+        const between = log.slice(log.findIndex(x => x.phase === 'finish' && x.nth === call) + 1,
+          log.findIndex(x => x.phase === 'start' && x.nth === call + 1));
+        check(between.some(x => x.tool === 'bm_list'), '1256 settled before resend');
+      }
+    }
+  }
+
+  for (const mode of ['busy', 'landed', 'input-changed']) {
+    const f = await fixture('1256-refresh', ['--write-step', '4:' + mode]);
+    try {
+      f.put('server/books/demo/wiki/_book.md', '---\npermalink: books/demo/wiki/book\nplanned_page_count: 1\npage_manifest_sha256: old\ntags: []\n---\n\n# Demo\n');
+      f.put('server/books/demo/wiki/start.md', '---\npermalink: books/demo/wiki/start\n---\n\n# Start\n');
+      const args = ['shared', 'refresh', 'demo', '--seat', 'first', '--json'];
+      const preview = f.cli([...args, '--preflight']);
+      const result = f.cli([...args, '--user-confirmed', '--plan-id', String(f.json(preview).plan_id)],
+        { HOME: f.root, USERPROFILE: f.root, LIBRARY_TEST_WRITE_WAIT_MS: '20' });
+      check(mode === 'input-changed' ? result.exit !== 0 && /changed during the wait/.test(result.stderr) : result.exit === 0,
+        '1256 refresh ' + mode + ': ' + preview.stderr + result.stderr);
+      equal(events(f).filter(x => x.tool === 'bm_write').length, mode === 'busy' ? 5 : 4, '1256 refresh attempts ' + mode);
+    } finally { await f.dispose(); }
+  }
+}
+
+async function section1257(): Promise<void> {
+  const { readSeatBinding } = await import('../../src/seatclaim.ts');
+  for (const map of [false, true]) for (const busy of [false, true]) {
+    const target = map ? 'books/demo/wiki/_index.md' : 'books/README.md';
+    const label = '1257 ' + target + (busy ? ' busy' : ' server conflict');
+    // An add sends three writes for the page before the map's two companions, record and target.
+    const nth = map ? 7 : 4;
+    const f = await fixture('1257-reapply', ['--write-step', nth + (busy ? ':busy' : ':typed-REVISION_CONFLICT'),
+      ...busy ? [] : ['--change-before', 'bm_write:' + nth]]);
+    try {
+      f.put('server/books/demo/wiki/_book.md', '# Demo\n');
+      const initial = map ? '---\npermalink: books/demo/wiki/index\n---\n\n# Map\n' : '---\npermalink: books/readme\n---\n\n# Books\n\n## Open a Book\n\n- [[books/demo/wiki/_book|Demo]] — Original\n';
+      const newer = initial.replace(map ? 'Map' : 'Original', 'Concurrent');
+      const file = f.put('server/' + target, initial);
+      const args = map ? plannedWrite(f, 'start', true) : (() => {
+        const command = ['shared', 'catalog-line', 'demo', '--title', 'Demo', '--summary', 'Requested', '--seat', 'first', '--json'];
+        const preview = f.cli([...command, '--preflight']);
+        check(preview.exit === 0, label + preview.stderr);
+        return [...command, '--user-confirmed', '--plan-id', String(f.json(preview).plan_id)];
+      })();
+      const agent = readSeatBinding(path.join(f.workspace, '.claude'), 'first')!.agent_pid;
+      const child = spawn(process.execPath, [path.join(HERE, '..', 'src', 'cli.ts'), ...args, '--workspace', f.workspace], {
+        cwd: f.root, env: { ...process.env, HOME: f.root, USERPROFILE: f.root, LIBRARY_WORKSPACE: '',
+          LIBRARY_WORKSPACES: path.join(f.root, 'registry'), CLAUDE_PID: String(agent), LIBRARY_SEAT: '', LIBRARY_SEAT_CLAIM: '',
+          LIBRARY_TEST_WRITE_WAIT_MS: '1000', AI_LIBRARY_MCP_URL: '', AI_LIBRARY_PROJECT_ID: '', LIBRARY_SHARED_COLLECTION_ROOT: '' },
+      });
+      let said = '', edited = false;
+      child.stdout.resume();
+      child.stderr.on('data', data => {
+        said += data;
+        if (!edited && said.includes('Waiting before checking ' + target)) {
+          fs.writeFileSync(file, newer);
+          edited = true;
+        }
+      });
+      const code = await new Promise<number | null>((resolve, reject) => {
+        child.on('error', reject);
+        child.on('close', resolve);
+      });
+      const after = fs.readFileSync(file, 'utf8');
+      // Only the target is replaced. All change records, companions and the added page are creates.
+      const calls: { tool?: string; args?: string[] }[] = events(f);
+      equal(calls.filter(x => x.tool === 'bm_write' && x.args?.includes('expected_checksum')).length,
+        busy ? 1 : 2, label + ' target sends');
+      if (busy) {
+        check(edited && code === 1 && said.includes('changed during the wait') && said.includes('deskpost shared reconcile demo'), label + ': ' + said);
+        equal(after, newer, label + ' keeps the concurrent edit');
+      } else {
+        check(code === 0 && after.includes('Changed by another writer') && after.includes(map ? '[[books/demo/wiki/start|start]]' : 'Requested'),
+          label + ' recalculated once: ' + said + after);
+      }
+    } finally { await f.dispose(); }
+  }
+  const changed = await writeScenario('during', ['4:busy']);
+  check(changed.result.exit !== 0 && changed.result.stderr.includes('changed during the wait') && changed.result.stderr.includes('deskpost shared reconcile demo'), '1257 changed while waiting reports a conflict');
+  equal(changed.writes, 4, '1257 changed during wait: one target write');
+  for (const mode of ['budget', 'unsettled', 'typed-REVISION_CONFLICT', 'typed-ALREADY_EXISTS', 'typed-OUTCOME_UNKNOWN',
+    'typed-LOCKED', 'typed-UNTYPED', 'other', 'changed', 'stale']) {
+    const budget = mode === 'budget';
+    const { result, writes } = await writeScenario(mode, budget ? ['1:busy', '3:busy'] : ['4:' + mode]);
+    const said = result.stderr + result.stdout;
+    check(result.exit !== 0, '1257 refuses ' + mode);
+    equal(writes, mode === 'stale' ? 0 : budget || mode === 'changed' ? 3 : 4,
+      '1257 ' + mode + ': ' + (budget || ['changed', 'stale'].includes(mode) ? 'zero' : 'one') + ' target write');
+    if (budget || mode === 'unsettled') {
+      check((budget ? /not written/ : /unsettled/).test(said) && said.includes('deskpost shared reconcile demo')
+        && said.includes('--preflight'), '1257 recovery for ' + mode + ': ' + said);
+    }
+  }
+}
+
+async function section1258(): Promise<void> {
+  const { readSeatBinding } = await import('../../src/seatclaim.ts');
+  const f = await fixture('1258', ['--write-step', '1:ok:1600', '--write-step', '9:ok:1600', '--write-step', '17:ok:15000']);
+  const children = new Set<ReturnType<typeof spawn>>();
+  const start = (lib: WriteFixture, args: string[], runtime: string, limit = '20000') => {
+    const agent = readSeatBinding(path.join(lib.workspace, '.claude'), 'first')!.agent_pid;
+    const child = spawn(runtime, [path.join(HERE, '..', 'src', 'cli.ts'), ...args, '--workspace', lib.workspace], {
+      cwd: lib.root, env: { ...process.env, HOME: f.root, USERPROFILE: f.root, LIBRARY_WORKSPACE: '',
+        LIBRARY_WORKSPACES: path.join(lib.root, 'registry'), CLAUDE_PID: String(agent), LIBRARY_SEAT: '', LIBRARY_SEAT_CLAIM: '',
+        LIBRARY_TEST_WRITE_BUDGET_MS: limit, AI_LIBRARY_MCP_URL: '', AI_LIBRARY_PROJECT_ID: '', LIBRARY_SHARED_COLLECTION_ROOT: '' },
+    });
+    children.add(child);
+    let said = '';
+    child.stdout.on('data', data => said += data);
+    child.stderr.on('data', data => said += data);
+    const done = new Promise<{ code: number | null; said: string }>((resolve, reject) => {
+      child.on('error', reject);
+      child.on('close', code => { children.delete(child); resolve({ code, said }); });
+    });
+    return { child, done };
+  };
+  let second: WriteFixture | undefined;
+  try {
+    second = await fixture('1258-second');
+    const setup = second.cli(['basic-memory', 'setup', '--url', f.session.endpoint, '--collection', 'stand-in-collection', '--shared-writes', 'on', '--json']);
+    equal(setup.exit, 0, '1258 second Library connects to the same server: ' + setup.stderr);
+    f.put('server/books/demo/wiki/_book.md', '# Demo\n');
+    const plan = (lib: WriteFixture, page: string) => {
+      f.put('server/books/demo/wiki/' + page + '.md', '# Original\n');
+      return plannedWrite(lib, page);
+    };
+    const mixed = process.platform !== 'win32' && spawnSync('bun', ['--version']).status === 0;
+    for (const [index, lib] of [f, second].entries()) {
+      const a = plan(f, 'left' + index), b = plan(lib, 'right' + index);
+      const pair = await Promise.all([start(f, a, process.execPath).done, start(lib, b, mixed && index ? 'bun' : process.execPath).done]);
+      for (const r of pair) check(r.code === 0, '1258 concurrent apply: ' + r.said.slice(0, 500));
+      check(pair.some(r => /Waiting for process \d+/.test(r.said)), '1258 visible wait for the other writer');
+      const phases = events(f).filter(x => x.phase === 'start' || x.phase === 'finish');
+      equal(phases.length, (index + 1) * 16, '1258 eight writes per pair');
+      check(phases.every((x, i) => x.phase === (i % 2 ? 'finish' : 'start') && x.nth === 1 + Math.floor(i / 2)),
+        '1258 no overlapping writes');
+    }
+    const first = plan(f, 'killed'), next = plan(second, 'survivor');
+    const holder = start(f, first, process.execPath);
+    const until = Date.now() + 10000;
+    while (!events(f).some(x => x.phase === 'start' && x.nth === 17)) {
+      if (Date.now() > until) throw new Error('1258 holder did not start writing');
+      await sleep(50);
+    }
+    const refused = await start(second, next, process.execPath, '300').done;
+    check(refused.code !== 0 && refused.said.includes('held by process ' + holder.child.pid), '1258 names the holder on timeout: ' + refused.said);
+    holder.child.kill('SIGKILL');
+    await holder.done;
+    const began = Date.now();
+    const resumed = await start(second, next, process.execPath, '4000').done;
+    check(resumed.code === 0 && Date.now() - began < 8000, '1258 dead writer released within seconds: ' + resumed.said.slice(0, 500));
+  } finally {
+    for (const child of children) child.kill();
+    await second?.dispose();
+    await f.dispose();
+  }
+}
+
+async function section1259(): Promise<void> {
+  const f = await fixture('1259');
+  try {
+    const seat = ['--seat', 'first', '--json'];
+    equal(f.gated(['shared', 'new-book', 'demo', '--title', 'Demo', '--summary', 'Edit fixture.']).exit, 0, '1259: create');
+    equal(f.cli(['basic-memory', 'open', 'demo', ...seat]).exit, 0, '1259: open');
+    const seed = f.put('seed.md', '# Page\nOriginal.\n');
+    equal(f.gated(['shared', 'add-page', 'demo', 'page', '--content-path', seed]).exit, 0, '1259: seed');
+    const archive = f.put(path.join('ws', 'collection', 'archive', 'demo', 'wiki', 'page.md'), '# Archived\n');
+    const stored = path.join(f.storage, 'books/demo/wiki/page.md');
+    const current = () => fs.readFileSync(stored, 'utf8');
+    const take = (out: string) => f.cli(['shared', 'get-page', 'demo', 'page', '--out', out, ...seat]);
+    const edit = path.join(f.root, 'edit.md');
+    const original = current(), exported = f.json(take(edit));
+    const hash = exported.sha256;
+    const read = f.json(f.cli(['mcp', 'call', 'read_open_book_page', '--slug', 'demo', '--page', 'page', '--place', 'shared', ...seat])).result;
+    const file = fs.readFileSync(edit, 'utf8');
+    check(file.startsWith('---\n') && file === read.content[0].text && file.includes('Original.'), '1259: shared export with frontmatter');
+    equal(hash, createHash('sha256').update(file).digest('hex'), '1259: export hash');
+    equal(read.content[1].text, 'sha256: ' + hash, '1259: reader hash');
+    f.put('edit.md', file.replace('Original.', 'Mine.'));
+    check(take(edit).exit !== 0 && fs.readFileSync(edit, 'utf8').includes('Mine.'), '1259: no overwrite');
+    const args = ['replace-page', 'demo', 'page', '--content-path', edit, ...seat];
+    const local = () => f.cli(['collection', ...args, '--preflight']);
+    const wrong = local();
+    check(wrong.exit !== 0 && wrong.stderr.includes('deskpost shared replace-page demo page'), '1259: route to shared writer');
+    const replace = (base: string, ...mode: string[]) => f.cli(['shared', ...args, '--base-sha256', base, ...mode]);
+    const preview = f.json(replace(hash, '--preflight'));
+    check(!!preview.plan_id && preview.diff?.length > 0 && preview.reader_sha256 === hash && preview.current_sha256 !== hash, '1259: base accepted with diff and both hashes');
+    equal(current(), original, '1259: preview and wrong writer leave shared intact');
+    check(f.cli(['shared', ...args, '--plan-id', String(preview.plan_id), '--user-confirmed']).exit !== 0 && current() === original, '1259: cannot drop the base from an approved plan');
+    check(replace(hash, '--plan-id', String(preview.plan_id)).exit !== 0 && current() === original, '1259: a matching base does not grant approval');
+    check(replace('oops', '--preflight').stderr.includes('64'), '1259: malformed hash');
+    const stale = (base: string, ...mode: string[]) => {
+      const before = current(), result = replace(base, ...mode);
+      check(result.exit !== 0 && result.stderr.includes('shared get-page demo page') && !f.json(result).plan_id && current() === before, '1259: stale ' + mode[0] + ' refused without plan or write');
+    };
+    f.put('seed.md', '# Page\nTheirs.\n');
+    equal(f.gated(['shared', 'replace-page', 'demo', 'page', '--content-path', seed]).exit, 0, '1259: intervening edit');
+    stale(hash, '--preflight');
+    stale(hash, '--user-confirmed', '--plan-id', String(preview.plan_id));
+    const next = f.json(take(path.join(f.root, 'next.md'))).sha256;
+    f.put('edit.md', '# Page\nMine.\n');
+    const updated = f.json(replace(next, '--preflight'));
+    check(!!updated.plan_id, '1259: fresh export accepted');
+    fs.writeFileSync(stored, current().replace(/^title:.*$/m, 'title: Revised'));
+    stale(next, '--preflight');
+    stale(next, '--user-confirmed', '--plan-id', String(updated.plan_id));
+    f.put('edit.md', '# Page\nTheirs.\n');
+    stale(next, '--preflight');
+    const fresh = f.json(take(path.join(f.root, 'fresh.md'))).sha256;
+    equal(f.json(replace(fresh, '--preflight')).status, 'unchanged', '1259: same body with fresh base');
+    f.put('edit.md', '# Page\nMine.\n');
+    const plan = f.json(replace(fresh, '--preflight'));
+    check(replace(fresh, '--plan-id', String(plan.plan_id), '--user-confirmed').exit === 0 && current().includes('Mine.'), '1259: confirmed fresh edit');
+    equal(f.cli(['desk', 'close', 'book', 'demo', '--location', 'shared', ...seat]).exit, 0, '1259: close');
+    const closed = local();
+    check(closed.exit !== 0 && closed.stderr.includes('read-only') && !closed.stderr.includes('shared replace-page'), '1259: closed archive route');
+    equal(fs.readFileSync(archive, 'utf8'), '# Archived\n', '1259: archive intact');
+    f.book('demo');
+    check(local().stderr.includes('not open at seat'), '1259: active local still needs opening');
+  } finally { await f.dispose(); }
+}
+
 async function section1397(): Promise<void> {
   const { resolveCollectionId, resolveMcpUrl } = await import('../../src/basicmemory.ts');
   const f = await fixture('1397');
@@ -2099,6 +2415,37 @@ async function section1397(): Promise<void> {
     equal(registered.exit, 0, '1397: mcp serve starts with both kernel hooks');
     equal(registered.stderr, '', '1397: native paths for the binary and source registrations satisfy the launch check');
     equal(f.json(registered).id, 1, '1397: current hooks preserve the initialize reply');
+  } finally { await f.dispose(); }
+}
+
+async function section1399(): Promise<void> {
+  const f = await fixture('1399');
+  try {
+    const slug = 'orchestrator-handbook', seat = ['--seat', 'first'];
+    equal(f.gated(['shared', 'new-book', slug, '--title', 'Handbook', '--summary', 'Fixture.']).exit, 0, '1399: create');
+    equal(f.cli(['basic-memory', 'open', slug, ...seat]).exit, 0, '1399: open');
+    const read = (page: string) => f.json(f.cli(['mcp', 'call', 'read_open_book_page', '--slug', slug, '--page', page, '--place', 'shared', ...seat])).result;
+    const wiki = 'books/' + slug + '/wiki/';
+    for (const [asked, found] of [['index', wiki + '_index'], ['old', wiki + 'replacement'], ['foreign', 'books/other/wiki/private'], ['outside', 'books/' + slug + '/private']] as const) {
+      const body = '---\ntitle: Fixture\npermalink: ' + wiki + asked + '\n---\n# Withheld text\n';
+      f.put('server/' + found + '.md', body);
+      const result = read(asked), message = result.content[0].text;
+      check(result.isError && result.content.length === 1 && !/Withheld text|private|sha256|[0-9a-f]{64}/i.test(message), '1399: withhold ' + asked);
+      if (found.startsWith(wiki)) {
+        check(message.includes('That page is not in this Book') && /reader map.*_index/i.test(message), '1399: map for ' + asked + ': ' + message);
+        check(/near match/i.test(message) && message.includes(found.slice(wiki.length)), '1399: near match for ' + asked);
+      } else check(message.includes('different record'), '1399: other path withheld');
+    }
+    const miss = read('never-here');
+    check(miss.isError && /That page is not in this Book.*reader map.*_index/i.test(miss.content[0].text) && !/near match/i.test(miss.content[0].text), '1399: map for absent page');
+    const exact = read('_index');
+    check(!exact.isError && exact.content[0].text.includes('Withheld text') && exact.content[1].text === 'sha256: ' + createHash('sha256').update(exact.content[0].text).digest('hex'), '1399: exact page with hash');
+    f.put('server/' + wiki + 'empty.md', ' \n');
+    check(read('empty').content[0].text.includes('no readable content'), '1399: exact empty');
+    fs.renameSync(path.join(f.storage, wiki, '_book.md'), path.join(f.root, 'removed.md'));
+    check(read('never-here').content[0].text.includes('archived or removed'), '1399: missing Book');
+    equal(f.cli(['desk', 'close', 'book', slug, '--location', 'shared', ...seat]).exit, 0, '1399: close');
+    check(read('_index').isError, '1399: closed');
   } finally { await f.dispose(); }
 }
 
@@ -2399,7 +2746,14 @@ if (selected(1252) && prerequisite(1252, () => !isCompiled(), 'requires source s
 if (selected(1253)) await section1253();
 if (selected(1254) && prerequisite(1254, () => !isCompiled(), 'requires source stand-in')) await section1254();
 if (selected(1255)) await section1255();
+if (selected(1256) && prerequisite(1256, () => !isCompiled(), 'requires source stand-in')) await section1256();
+if (selected(1257) && prerequisite(1257, () => !isCompiled(), 'requires source stand-in')) await section1257();
+if (selected(1258) && prerequisite(1258, () => !isCompiled(), 'requires source stand-in')) await section1258();
+if (selected(1259) && prerequisite(1259, () => !isCompiled(), 'requires source stand-in')) await section1259();
+if (selected(1270) && prerequisite(1270, () => !isCompiled(), 'requires source stand-in')) await section1270();
+if (selected(1271) && prerequisite(1271, () => !isCompiled(), 'requires source stand-in')) await section1271();
 if (selected(1397) && prerequisite(1397, () => !isCompiled(), 'requires source stand-in')) await section1397();
 if (selected(1398) && prerequisite(1398, () => !isCompiled(), 'requires source stand-in')) await section1398();
+if (selected(1399) && prerequisite(1399, () => !isCompiled(), 'requires source stand-in')) await section1399();
 
 }

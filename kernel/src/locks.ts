@@ -22,7 +22,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { ensureDirectory } from './fsx.ts';
 import { agentProcessIdentity, testSeatAgentAlive, UNREADABLE_IDENTITY } from './procstart.ts';
 import { nativeProcessCalls } from './win32proc.ts';
@@ -383,4 +383,81 @@ export function withBookLocks<T>(
   } finally {
     for (const lock of [...locks].reverse()) exitBookLock(lock);
   }
+}
+
+
+/**
+ * Node on POSIX has no flock. All POSIX writers therefore also take a bakery ticket.
+ * A unique filename announces a chooser, then a complete line publishes its number.
+ * A later entrant sees that number and chooses a larger one. Concurrent choosers
+ * break ties by filename. Reaping only unique names cannot unlink a successor.
+ */
+function writerTicket(directory: string) {
+  const start = agentProcessIdentity(process.pid, { fresh: true });
+  if (!start || start === UNREADABLE_IDENTITY) throw new Error('Cannot identify this writer process.');
+  const mine = process.pid + '_' + start + '_' + randomBytes(12).toString('hex');
+  const file = path.join(directory, mine);
+  function others() {
+    const tickets: { pid: number; name: string; number: number }[] = [];
+    for (const name of fs.readdirSync(directory)) {
+      if (name === mine || !/^\d+_[^_]+_[a-f0-9]{24}$/.test(name)) continue;
+      const [id, identity] = name.split('_');
+      const pid = Number(id);
+      const other = path.join(directory, name);
+      if (!testSeatAgentAlive(pid, identity!, { fresh: true })) {
+        fs.rmSync(other, { force: true });
+        continue;
+      }
+      try {
+        const line = fs.readFileSync(other, 'utf8');
+        tickets.push({ pid, name, number: line.endsWith('\n') ? Number(line) : 0 });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+    }
+    return tickets;
+  }
+  fs.writeFileSync(file, '', { flag: 'wx', mode: 0o600 });
+  const close = () => fs.rmSync(file, { force: true });
+  try {
+    const number = 1 + Math.max(0, ...others().map(t => t.number));
+    fs.appendFileSync(file, number + '\n');
+    return { close, ahead: () => others().find(t => t.number < number || (t.number === number && t.name < mine))?.pid };
+  } catch (error) { close(); throw error; }
+}
+
+/** Hold only around one remote change. Never nest with a local Book or registry lock. */
+export async function enterSharedWriter(home: string, endpoint: string, remaining: () => number): Promise<() => void> {
+  if (!path.isAbsolute(home)) throw new Error('A shared writer needs an absolute account home.');
+  const { openShareNothing } = await import('./seatclaim.ts');
+  const url = new URL(endpoint);
+  url.hash = '';
+  const key = createHash('sha256').update(url.href.replace(/\/$/, '')).digest('hex');
+  const directory = path.join(home, '.deskpost-writers', key);
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const ticket = process.platform === 'win32' ? undefined : writerTicket(directory);
+  const owner = path.join(directory, 'holder');
+  let waiting = false;
+  try {
+    for (;;) {
+      let holder = ticket?.ahead();
+      if (!holder) {
+        try {
+          const handle = openShareNothing(path.join(directory, 'writer.lock'));
+          try { fs.writeFileSync(owner, String(process.pid)); }
+          catch (error) { handle.close(); throw error; }
+          return () => { try { handle.close(); } finally { ticket?.close(); } };
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EBUSY') throw error;
+          try { holder = Number(fs.readFileSync(owner, 'utf8')); } catch { /* still opening */ }
+        }
+      }
+      const who = holder ? 'process ' + holder : 'another process';
+      if (!waiting) process.stderr.write('Waiting for ' + who + ' to finish writing to Basic Memory.\n');
+      waiting = true;
+      const left = remaining();
+      if (left <= 0) throw new Error('The Basic Memory writer is held by ' + who + '.');
+      await new Promise(resolve => setTimeout(resolve, Math.min(200, left)));
+    }
+  } catch (error) { ticket?.close(); throw error; }
 }

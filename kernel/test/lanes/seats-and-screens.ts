@@ -14,6 +14,9 @@ import { readFileSync } from 'node:fs';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import { join } from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import type { Harness } from './harness.ts';
 
 let selected: Harness['selected'], prerequisite: Harness['prerequisite'], check: Harness['check'], equal: Harness['equal'], same: Harness['same'];
@@ -45,6 +48,31 @@ function seatFixture(label: string) {
   equal(runCli(['init', workspace, '--registry-root', env.LIBRARY_WORKSPACES], { cwd: root, env }).exit, 0, label + ': init');
   for (const slug of ['alpha', 'beta']) equal(run(['hub', 'new', slug, '--title', slug]).exit, 0, label + ': hub ' + slug);
   return { root, workspace, run, dispose: () => fs.rmSync(root, { recursive: true, force: true }) };
+}
+
+async function section1113(): Promise<void> {
+  const { markerPath } = await import('../../src/workspace.ts');
+  const w = seatFixture('c256-browse-shared-');
+  try {
+    const marker = markerPath(w.workspace);
+    const config = JSON.parse(fs.readFileSync(marker, 'utf8'));
+    config.connections = { basic_memory: { url: 'http://127.0.0.1:1/mcp', collection_id: 'aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa' } };
+    fs.writeFileSync(marker, JSON.stringify(config));
+    const unavailable = w.run(['browse']);
+    check(unavailable.exit === 0 && unavailable.stdout.includes('The shared Book list is unavailable.'), '1113: absent shared roster is explained offline');
+    check(unavailable.stdout.includes('deskpost collection rebuild'), '1113: absent shared roster has a remedy');
+    const folder = join(w.workspace, 'internal', 'book-manifests', 'shared');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(join(folder, '_roster.json'), JSON.stringify({ generated_utc: '2026-12-19T12:00:00Z', books: [{ slug: 'alpha' }] }));
+    const result = w.run(['browse', '--json']);
+    equal(result.exit, 0, '1113: browse works with no reachable server');
+    const data = JSON.parse(result.stdout);
+    check(data.collection.some((entry: { slug: string; kind: string; place: string }) => entry.slug === 'alpha' && entry.kind === 'book' && entry.place === 'shared'), '1113: shared Book is listed');
+    check(data.projects.some((entry: { slug: string; kind: string }) => entry.slug === 'alpha' && entry.kind === 'project'), '1113: the same-slug local Hub is listed');
+    const text = w.run(['browse']).stdout;
+    check(text.includes('The shared Book list may be incomplete.') && text.includes('2026-12-19'), '1113: shared roster date and incomplete coverage are stated');
+    check(text.includes('deskpost collection rebuild'), '1113: a present roster has a remedy');
+  } finally { w.dispose(); }
 }
 
 async function section1001(): Promise<void> {
@@ -1759,14 +1787,20 @@ async function section1030(): Promise<void> {
     const status = hubStatus(f.workspace, 'one', 'viewer');
     const statusQueue = status.lines.filter(line => line.group === 'queue').map(line => /^\d+\. Run (\S+)/.exec(line.text)?.[1]);
     equal(JSON.stringify(one.queue), JSON.stringify(statusQueue), '1030: the queue equals the queue lines hub status prints for the same Hub');
-    // Running: the attempt page has no Handback; its minutes come from its new-page journal's UTC time.
+    // A draft cannot be running.
     f.write('one', 'notes/2026-11-19-k1-a1', '# k1 attempt 1\n\n## Rows\n\nRow 0 done.\n');
+    equal(rowOf('b-one')!.state, 'posted', '1030: rows alone are a draft');
+    f.write('one', 'notes/2026-11-19-k1-a1', '# k1\n\n## Run\n\n- State: started.\n');
+    const { enterSeatClaim, exitSeatClaim } = await import('../../src/seatclaim.ts');
+    const held = enterSeatClaim(join(f.workspace, '.claude'), 'b-one');
+    try {
     f.journal('one', 'notes/2026-11-19-k1-a1', '20261119-100000');
     f.journal('one', 'notes/2026-11-19-k1-a1-extra', '20261119-090000');
     one = rowOf('b-one')!;
-    equal(JSON.stringify([one.current, one.state, one.attempt_page, one.minutes_running]), '["k1","running","notes/2026-11-19-k1-a1",41]', '1030: an attempt page without an Outcome is running, 41 minutes from its journal');
+    equal(JSON.stringify([one.current, one.state, one.attempt_page, one.minutes_running]), '["k1","held","notes/2026-11-19-k1-a1",41]', '1030: the builder seat is held, 41 minutes from its journal');
     f.section('one', 'Next', '- [x] Run k1: [[projects/one/kickoffs/k1]]\n- [ ] Run k2: [[projects/one/kickoffs/k2]]');
-    equal(rowOf('b-one')!.state, 'running', '1030: a running unit stays current while the next pointer waits');
+    equal(rowOf('b-one')!.state, 'held', '1030: a held unit stays current while the next pointer waits');
+    } finally { exitSeatClaim(held); }
     // Handed back. Each Outcome word, and the running and unknown states, are proved once for needs-you and the dashboard
     // together, at their shared reading (section 477; kickoffs/s250).
     f.write('one', 'notes/2026-11-19-k1-a1', '# k1 attempt 1\n\n## Handback\n\nOutcome: pushed. Pull request 9.\nRan: kickoffs/k1 r1\n');
@@ -1890,12 +1924,16 @@ async function section1032(): Promise<void> {
     check(r.problems.some(problem => problem.source === 'needs-you' && problem.problem.includes('not a folder')), '1032: an unreadable capture Book is a named problem: ' + names(r));
     fs.rmSync(join(f.workspace, 'shelf/reports/wiki/notes'));
     fs.mkdirSync(join(f.workspace, 'shelf/reports/wiki/notes'));
-    // A running builder.
-    f.write('one', 'notes/2026-11-19-k1-a1', '# k1 attempt 1\n');
+    // A held builder.
+    const { enterSeatClaim, exitSeatClaim } = await import('../../src/seatclaim.ts');
+    const claim = enterSeatClaim(join(f.workspace, '.claude'), 'b-one');
+    try {
+    f.write('one', 'notes/2026-11-19-k1-a1', '# k1 attempt 1\n\n## Run\n');
     f.journal('one', 'notes/2026-11-19-k1-a1', '20261119-173000');
     r = report();
     const one = r.builders?.find(row => row.seat === 'b-one');
-    equal(JSON.stringify(one && [one.state, one.current, one.minutes_running]), '["running","k1",30]', '1032: a running builder with its minutes');
+    equal(JSON.stringify(one && [one.state, one.current, one.minutes_running]), '["held","k1",30]', '1032: a held builder with elapsed minutes');
+    } finally { exitSeatClaim(claim); }
     // A Hub over its limit.
     const big = fs.readFileSync(f.hubFile('desk', '_project'), 'utf8') + '\n' + 'Filler line for the size limit.\n'.repeat(2000);
     fs.writeFileSync(f.hubFile('desk', '_project'), big);
@@ -1950,7 +1988,7 @@ function handReport(shape: { builders: [string, string, string, number | null][]
   return {
     schema: 2 as const, seat: 'viewer', read_at,
     needs_you: { count: shape.needs.length, sections: [{ key: 'answers', heading: 'Waiting on your answer', items: shape.needs.map(text => ({ seat: null, text })) }], source, read_at },
-    builders: shape.builders.map(([seat, state, current, minutes]) => ({ seat, hub: seat, queue: [], current, state: state as 'running', outcome: state === 'handed back' ? 'pushed' : null,
+    builders: shape.builders.map(([seat, state, current, minutes]) => ({ seat, hub: seat, queue: [], current, state: state as 'held', outcome: state === 'handed back' ? 'pushed' : null,
       attempt_page: null, minutes_running: minutes, source, read_at })),
     train_front: shape.car === null ? { place: null, source, read_at } : { place: shape.car, days_open: 3, next: shape.next === null ? null : { id: shape.next, title: 'Title of ' + shape.next },
       running: shape.running.map(id => ({ id, title: 'Title of ' + id })), finished: shape.next === null, source, read_at },
@@ -1972,10 +2010,10 @@ async function section1033(): Promise<void> {
   const inPane = (whole: string, value: string) => whole.includes(value.replace(/\s+/g, ''));
   const longCar = 'car:a-front-car-whose-name-runs-much-longer-than-any-pane-is-wide-at-all';
   const scenarios = [
-    { name: 'short', builders: [['b1', 'running', 'k1', 41]], car: 'car:c', next: 'n1', running: ['r1'], closeout: 'done 12 min', needs: ['b1: Eric: say yes.'] },
-    { name: 'medium', builders: [['builder-one', 'running', 'k12', 7], ['builder-two', 'handed back', 'c34', null]], car: 'car:thin-hubs', next: 'books-to-collection', running: ['library-move'], closeout: 'waits',
+    { name: 'short', builders: [['b1', 'held', 'k1', 41]], car: 'car:c', next: 'n1', running: ['r1'], closeout: 'done 12 min', needs: ['b1: Eric: say yes.'] },
+    { name: 'medium', builders: [['builder-one', 'held', 'k12', 7], ['builder-two', 'handed back', 'c34', null]], car: 'car:thin-hubs', next: 'books-to-collection', running: ['library-move'], closeout: 'waits',
       needs: ['first item that needs Eric', 'second item that needs Eric', 'third item that needs Eric', 'fourth and oldest item'] },
-    { name: 'long', builders: [['a-builder-seat-with-a-long-name', 'running', 'unit-with-long-id', 125], ['second-long-builder-seat', 'posted', 'k9', null], ['third-builder', 'reviewed', 'k8', null]],
+    { name: 'long', builders: [['a-builder-seat-with-a-long-name', 'held', 'unit-with-long-id', 125], ['second-long-builder-seat', 'posted', 'k9', null], ['third-builder', 'reviewed', 'k8', null]],
       car: longCar, next: 'an-item-with-a-long-id-for-the-next', running: ['one-running-item', 'two-running-item'], closeout: 'gaps', needs: ['x'.repeat(40) + ' ' + 'single item longer than any row can hold, cut from its end'.repeat(2)] },
     { name: 'quiet', builders: [['b2', 'posted', 'k2', null]], car: null, next: null, running: [], closeout: null, needs: [] },
     { name: 'finished', builders: [['b3', 'reviewed', 'k3', null]], car: 'car:done-car', next: null, running: [], closeout: 'done 3 h', needs: [] },
@@ -2316,7 +2354,7 @@ async function section1039(): Promise<void> {
       const queue = hubStatus(f.workspace, 'one', 'viewer').lines.filter(line => line.group === 'queue').map(line => /^\d+\. Run (\S+)/.exec(line.text)?.[1]);
       equal(JSON.stringify(rows.find(row => row.seat === 'b-one')?.queue), JSON.stringify(queue), '1039 ' + label + ': the pending ids equal hub status\'s queue lines');
       const lines = plain.stdout.split(/\r?\n/).filter(Boolean);
-      equal(lines.length, rows.length, '1039 ' + label + ': one line per builder: ' + plain.stdout);
+      equal(lines.filter(line => !line.startsWith("  ")).length, rows.length, '1039 ' + label + ': one line per builder: ' + plain.stdout);
       check(lines.includes('b-shut  closed on this Desk'), '1039 ' + label + ': a closed Hub is its problem: ' + plain.stdout);
       return lines.find(line => line.startsWith('b-one  ')) ?? '';
     };
@@ -2326,10 +2364,10 @@ async function section1039(): Promise<void> {
     // Running, with its minutes from the attempt page's new-page journal.
     const started = new Date(Date.now() - 30 * 60000);
     const stamp = started.toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
-    f.write('one', 'notes/2026-11-20-k1-a1', '# k1 attempt 1\n\n## Rows\n\nRow 0 done.\n');
+    f.write('one', 'notes/2026-11-20-k1-a1', '# k1 attempt 1\n\n## Run\n\nRow 0 done.\n');
     f.journal('one', 'notes/2026-11-20-k1-a1', stamp);
-    const running = status('running');
-    check(/^b-one {2}running k1, (30|31) minutes$/.test(running), '1039: a running unit with its minutes: ' + running);
+    const interrupted = status('interrupted');
+    check(/^b-one {2}k1 interrupted.*(30|31) minutes since/.test(interrupted), '1039: elapsed time since the attempt: ' + interrupted);
     // Handed back.
     f.write('one', 'notes/2026-11-20-k1-a1', '# k1 attempt 1\n\n## Handback\n\nOutcome: pushed. Pull request 9.\nRan: kickoffs/k1 r1\n');
     f.section('one', 'Next', '- [x] Run k1: [[projects/one/kickoffs/k1]]');
@@ -3243,6 +3281,20 @@ if (selected(1095) && prerequisite(1095, () => process.platform === 'win32' && K
 if (selected(1096)) await section1096();
 if (selected(1072) && prerequisite(1072, () => process.platform === 'win32' && KERNEL_COMMAND.length === 1 && /\.exe$/i.test(KERNEL_COMMAND[0]!), 'requires Windows compiled kernel')) await section1072();
 if (selected(1073) && prerequisite(1073, () => process.platform === 'linux', 'requires Linux')) await section1073();
+if (selected(1100)) await section1100();
+if (selected(1101) && prerequisite(1101, () => sourceRun(), 'starts the program from source with a preload')) await section1101();
+if (selected(1102) && prerequisite(1102, () => sourceRun(), 'starts the program from source with a preload')) await section1102();
+if (selected(1103) && prerequisite(1103, () => sourceRun(), 'starts the program from source with a preload')) await section1103();
+if (selected(1104) && prerequisite(1104, () => sourceRun(), 'starts the program from source with a preload')) await section1104();
+if (selected(1105) && prerequisite(1105, () => sourceRun(), 'starts the program from source with a preload')) await section1105();
+if (selected(1106) && prerequisite(1106, () => sourceRun(), 'starts the program from source with a preload')) await section1106();
+if (selected(1107) && prerequisite(1107, () => sourceRun(), 'starts the program from source with a preload')) await section1107();
+if (selected(1108) && prerequisite(1108, () => sourceRun(), 'starts the program from source with a preload')) await section1108();
+if (selected(1109) && prerequisite(1109, () => sourceRun(), 'uses boot preload')) await checkAttempts(1109);
+if (selected(1110) && prerequisite(1110, () => sourceRun(), 'uses boot preload')) await checkAttempts(1110);
+if (selected(1111) && prerequisite(1111, () => sourceRun(), 'uses boot preload')) await checkAttempts(1111);
+if (selected(1112) && prerequisite(1112, () => sourceRun(), 'uses boot preload')) await checkAttempts(1112);
+if (selected(1113)) await section1113();
 if (selected(1197) && prerequisite(1197, () => process.platform === 'win32' && KERNEL_COMMAND.length === 1 && /\.exe$/i.test(KERNEL_COMMAND[0]!), 'requires Windows compiled kernel')) await section1197();
 }
 
@@ -5057,4 +5109,1814 @@ async function section1197(): Promise<void> {
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+}
+
+// --- restart recovery (kickoffs/s281; PLAN-restart-recovery.md U1): sections 1100 to 1108 ------------------------------
+
+/** One Kernel-General event 12, as `wevtutil` writes it; `recordId` null leaves the record id out (section 143's shape). */
+function bootEventXml(startMs: number, recordId: number | null): string {
+  return `<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><EventID>12</EventID>${recordId === null ? '' : `<EventRecordID>${recordId}</EventRecordID>`}</System><EventData><Data Name='StartTime'>${new Date(startMs).toISOString().replace('Z', '0000Z')}</Data></EventData></Event>`;
+}
+
+/** One clock change (event 1), newer than the boot in the newest-first list. */
+function clockEventXml(newMs: number): string {
+  return `<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><EventID>1</EventID></System><EventData><Data Name='NewTime'>${new Date(newMs).toISOString().replace('Z', '0000Z')}</Data></EventData></Event>`;
+}
+
+interface RrConfig {
+  home: string;
+  platform: 'win32' | 'linux';
+  bootMs: number | null;
+  events: string | null;
+  bootId: string | null;
+  identities: Record<string, string | null>;
+  listed: Record<string, boolean | null>;
+  /** point -> 'kill', or a file to write there: [path, text]. */
+  faults: Record<string, 'kill' | [string, string]>;
+  /** Event reads are counted into this file, one line each. */
+  eventCount: string;
+}
+
+/**
+ * A FIXTURE LIBRARY WHOSE COMMANDS RUN THE REAL ENTRY POINT WITH FIXTURE BOOT FACTS AND A FIXTURE ACCOUNT. Each child is
+ * `node --import <preload> kernel/src/cli.ts`: the preload, written here, sets the in-process probes from `probe.json`
+ * before the program runs, the only route to them (no environment variable or argument reaches one). A source run only.
+ */
+function rrFixture(label: string) {
+  const root = fs.realpathSync(fs.mkdtempSync(join(os.tmpdir(), label)));
+  const workspace = join(root, 'ws'), registry = join(root, 'registry'), home = join(root, 'account');
+  fs.mkdirSync(home);
+  const cli = join(PROGRAM_ROOT, 'kernel', 'src', 'cli.ts');
+  const source = (file: string) => JSON.stringify(pathToFileURL(join(PROGRAM_ROOT, 'kernel', 'src', file)).href);
+  const probeFile = join(root, 'probe.json'), preload = join(root, 'preload.mjs');
+  const config: RrConfig = { home, platform: 'win32', bootMs: null, events: null, bootId: null, identities: {}, listed: {}, faults: {}, eventCount: join(root, 'event-reads.txt') };
+  const save = () => fs.writeFileSync(probeFile, JSON.stringify(config));
+  save();
+  fs.writeFileSync(preload, `
+import { readFileSync, writeFileSync, appendFileSync } from 'node:fs';
+const cfg = JSON.parse(readFileSync(${JSON.stringify(probeFile)}, 'utf8'));
+const ps = await import(${source('procstart.ts')});
+const bt = await import(${source('boot.ts')});
+const rr = await import(${source('restartrecovery.ts')});
+ps.setProcessProbeForSelfTest({ identity: (pid) => cfg.identities[String(pid)], listed: (pid) => cfg.listed[String(pid)] });
+bt.setBootProbeForSelfTest({
+  windowsBootTimeMs: () => cfg.bootMs,
+  windowsBootEvents: () => { appendFileSync(cfg.eventCount, 'read\\n'); return cfg.events; },
+  linuxBootId: () => cfg.bootId, linuxBootTimeMs: () => cfg.bootMs, platform: () => cfg.platform,
+});
+rr.setRestartRecoveryProbeForSelfTest({ home: cfg.home, fault: (point, seat) => {
+  // 'point:seat' fires only on that seat's turn; a bare point fires on every turn.
+  const fault = (seat === undefined ? undefined : cfg.faults[point + ':' + seat]) ?? cfg.faults[point];
+  if (fault === 'kill') process.kill(process.pid, 'SIGKILL');
+  else if (Array.isArray(fault)) writeFileSync(fault[0], fault[1]);
+} });
+`);
+  const env: Record<string, string> = { LIBRARY_WORKSPACE: '', LIBRARY_WORKSPACES: registry, LIBRARY_SEAT: '', LIBRARY_SEAT_CLAIM: '', CLAUDE_PID: String(process.pid),
+    AI_LIBRARY_MCP_URL: '', AI_LIBRARY_PROJECT_ID: '', LIBRARY_SHARED_COLLECTION_ROOT: '', DESKPOST_HOOK_ORIGIN: '', ORCA_TERMINAL_HANDLE: '',
+    HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root, TEMP: root, TMP: root, TMPDIR: root, DESKPOST_LIBRARY_MOVE: '1' };
+  const childArgs = (args: string[], at: string | null) => ['--import', pathToFileURL(preload).href, cli, ...args, ...(at ? ['--workspace', at] : [])];
+  /** A command with the probes, in this fixture's Library (or `at`, or none). */
+  const run = (args: string[], extra: Record<string, string> = {}, at: string | null = workspace, input?: string) => {
+    const result = spawnSync(process.execPath, childArgs(args, at), { cwd: root, env: { ...process.env, ...env, ...extra }, encoding: 'utf8', ...(input !== undefined ? { input } : {}) });
+    return { exit: result.status ?? -1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+  };
+  const runAsync = (args: string[], extra: Record<string, string> = {}, at: string | null = workspace) =>
+    new Promise<{ exit: number; stdout: string; stderr: string }>((resolve) => {
+      const child = spawn(process.execPath, childArgs(args, at), { cwd: root, env: { ...process.env, ...env, ...extra } });
+      let stdout = '', stderr = '';
+      child.stdout.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));
+      child.stderr.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
+      child.on('close', (code) => resolve({ exit: code ?? -1, stdout, stderr }));
+    });
+  /** Setup commands without the probes: the program's own writers. */
+  const plain = (args: string[], extra: Record<string, string> = {}, at: string | null = workspace) => runCli([...args, ...(at ? ['--workspace', at] : [])], { cwd: root, env: { ...env, ...extra } });
+  const agents: number[] = [];
+  const startAgent = (): number => {
+    const agent = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 600000)'], { detached: true, stdio: 'ignore' });
+    agent.unref();
+    agents.push(agent.pid!);
+    return agent.pid!;
+  };
+  const pause = (ms: number) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+  const claimed = (seat: string, at = workspace): boolean | null => {
+    try {
+      return (JSON.parse(plain(['desk', '--seat', seat, '--json'], {}, at).stdout) as { this_seat: { claimed: boolean } }).this_seat.claimed;
+    } catch {
+      return null;
+    }
+  };
+  /** A seat made and bound by `seat enter` for a live stand-in agent, then that agent ended: its committed binding stays. */
+  const boundSeat = (seat: string, project: string, at = workspace, session = '', legacy = false): { agent: number; binding: string } => {
+    if (!fs.existsSync(join(at, 'collection', 'projects', project))) equal(plain(['hub', 'new', project, '--title', project], {}, at).exit, 0, label + ': hub ' + project);
+    const agent = startAgent();
+    const args = ['seat', 'enter', seat, '--create', '--project', project, '--agent-pid', String(agent), '--deadline-seconds', '10', ...(session && !legacy ? ['--session-id', session] : [])];
+    const preflight = plain([...args, '--preflight'], { CLAUDE_PID: String(agent) }, at);
+    let planId = '';
+    try { planId = String(JSON.parse(preflight.stdout).plan_id); } catch { /* reported below */ }
+    const made = plain([...args, '--plan-id', planId], { CLAUDE_PID: String(agent) }, at);
+    equal(made.exit, 0, `${label}: seat enter ${seat}: ${made.stderr}`);
+    const binding = join(at, '.claude', 'seats', seat, 'binding.json');
+    if (session && legacy && fs.existsSync(binding)) {
+      // A LEGACY SEAT, as section 143 makes one: the binding is the only record naming its conversation.
+      const bound = JSON.parse(fs.readFileSync(binding, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
+      fs.writeFileSync(binding, JSON.stringify({ ...bound, session_id: session }, null, 2) + '\n');
+      fs.rmSync(join(at, '.claude', 'seats', seat, 'conversations.json'), { force: true });
+      fs.rmSync(join(at, '.claude', 'seats', seat, 'activity.json'), { force: true });
+    }
+    try { process.kill(agent); } catch { /* gone */ }
+    const until = Date.now() + 30000;
+    while (Date.now() < until && claimed(seat, at) !== false) pause(200);
+    // As on the reader's machine after a restart: the old process number now answers, and its start cannot be read.
+    config.identities[String(agent)] = 'unreadable';
+    config.listed[String(agent)] = true;
+    save();
+    return { agent, binding };
+  };
+  /** Boot now (a little ahead, so every record made so far is more than a second older), with this record id. */
+  const boot = (recordId: number, atMs = Date.now() + 1500, clockChanges: number[] = []) => {
+    const settleAfter = atMs - Date.now() < 5000;
+    config.bootMs = atMs;
+    config.events = `<Events>${clockChanges.map(clockEventXml).join('')}${bootEventXml(atMs, recordId)}</Events>`;
+    config.bootId = `0000000${recordId}-0000-4000-8000-000000000000`.slice(-36);
+    save();
+    if (settleAfter) while (Date.now() < atMs + 2100) pause(100);
+    return atMs;
+  };
+  const eventReads = () => (fs.existsSync(config.eventCount) ? fs.readFileSync(config.eventCount, 'utf8').split('\n').filter(Boolean).length : 0);
+  const recordsFolder = (at = workspace) => join(fs.realpathSync(home), '.library', 'restart-recovery', createHash('sha256').update(fs.realpathSync.native(at)).digest('hex'));
+  const instanceFolders = (at = workspace) => {
+    try { return fs.readdirSync(recordsFolder(at)).filter((name) => name !== 'pass.lock').map((name) => join(recordsFolder(at), name)); } catch { return []; }
+  };
+  const stateOf = (at = workspace): Record<string, any> | null => {
+    for (const folder of instanceFolders(at)) {
+      try { return JSON.parse(fs.readFileSync(join(folder, 'state.json'), 'utf8')); } catch { /* next */ }
+    }
+    return null;
+  };
+  const journalOf = (at = workspace): string[] => instanceFolders(at).flatMap((folder) => fs.readdirSync(folder).filter((name) => name !== 'state.json' && !name.endsWith('.tmp'))
+    .flatMap((boot) => { try { return fs.readFileSync(join(folder, boot, 'actions.jsonl'), 'utf8').split('\n').filter(Boolean); } catch { return []; } }));
+  const archives = (at = workspace) => { try { return fs.readdirSync(join(at, 'internal', 'seat-bindings-released')).filter((name) => name.endsWith('.json')); } catch { return []; } };
+  equal(runCli(['init', workspace, '--registry-root', registry], { cwd: root, env }).exit, 0, label + ': init');
+  return {
+    root, workspace, registry, home, config, save, run, runAsync, plain, boundSeat, boot, claimed,
+    /** Wait until the seat's claim holder has let it go (its agent ended), as the holder does on its own poll. */
+    untilFree: (seat: string, at = workspace) => { const until = Date.now() + 30000; while (Date.now() < until && claimed(seat, at) !== false) pause(200); return claimed(seat, at) === false; }, eventReads, recordsFolder, instanceFolders, stateOf, journalOf, archives, pause, startAgent,
+    /** As if the minute a crashed attempt waits had passed: its `observed.at` set back 61 seconds. */
+    ageObserved: (at = workspace) => {
+      // A KILLED PASS LEAVES THE LOCK IT HELD. A source run on Windows records no owner start time (locks.ts
+      // \`cheapOwnStart\`), so the ordinary acquisition reclaims a dead owner's lock only by its age, 30 minutes; the
+      // compiled program and Linux record the start and reclaim it at once. The fixture ages only such a lock, of a
+      // process that is gone, so the ordinary stale-owner rule takes it as it would on a reader's machine.
+      for (const folder of [join(at, 'internal', 'book-locks'), join(at, 'internal', 'postbox')]) {
+        for (const name of (() => { try { return fs.readdirSync(folder); } catch { return [] as string[]; } })()) {
+          if (!name.endsWith('.lock')) continue;
+          const file = join(folder, name);
+          const text = fs.readFileSync(file, 'utf8');
+          const pid = Number(/^pid=(\d+)$/m.exec(text)?.[1] ?? NaN);
+          if (/^start=/m.test(text) || !Number.isInteger(pid)) continue;
+          let alive = true;
+          try { process.kill(pid, 0); } catch (error) { alive = (error as NodeJS.ErrnoException).code === 'EPERM'; }
+          if (alive) continue;
+          const old = new Date(Date.now() - 31 * 60_000);
+          fs.utimesSync(file, old, old);
+        }
+      }
+      for (const folder of instanceFolders(at)) {
+        const file = join(folder, 'state.json');
+        if (!fs.existsSync(file)) continue;
+        const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (state.observed) state.observed.at -= 61_000;
+        fs.writeFileSync(file, JSON.stringify(state));
+      }
+    },
+    dispose: () => {
+      for (const pid of agents) { try { process.kill(pid); } catch { /* gone */ } }
+      // A claim holder notices its agent's end on its own poll and lets its files go: the removal waits for it, and a
+      // removal that still fails is named rather than hiding the section's own verdict.
+      const until = Date.now() + 30_000;
+      for (;;) {
+        try { fs.rmSync(root, { recursive: true, force: true }); return; } catch (error) {
+          if (Date.now() > until) { failures.push(`${label}: fixture not removed: ${(error as Error).message}`); return; }
+          pause(500);
+        }
+      }
+    },
+  };
+}
+
+/** Is this a run where a section can start the program from source with a preload? */
+function sourceRun(): boolean {
+  return KERNEL_COMMAND.length === 0 && !isCompiled();
+}
+
+async function section1100(): Promise<void> {
+  const boot = await import('../../src/boot.ts');
+  const { agentProcessAbsence, setProcessProbeForSelfTest } = await import('../../src/procstart.ts');
+  const areas = JSON.parse(readFileSync(join(PROGRAM_ROOT, 'docs', 'areas.json'), 'utf8')) as { areas: Record<string, string[]> };
+  check(['kernel/src/boot.ts', 'kernel/src/restartrecovery.ts'].every((file) => areas.areas['seats']?.includes(file)), '1100: the two new sources are in the seats area');
+  {
+    // A COMMAND INSIDE A GATE RUN, with no self-test probe, runs no pass: an ordinary fixture never reaches the real
+    // profile. This suite itself runs under the gate's lock token, as every source self-test does.
+    const rr = await import('../../src/restartrecovery.ts');
+    rr.setRestartRecoveryProbeForSelfTest(null);
+    const token = process.env['DESKPOST_GATE_LOCK'];
+    process.env['DESKPOST_GATE_LOCK'] = token || 'fixture-token';
+    try {
+      equal(rr.recoverAfterBoot(PROGRAM_ROOT, { notice: false, force: true }).reason, 'a command inside a Deskpost gate run', '1100: a gate run\'s command without a probe skips the pass');
+    } finally {
+      if (token === undefined) delete process.env['DESKPOST_GATE_LOCK']; else process.env['DESKPOST_GATE_LOCK'] = token;
+    }
+  }
+  const procstart = readFileSync(join(PROGRAM_ROOT, 'kernel', 'src', 'procstart.ts'), 'utf8');
+  check(!/function (windowsBootTimeMs|windowsBootEvents|predatesWindowsBoot)\b/.test(procstart), '1100: the boot proof has one home, boot.ts');
+  const B = Date.UTC(2026, 11, 11, 9, 29, 0);
+  let estimate: number | null = B + 2000;
+  let events: string | null = `<Events>${bootEventXml(B, 123456)}</Events>`;
+  try {
+    boot.setBootProbeForSelfTest({ windowsBootTimeMs: () => estimate, windowsBootEvents: () => events, linuxBootId: () => 'abcdefab-0000-4000-8000-00000000000a', linuxBootTimeMs: () => B, platform: () => 'win32' });
+    const read = boot.readWindowsBoot();
+    equal(read?.recordId, '123456', '1100: the boot event gives its record id');
+    equal(read && boot.windowsBootKey(read), '20261211T092900Z-r123456', '1100: the boot key is the start and record id, folder-safe');
+    equal(boot.currentBootKey(), '20261211T092900Z-r123456', '1100: the current key on Windows');
+    check(boot.predatesWindowsBoot(B - 60_000), '1100: a time safely before the boot passes');
+    check(!boot.predatesWindowsBoot(B + 60_000), '1100: a time after the boot fails');
+    check(!boot.predatesWindowsBoot(B - 500), '1100: a time within the one-second margin fails');
+    check(!boot.predatesWindowsBoot(NaN) && !boot.recordPredatesBoot(boot.utcTimestampMs('2026-12-11 09:00:00')), '1100: an invalid timestamp fails');
+    // A 30-second backward clock change after the boot: a binding written in the interval it exposes is not proven old.
+    events = `<Events>${clockEventXml(B - 30_000)}${bootEventXml(B, 123456)}</Events>`;
+    check(!boot.predatesWindowsBoot(B - 10_000), '1100: a binding in the interval a 30-second backward clock change exposes fails');
+    check(boot.predatesWindowsBoot(B - 40_000), '1100: a time before the earliest clock reading still passes');
+    events = '<Events></Events>';
+    check(boot.readWindowsBoot() === null && !boot.predatesWindowsBoot(B - 60_000) && boot.currentBootKey() === null, '1100: a missing boot event proves nothing');
+    events = `<Events><Event><System><EventID>12</EventID></System><EventData><Data Name='StartTime'>not a time</Data></EventData></Event></Events>`;
+    check(boot.readWindowsBoot() === null && !boot.predatesWindowsBoot(B - 60_000), '1100: a malformed boot event proves nothing');
+    events = `<Events>${bootEventXml(B + 10_000, 9)}</Events>`;
+    check(boot.readWindowsBoot() === null && !boot.predatesWindowsBoot(B - 60_000), '1100: a boot event ten seconds from the uptime proves nothing');
+    events = `<Events>${bootEventXml(B, null)}</Events>`;
+    const noRecord = boot.readWindowsBoot();
+    check(noRecord !== null && boot.windowsBootKey(noRecord) === null && boot.predatesWindowsBoot(B - 60_000), '1100: without a record id the per-timestamp proof stands and there is no boot key');
+    events = `<Events>${bootEventXml(B, 7)}</Events>`;
+    const first = boot.currentBootKey();
+    events = `<Events>${bootEventXml(B, 8)}</Events>`;
+    check(first !== null && boot.currentBootKey() !== null && first !== boot.currentBootKey(), '1100: two boots with different record ids are told apart');
+    // Linux: the boot id names the boot, btime only describes, and nothing authorizes clearing there.
+    boot.setBootProbeForSelfTest({ linuxBootId: () => 'abcdefab-0000-4000-8000-00000000000a', linuxBootTimeMs: () => B, platform: () => 'linux' });
+    equal(boot.currentBootKey(), 'abcdefab-0000-4000-8000-00000000000a', '1100: the Linux key is the boot id');
+    check(boot.recordPredatesBoot(B - 5000) && !boot.recordPredatesBoot(B + 5000) && !boot.recordPredatesBoot(B - 500), '1100: Linux describes a record by btime, with the same one-second margin');
+    // OPTION B (s281-r4): on Linux a lock's `start=` is a process start, ticks since boot spelled from 1970, and is never
+    // compared with the boot; a record with no start keeps its wall-clock `acquired=` judgement. Windows is unchanged.
+    const lockDir = fs.mkdtempSync(join(os.tmpdir(), 's281-r4-1100-'));
+    try {
+      const lockAt = (name: string, lines: string[]) => { const file = join(lockDir, name); fs.writeFileSync(file, lines.join('\n') + '\n'); return file; };
+      const linuxStart = '1970-01-01T00:00:48.9000000Z';
+      const earlier = new Date(B - 60_000).toISOString();
+      const alive = () => true;
+      const started = lockAt('started.lock', ['pid=4242', `start=${linuxStart}`, `acquired=${earlier}`]);
+      const startedGuard = lockAt('started.lock.recover', ['pid=4242', `start=${linuxStart}`, `acquired=${earlier}`]);
+      const acquiredOnly = lockAt('acquired.lock', ['pid=4242', `acquired=${earlier}`]);
+      check(!boot.lockBlocksFromBeforeBoot(started, alive), '1100: on Linux a lock\'s process start is never compared with the boot');
+      check(!boot.lockBlocksFromBeforeBoot(startedGuard, alive, { guard: true }), '1100: nor a recovery guard\'s');
+      check(boot.lockBlocksFromBeforeBoot(acquiredOnly, alive), '1100: a Linux lock with no start is still judged by its acquisition, a wall-clock time');
+      boot.setBootProbeForSelfTest({ windowsBootTimeMs: () => B + 2000, windowsBootEvents: () => `<Events>${bootEventXml(B, 9)}</Events>`, platform: () => 'win32' });
+      const windowsStarted = lockAt('windows.lock', ['pid=4242', `start=${earlier}`, `acquired=${earlier}`]);
+      check(boot.lockBlocksFromBeforeBoot(windowsStarted, alive), '1100: on Windows a lock\'s start is still judged by the boot');
+    } finally {
+      fs.rmSync(lockDir, { recursive: true, force: true });
+    }
+    boot.setBootProbeForSelfTest(null);
+    // THE EXISTING ROUTE: procstart's probe still reaches the moved proof, as section 143 sets it.
+    estimate = B + 2000;
+    events = `<Events>${bootEventXml(B, null)}</Events>`;
+    setProcessProbeForSelfTest({ identity: () => 'unreadable', listed: () => true, windowsBootTimeMs: () => estimate, windowsBootEvents: () => events });
+    if (process.platform === 'win32') {
+      equal(agentProcessAbsence(4242, new Date(B - 60_000).toISOString()), 'before-boot', '1100: the release proof through setProcessProbeForSelfTest');
+      equal(agentProcessAbsence(4242, new Date(B + 60_000).toISOString()), null, '1100: an agent from this boot stays protected');
+    }
+    setProcessProbeForSelfTest(null);
+    check(boot.windowsBootTimeMs() === null || process.platform === 'win32', '1100: no probe left behind');
+  } finally {
+    boot.setBootProbeForSelfTest(null);
+    setProcessProbeForSelfTest(null);
+  }
+}
+
+/** The files under a folder with their sha256, for "nothing in the Library changed". */
+function treeDigest(folder: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walk = (at: string) => {
+    let names: string[];
+    try { names = fs.readdirSync(at); } catch { return; }
+    for (const name of names) {
+      const file = join(at, name);
+      const stat = fs.lstatSync(file);
+      if (stat.isDirectory()) walk(file);
+      else out[file.slice(folder.length)] = createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    }
+  };
+  walk(folder);
+  return out;
+}
+
+async function section1101(): Promise<void> {
+  const rr = await import('../../src/restartrecovery.ts');
+  const { openShareNothing } = await import('../../src/seatclaim.ts');
+  const f = rrFixture('s281-1101-');
+  try {
+    // WHERE THE RECORDS LIVE: the account record's profile folder, whatever HOME or USERPROFILE say.
+    const saved = { HOME: process.env['HOME'], USERPROFILE: process.env['USERPROFILE'] };
+    try {
+      process.env['HOME'] = f.root;
+      process.env['USERPROFILE'] = f.root;
+      equal(rr.recoveryRecordsRoot(), join(fs.realpathSync.native(os.userInfo().homedir), '.library', 'restart-recovery'), '1101: the records root comes from the account record, not HOME or USERPROFILE');
+    } finally {
+      for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    const real = fs.realpathSync.native(f.workspace);
+    equal(rr.libraryKey(real), createHash('sha256').update(real).digest('hex'), '1101: the Library key is the sha256 of its real path, lower-case hexadecimal');
+    check(/^[0-9a-f]{64}$/.test(rr.libraryKey(real)), '1101: the key is a safe path component');
+
+    const { binding } = f.boundSeat('first', 'alpha');
+    const bindingBytes = fs.readFileSync(binding);
+    f.boot(5001);
+    // A RECORDS FOLDER INSIDE THE LIBRARY is refused, and nothing is cleared.
+    {
+      rr.setRestartRecoveryProbeForSelfTest({ home: join(f.workspace, 'internal') });
+      const outcome = rr.recoverAfterBoot(f.workspace, { notice: false, force: true });
+      equal(outcome.result, 'refused', '1101: a records folder inside the Library is refused');
+      check(fs.readFileSync(binding).equals(bindingBytes) && !fs.existsSync(join(f.workspace, 'internal', '.library')), '1101: the refusal cleared nothing and wrote no records');
+      rr.setRestartRecoveryProbeForSelfTest(null);
+    }
+    // A leftover pass.lock from before the boot does not block the pass.
+    fs.mkdirSync(f.recordsFolder(), { recursive: true });
+    fs.writeFileSync(join(f.recordsFolder(), 'pass.lock'), 'left by a process from before the boot\n');
+    // TWO COMMANDS, ONE ACCOUNT, DIFFERENT REGISTRIES AND USERPROFILE VALUES, RACING: one pass between them.
+    const other = join(f.root, 'other-profile');
+    fs.mkdirSync(other);
+    const [a, b] = await Promise.all([
+      f.runAsync(['seat', 'status', '--json']),
+      f.runAsync(['seat', 'status', '--json'], { USERPROFILE: other, HOME: other, LIBRARY_WORKSPACES: join(f.root, 'other-registry') }),
+    ]);
+    equal(a.exit + b.exit, 0, '1101: both racing commands succeed: ' + a.stderr + b.stderr);
+    const notices = [a.stderr, b.stderr].filter((text) => text.includes('Deskpost restart recovery')).length;
+    if (process.platform === 'win32') {
+      equal(notices, 1, '1101: one notice between the two racing commands');
+      equal(f.journalOf().filter((line) => line.includes('"intent"')).length, 1, '1101: one pass: one intent journalled');
+    }
+    equal(f.archives().length, 1, '1101: one archive');
+    check(!fs.existsSync(join(other, '.library')) && !fs.existsSync(join(f.root, '.library')), '1101: no records under the environment\'s profile folders');
+    const instances = f.instanceFolders();
+    equal(instances.length, 1, '1101: one Library instance folder below the path key');
+    equal(fs.readdirSync(f.recordsFolder()).sort().join(','), ['pass.lock', instances[0]!.split(/[\\/]/).pop()!].sort().join(','), '1101: only pass.lock beside the instance folders');
+    const bootFolders = fs.readdirSync(instances[0]!).filter((name) => name !== 'state.json');
+    equal(bootFolders.length, 1, '1101: one folder for the boot');
+    check(/^[0-9TZ-]+r5001$/.test(bootFolders[0]!) && ['actions.jsonl', 'report.json'].every((name) => fs.existsSync(join(instances[0]!, bootFolders[0]!, name))), '1101: the boot folder is Windows-safe and holds actions.jsonl and report.json');
+    // A COPY with the same marker at another path has its own pass and its own notice.
+    const copy = join(f.root, 'copy');
+    fs.cpSync(f.workspace, copy, { recursive: true });
+    fs.mkdirSync(join(copy, '.claude', 'seats', 'first'), { recursive: true });
+    fs.writeFileSync(join(copy, '.claude', 'seats', 'first', 'binding.json'), bindingBytes);
+    const copied = f.run(['seat', 'status', '--json'], {}, copy);
+    check(copied.stderr.includes('Deskpost restart recovery') && fs.existsSync(f.recordsFolder(copy)) && f.recordsFolder(copy) !== f.recordsFolder(), '1101: a copy at another path gets its own pass: ' + copied.stderr);
+    equal(f.run(['seat', 'status', '--json']).stderr, '', '1101: the original stays quiet');
+    // A KILLED HOLDER LEAVES NO LIVE EXCLUSION, and a waiter gives up after 20 seconds and does its own work. Windows only:
+    // Node on Linux opens the lock without exclusion (seatclaim.ts \`openShareNothing\`), and Linux never clears anyway.
+    if (process.platform !== 'win32') {
+      f.boot(5002, Date.now() + 10_000);
+      f.run(['seat', 'status', '--json']);
+    } else {
+    const holder = openShareNothing(join(f.recordsFolder(), 'pass.lock'));
+    let waited: { exit: number; stdout: string; stderr: string };
+    const started = Date.now();
+    try {
+      // A later boot, well clear of the first's estimate (two real boots are never seconds apart).
+      f.boot(5002, Date.now() + 10_000);
+      waited = f.run(['seat', 'status', '--json']);
+    } finally {
+      holder.close();
+    }
+    const seconds = (Date.now() - started) / 1000;
+    check(waited.exit === 0 && seconds >= 19 && seconds < 40, `1101: a waiter waits at most about 20 seconds, then does its own work (${seconds.toFixed(1)} s): ${waited.stderr} ${JSON.stringify(f.stateOf())} reads=${f.eventReads()}`);
+    check(f.stateOf()?.completed?.key?.endsWith('r5001'), '1101: the waiter recorded no completion for the boot it could not run');
+    f.config.faults = { 'holding-lock': 'kill' };
+    f.save();
+    const killed = f.run(['seat', 'status', '--json']);
+    check(killed.exit !== 0, '1101: the fixture killed the pass while it held the lock');
+    f.config.faults = {};
+    f.save();
+    const after = f.run(['seat', 'status', '--json']);
+    check(after.exit === 0 && f.stateOf()?.completed?.key?.endsWith('r5002'), '1101: after a killed holder the next command takes the lock and completes: ' + after.stderr);
+    }
+    // A REPLACEMENT LIBRARY AT THE SAME PATH IN THE SAME BOOT runs its own pass and never replays its predecessor's actions.
+    const g = rrFixture('s281-1101b-');
+    try {
+      g.boundSeat('first', 'alpha');
+      g.boundSeat('second', 'beta');
+      // The same marker, so the registry still names it, and a different root folder: another Library instance.
+      const replacement = join(g.root, 'replacement');
+      fs.cpSync(g.workspace, replacement, { recursive: true });
+      g.boot(6001);
+      g.config.faults = { 'after-staging': 'kill' };
+      g.save();
+      check(g.run(['seat', 'status', '--json']).exit !== 0, '1101: the first Library\'s pass was interrupted');
+      g.config.faults = {};
+      g.save();
+      const unfinished = g.journalOf().length;
+      fs.renameSync(g.workspace, join(g.root, 'aside'));
+      fs.renameSync(replacement, g.workspace);
+      const replaced = g.run(['seat', 'status', '--json']);
+      equal(replaced.exit, 0, '1101: the replacement runs: ' + replaced.stderr);
+      equal(g.instanceFolders().length, 2, '1101: the replacement has its own instance folder: ' + replaced.stderr + ' | ' + JSON.stringify(g.instanceFolders()));
+      const aside = join(g.root, 'aside', 'internal', 'seat-bindings-released');
+      check(fs.existsSync(aside) && fs.readdirSync(aside).some((name) => name.endsWith('.staging')), '1101: the predecessor\'s unfinished staging stays where it was, never replayed');
+      check(g.archives().length === 2 && g.archives().every((name) => name.includes('-restart-')), '1101: the replacement archived its own two bindings: ' + g.archives().join(', '));
+      check(g.instanceFolders().length === 2 && g.instanceFolders().every((folder) => fs.readdirSync(folder).length >= 2), '1101: each instance keeps its own state and boot folder');
+    } finally { g.dispose(); }
+    // A FIRST `library move` AFTER A PASS passes its source verification: the records are outside the Library.
+    // On Windows a move's destination goes under the drive's dev folder, as section 1197 places its own; elsewhere under
+    // the temporary folder, as rrFixture's own (a Linux runner may not create `/dev/scratch`).
+    const scratch = process.platform === 'win32' ? join(PROGRAM_ROOT.match(/^[A-Za-z]:[\\/]|^\//)?.[0] ?? '/', 'dev', 'scratch', 'deskpost') : os.tmpdir();
+    fs.mkdirSync(scratch, { recursive: true });
+    const moveRoot = fs.realpathSync(fs.mkdtempSync(join(scratch, 's281-1101-')));
+    try {
+      const destination = join(moveRoot, 'moved');
+      const preview = f.run(['library', 'move', destination, '--preflight', '--json']);
+      let plan: { plan_id?: string; blockers?: { kind: string }[] } = {};
+      try { plan = JSON.parse(preview.stdout); } catch { /* reported below */ }
+      const blockers = plan.blockers ?? [];
+      // THE MOVE'S SOURCE SCAN sees nothing of the pass: its records are outside the Library.
+      check(!preview.stdout.includes('restart-recovery') && blockers.every((blocker) => blocker.kind === 'process'), '1101: the move preview finds no file of the pass and no file blocker: ' + JSON.stringify(blockers.filter((blocker) => blocker.kind !== 'process')));
+      if (preview.exit === 0) {
+        const applied = f.run(['library', 'move', destination, '--user-confirmed', '--plan-id', String(plan.plan_id ?? ''), '--json']);
+        equal(applied.exit, 0, '1101: the first move after a pass passes its source verification: ' + applied.stderr.slice(0, 400));
+      } else {
+        // A MACHINE WITH ITS OWN PROGRAMS RUNNING (Orca, an assistant, an installed Deskpost) holds every move: the apply
+        // is proved where nothing holds it, as on the pull request's Linux check.
+        check(preview.exit === 3 && blockers.length > 0, '1101: the preview stopped only for running programs: ' + preview.stderr.slice(0, 300));
+      }
+    } finally { fs.rmSync(moveRoot, { recursive: true, force: true }); }
+  } finally { f.dispose(); }
+}
+
+async function section1102(): Promise<void> {
+  const f = rrFixture('s281-1102-');
+  try {
+    f.config.platform = 'linux';
+    f.save();
+    const { binding } = f.boundSeat('first', 'alpha');
+    const before = fs.readFileSync(binding);
+    // A WALL-CLOCK TIME STILL PREDATES (s281-r4): a Postbox check started before the restart is listed on every boot
+    // below, so each published report has something to say; a committed seat's agent start never is.
+    const postbox = join(f.workspace, 'internal', 'postbox');
+    fs.mkdirSync(postbox, { recursive: true });
+    fs.writeFileSync(join(postbox, 'state.json'), JSON.stringify({ session_check: { session: 'c0ffee00-0000-4000-8000-000000000001', started_utc: new Date(Date.now() - 60_000).toISOString() } }));
+    const noSeatListed = (left: { kind: string; name: string }[]) => !left.some((item) => item.kind === 'seat-binding' && (item.name === 'first' || item.name === 'second'));
+    const postboxListed = (left: { kind: string; name: string }[]) => left.some((item) => item.kind === 'postbox-check' && item.name === 'conversation c0ffee00-0000-4000-8000-000000000001');
+    f.boot(7001);
+    // A move barrier racing the report: nothing inside the Library changes, and no report is published.
+    const barrier = join(f.workspace, 'internal', 'maintenance-barrier.json');
+    fs.writeFileSync(barrier, JSON.stringify({ operation: 'library move', engaged_utc: new Date().toISOString(), reason: 'fixture', run_id: 'move-abc123-def456' }));
+    const tree = treeDigest(f.workspace);
+    const barred = f.run(['seat', 'status', '--json']);
+    check(barred.stderr.includes('maintenance barrier') && barred.stderr.includes('library move --rollback move-abc123-def456'), '1102: a barrier prints its remedy: ' + barred.stderr);
+    same(treeDigest(f.workspace), tree, '1102: a Linux pass under a barrier changes nothing inside the Library');
+    check(f.instanceFolders().every((folder) => !fs.readdirSync(folder).some((name) => fs.existsSync(join(folder, name, 'report.json')))), '1102: no report under a barrier');
+    fs.rmSync(barrier);
+    // KILLED BEFORE PUBLICATION: only its temporary file; the next command publishes.
+    f.config.faults = { 'before-publish': 'kill' };
+    f.save();
+    check(f.run(['seat', 'status', '--json']).exit !== 0, '1102: the first publisher was killed before publishing');
+    f.config.faults = {};
+    f.save();
+    const bootFolder = () => join(f.instanceFolders()[0]!, f.config.bootId!);
+    const temporaries = () => fs.readdirSync(bootFolder()).filter((name) => name.endsWith('.tmp'));
+    equal(temporaries().length, 1, '1102: the killed publisher left only its temporary file');
+    check(!fs.existsSync(join(bootFolder(), 'report.json')), '1102: and no report');
+    const abandoned = join(bootFolder(), temporaries()[0]!);
+    const old = new Date(Date.now() - 120_000);
+    fs.utimesSync(abandoned, old, old);
+    const fresh = join(bootFolder(), 'report.json.4242-abcdef01.tmp');
+    fs.writeFileSync(fresh, 'another publisher, still writing');
+    // TWO RACING COMMANDS: one complete report and one notice between them.
+    const [a, b] = await Promise.all([f.runAsync(['seat', 'status', '--json']), f.runAsync(['seat', 'status', '--json'])]);
+    equal([a.stderr, b.stderr].filter((text) => text.includes('Deskpost restart recovery')).length, 1, '1102: one notice between two racing commands');
+    const report = JSON.parse(fs.readFileSync(join(bootFolder(), 'report.json'), 'utf8')) as { complete: boolean; cleared: unknown[]; left: { kind: string; name: string }[] };
+    check(report.complete && report.cleared.length === 0 && noSeatListed(report.left) && postboxListed(report.left),
+      '1102: the report clears nothing and lists no committed seat (a Linux agent start is never compared with the boot), only the Postbox check: ' + JSON.stringify(report.left));
+    check(!fs.existsSync(abandoned) && fs.existsSync(fresh), '1102: only the abandoned temporary file older than a minute was removed');
+    check(fs.readFileSync(binding).equals(before), '1102: Linux archives nothing');
+    equal(f.run(['seat', 'status', '--json']).stderr, '', '1102: a later command is quiet');
+    // A BINDING THAT STATS BUT CANNOT BE READ (s281-r2): the file read itself throws, as a sharing or access error does.
+    // A second preload makes every read of that one file fail with EBUSY while its stat still succeeds.
+    const failing = join(f.root, 'unreadable-binding.mjs');
+    fs.writeFileSync(failing, `
+import { createRequire, syncBuiltinESMExports } from 'node:module';
+import { resolve } from 'node:path';
+const fs = createRequire(import.meta.url)('node:fs');
+const key = (file) => { const full = resolve(String(file)); return process.platform === 'win32' ? full.toLowerCase() : full; };
+const target = key(${JSON.stringify(binding)});
+const original = fs.readFileSync;
+fs.readFileSync = function (file, ...rest) {
+  if ((typeof file === 'string' || file instanceof URL) && key(file instanceof URL ? new URL(file).pathname : file) === target) {
+    throw Object.assign(new Error(\`EBUSY: resource busy or locked, open '\${String(file)}'\`), { code: 'EBUSY' });
+  }
+  return original.call(this, file, ...rest);
+};
+syncBuiltinESMExports();
+`);
+    const unreadableEnv = { NODE_OPTIONS: `--import ${pathToFileURL(failing).href}` };
+    f.boot(7002);
+    check(fs.statSync(binding).isFile(), '1102: the unreadable binding still stats');
+    const quietTree = treeDigest(f.workspace);
+    const blocked = f.run(['seat', 'status', '--json'], unreadableEnv);
+    check(!fs.existsSync(join(bootFolder(), 'report.json')), '1102: an unreadable binding publishes no report: ' + blocked.stderr);
+    check(blocked.stderr.includes('Recovery is not finished') && blocked.stderr.includes("seat 'first'") && blocked.stderr.includes('EBUSY') && blocked.stderr.includes('The next Deskpost command tries again'),
+      '1102: the notice says recovery is not finished and names the seat and the reason: ' + blocked.stderr);
+    same(treeDigest(f.workspace), quietTree, '1102: an unreadable binding leaves the Library tree unchanged');
+    check(fs.readFileSync(binding).equals(before), '1102: the unreadable binding is untouched');
+    const again = f.run(['seat', 'status', '--json'], unreadableEnv);
+    check(again.stderr.includes('Recovery is not finished') && !fs.existsSync(join(bootFolder(), 'report.json')), '1102: the next command runs the pass again and still publishes nothing');
+    const healed = f.run(['seat', 'status', '--json']);
+    const healedReport = JSON.parse(fs.readFileSync(join(bootFolder(), 'report.json'), 'utf8')) as { complete: boolean; left: { kind: string; name: string }[] };
+    check(healedReport.complete && noSeatListed(healedReport.left),
+      '1102: once readable, the next command publishes a complete report that lists no committed seat: ' + healed.stderr);
+    // A MALFORMED BINDING will not heal by waiting: a complete report lists it as left, with its reason.
+    fs.writeFileSync(binding, JSON.stringify({ state: 'committed', agent_start_utc: '2001-01-01T00:00:00Z' }) + '\n');
+    f.boot(7003);
+    const malformed = f.run(['seat', 'status', '--json']);
+    const malformedReport = JSON.parse(fs.readFileSync(join(bootFolder(), 'report.json'), 'utf8')) as { complete: boolean; left: { kind: string; name: string; detail: string }[] };
+    const listed = malformedReport.left.find((item) => item.kind === 'seat-binding' && item.name === 'first');
+    check(malformedReport.complete && listed !== undefined && listed.detail.includes('cannot be parsed') && listed.detail.includes("no 'agent_pid' field"),
+      '1102: a malformed binding is listed as left with its reason in a complete report: ' + JSON.stringify(malformedReport.left) + ' ' + malformed.stderr);
+    // A BOOT TIME THAT CANNOT BE READ: no report, and the next command with it readable publishes a complete report, which
+    // lists no committed seat (s281-r4: a Linux agent start is never compared with the boot).
+    fs.writeFileSync(binding, before);
+    f.boot(7004);
+    const bootMs = f.config.bootMs;
+    f.config.bootMs = null;
+    f.save();
+    const noBtime = f.run(['seat', 'status', '--json']);
+    check(!fs.existsSync(join(bootFolder(), 'report.json')) && noBtime.stderr.includes('Recovery is not finished') && noBtime.stderr.includes('boot time') && noBtime.stderr.includes("seat 'first'"),
+      '1102: an unreadable boot time publishes no report and says why: ' + noBtime.stderr);
+    f.config.bootMs = bootMs;
+    f.save();
+    f.run(['seat', 'status', '--json']);
+    const btimeReport = JSON.parse(fs.readFileSync(join(bootFolder(), 'report.json'), 'utf8')) as { complete: boolean; left: { kind: string; name: string }[] };
+    check(btimeReport.complete && noSeatListed(btimeReport.left), '1102: with the boot time readable the report is complete and lists no committed seat');
+    // OPTION B, THE REST (s281-r4). A SEAT BOUND AFTER THE BOOT, its start spelled as Linux records one (ticks since boot,
+    // from 1970), is not listed; a lock whose start is spelled so is not either; a lock with no start is still judged by
+    // its acquisition, a wall-clock time, and so is the Postbox check.
+    const bootedAt = f.boot(7005);
+    const second = f.boundSeat('second', 'beta').binding;
+    check(fs.existsSync(second), '1102: a seat bound after the boot');
+    const linuxStart = '1970-01-01T00:00:48.9000000Z';
+    for (const file of [binding, second].filter((item) => fs.existsSync(item))) {
+      const bound = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, '')) as Record<string, unknown>;
+      fs.writeFileSync(file, JSON.stringify({ ...bound, agent_start_utc: linuxStart }, null, 2) + '\n');
+    }
+    const locks = join(f.workspace, 'internal', 'book-locks');
+    fs.mkdirSync(locks, { recursive: true });
+    f.config.identities['4242'] = 'unreadable';
+    f.config.listed['4242'] = true;
+    f.save();
+    const earlier = new Date(bootedAt - 60_000).toISOString();
+    fs.writeFileSync(join(locks, 'started.lock'), `pid=4242\nstart=${linuxStart}\nacquired=${earlier}\n`);
+    fs.writeFileSync(join(locks, 'acquired.lock'), `pid=4242\nacquired=${earlier}\n`);
+    const current = f.run(['seat', 'status', '--json']);
+    const currentReport = JSON.parse(fs.readFileSync(join(bootFolder(), 'report.json'), 'utf8')) as { complete: boolean; left: { kind: string; name: string }[] };
+    check(currentReport.complete && noSeatListed(currentReport.left),
+      '1102: a seat bound after the boot, and one bound before, both with a Linux start, are not listed: ' + JSON.stringify(currentReport.left) + ' ' + current.stderr);
+    check(!currentReport.left.some((item) => item.name === 'internal/book-locks/started.lock'), '1102: a lock whose start is a Linux process start is not listed as from before the restart: ' + JSON.stringify(currentReport.left));
+    check(currentReport.left.some((item) => item.kind === 'lock' && item.name === 'internal/book-locks/acquired.lock') && postboxListed(currentReport.left),
+      '1102: a lock with no start, acquired before the restart, and the Postbox check are still listed (wall-clock times): ' + JSON.stringify(currentReport.left));
+  } finally { f.dispose(); }
+}
+
+/** A stand-in assistant: records its arguments and exits 0. Launched as `--command <node> -- <script>`. */
+function standInAssistant(root: string): { script: string; calls: string } {
+  const script = join(root, 'assistant.cjs'), calls = join(root, 'assistant-calls.txt');
+  fs.writeFileSync(script, `require('node:fs').appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2)) + '\\n');\n`);
+  return { script, calls };
+}
+
+/** A `claude` on PATH that records its arguments, for the menu's own launch. Returns the folder to put on PATH. */
+function claudeOnPath(root: string): { bin: string; calls: string } {
+  const bin = join(root, 'bin'), calls = join(root, 'claude-calls.txt');
+  fs.mkdirSync(bin, { recursive: true });
+  if (process.platform === 'win32') fs.writeFileSync(join(bin, 'claude.cmd'), `@echo off\r\necho %* >> "${calls}"\r\nexit /b 0\r\n`);
+  else fs.writeFileSync(join(bin, 'claude'), `#!/bin/sh\necho "$@" >> '${calls}'\nexit 0\n`, { mode: 0o755 });
+  return { bin, calls };
+}
+
+async function section1103(): Promise<void> {
+  const notice = (text: string) => text.includes('Deskpost restart recovery');
+  const quietAfter = (f: ReturnType<typeof rrFixture>, label: string, args: string[]) => {
+    const before = JSON.stringify(f.stateOf());
+    const reads = f.eventReads();
+    const again = f.run(args);
+    check(!notice(again.stderr) && f.eventReads() === reads && JSON.stringify(f.stateOf()) === before, `1103: ${label}: a second command on that boot does no pass`);
+  };
+  // EACH ENTRY POINT ON ITS OWN FIXTURE LIBRARY: the first ordinary command recovers before its first seat read.
+  {
+    const f = rrFixture('s281-1103-status-');
+    try {
+      f.boundSeat('first', 'alpha');
+      f.boot(8001);
+      const first = f.run(['seat', 'status', '--json']);
+      const seats = (JSON.parse(first.stdout || '{}').seats ?? []) as { seat: string; claim: string }[];
+      check(notice(first.stderr) && seats.find((row) => row.seat === 'first')?.claim === 'free', '1103: seat status recovers before its seat read: ' + first.stderr + first.stdout.slice(0, 300));
+      equal(f.eventReads(), 1, '1103: one recovery decision, one event read, for the command');
+      quietAfter(f, 'seat status', ['seat', 'status', '--json']);
+      // NO LIBRARY, OR A CONFLICTING ONE: no recovery. The conflict: the marker no longer matches the registry's line.
+      f.boot(8002, Date.now() + 60_000);
+      const marker = join(f.workspace, '.library', 'workspace.json');
+      const saved = fs.readFileSync(marker, 'utf8');
+      fs.writeFileSync(marker, JSON.stringify({ ...JSON.parse(saved), id: '00000000-0000-4000-8000-000000000000' }));
+      const conflict = f.run(['seat', 'status', '--json']);
+      fs.writeFileSync(marker, saved);
+      check(conflict.exit !== 0 && !notice(conflict.stderr) && f.stateOf()?.completed?.key?.endsWith('r8001'), '1103: a conflicting selection runs no recovery: ' + conflict.stderr.slice(0, 300));
+      const elsewhere = join(f.root, 'not-a-library');
+      fs.mkdirSync(elsewhere);
+      const folder = f.run(['seat', 'status', '--json'], {}, elsewhere);
+      check(!notice(folder.stderr) && !fs.existsSync(f.recordsFolder(elsewhere)), '1103: a folder that is not a Library runs no recovery');
+      const nothing = f.run(['seat', 'status', '--json'], { LIBRARY_WORKSPACE: '' }, null);
+      check(!notice(nothing.stderr) && f.stateOf()?.completed?.key?.endsWith('r8001'), '1103: no selected Library runs no recovery');
+    } finally { f.dispose(); }
+  }
+  {
+    const f = rrFixture('s281-1103-start-');
+    try {
+      f.boundSeat('first', 'alpha');
+      const assistant = standInAssistant(f.root);
+      f.boot(8101);
+      const started = f.run(['seat', 'start', 'first', '--workspace', f.workspace, '--command', process.execPath, '--', assistant.script], {}, null);
+      check(started.exit === 0 && notice(started.stderr) && fs.existsSync(assistant.calls), '1103: seat start recovers first, then opens the seat: ' + started.stderr.slice(0, 600));
+      quietAfter(f, 'seat start', ['seat', 'status', '--json']);
+    } finally { f.dispose(); }
+  }
+  {
+    const f = rrFixture('s281-1103-menu-');
+    try {
+      f.boundSeat('first', 'alpha');
+      f.boot(8201);
+      // The non-interactive menu reads seats through menuRows without runMenu: recovery runs before that read too.
+      const lines = f.run(['menu']);
+      const line = lines.stdout.split('\n').find((text) => text.includes('first')) ?? '';
+      check(notice(lines.stderr) && line !== '' && !/stale|not running|orphan/i.test(line), '1103: the plain menu recovers before its seat lines: ' + line + ' | ' + lines.stderr.slice(0, 300));
+      quietAfter(f, 'plain menu', ['menu']);
+    } finally { f.dispose(); }
+  }
+  {
+    const f = rrFixture('s281-1103-script-');
+    try {
+      f.boundSeat('first', 'alpha');
+      f.boot(8301);
+      const script = join(f.root, 'answers.txt');
+      fs.writeFileSync(script, 'q\n');
+      const menu = f.run(['menu', '--script', script, '--width', '200']);
+      const line = menu.stdout.split('\n').find((text) => /\bfirst\b/.test(text) && /^\s*1\./.test(text)) ?? '';
+      check(notice(menu.stderr) && line !== '' && !/stale|not running|orphan/i.test(line), '1103: the menu recovers after its Library selection and before its rows: ' + line + ' | ' + menu.stderr.slice(0, 300));
+      quietAfter(f, 'menu', ['menu', '--script', script, '--width', '200']);
+    } finally { f.dispose(); }
+  }
+  {
+    const f = rrFixture('s281-1103-doctor-');
+    try {
+      f.boundSeat('first', 'alpha');
+      f.boot(8401);
+      const doctor = f.run(['doctor', '--json']);
+      const row = ((JSON.parse(doctor.stdout || '{}').library_checks ?? []) as { check: string; detail: string }[]).find((item) => item.check === 'restart.recovery');
+      check(notice(doctor.stderr) && (row?.detail ?? '').includes('Seat first'), '1103: doctor recovers at its resolution and reports it: ' + JSON.stringify(row));
+      quietAfter(f, 'doctor', ['doctor', '--json']);
+      // DOCTOR --served-by: each served Library resolved on its own, each with its own pass.
+      const g = rrFixture('s281-1103-served-');
+      try {
+        g.boundSeat('first', 'alpha');
+        const install = join(f.root, 'install');
+        const binary = join(install, 'current', 'bin', 'library.exe').replace(/\\/g, '/');
+        const secondLibrary = join(f.root, 'second');
+        equal(runCli(['init', secondLibrary, '--registry-root', f.registry], { cwd: f.root, env: { LIBRARY_WORKSPACES: f.registry } }).exit, 0, '1103: second served Library');
+        fs.cpSync(join(g.workspace, '.claude', 'seats'), join(secondLibrary, '.claude', 'seats'), { recursive: true });
+        for (const library of [f.workspace, secondLibrary]) {
+          fs.writeFileSync(join(library, '.mcp.json'), JSON.stringify({ mcpServers: { 'validated-book-reader': { command: binary, args: ['mcp', 'serve'] } } }, null, 2));
+        }
+        // A third boot, well after: every Library was made before it.
+        f.boundSeat('third', 'gamma');
+        f.boot(8402);
+        const served = f.run(['doctor', '--served-by', install, '--registry-root', f.registry, '--json'], {}, null);
+        const libraries = (JSON.parse(served.stdout || '{}').libraries ?? []) as { workspace: string; checks: { check: string; detail: string }[] }[];
+        const recovered = libraries.filter((library) => (library.checks.find((item) => item.check === 'restart.recovery')?.detail ?? '').includes('Cleared'));
+        equal(recovered.length, 2, '1103: doctor --served-by ran one pass per served Library: ' + served.stderr.slice(0, 400));
+        check(fs.existsSync(f.recordsFolder(secondLibrary)) && f.recordsFolder(secondLibrary) !== f.recordsFolder(), '1103: each served Library has its own records');
+      } finally { g.dispose(); }
+    } finally { f.dispose(); }
+  }
+  // THE HOOK AND ITS RESUMED `seat enter` CHILD SKIP THE PASS and leave the first ordinary command eligible.
+  {
+    const f = rrFixture('s281-1103-hook-');
+    try {
+      f.boundSeat('first', 'alpha');
+      const session = '3c2b1a0f-4d5e-4f60-8a7b-9c0d1e2f3a4b';
+      const resumer = f.boundSeat('resumer', 'beta', f.workspace, session);
+      f.config.identities[String(resumer.agent)] = null;
+      f.save();
+      f.boot(8501);
+      const agent = f.startAgent();
+      const hook = f.run(['hook', 'seat-start', '--agent-pid', String(agent), '--deadline-seconds', '10'], { CLAUDE_PID: String(agent) }, f.workspace,
+        JSON.stringify({ hook_event_name: 'SessionStart', source: 'resume', session_id: session }));
+      check(hook.stdout.includes("re-bound to the seat it last held, 'resumer'"), '1103: the fixture resume re-bound through the seat enter child: ' + hook.stdout.slice(0, 500) + hook.stderr.slice(0, 300));
+      check(!fs.existsSync(f.recordsFolder()) && f.eventReads() === 0, '1103: the hook and its resumed seat enter child ran no pass');
+      const ordinary = f.run(['seat', 'status', '--json']);
+      check(notice(ordinary.stderr) && f.stateOf()?.completed?.key?.endsWith('r8501'), '1103: the first ordinary command after the hook recovers: ' + ordinary.stderr.slice(0, 300));
+      try { process.kill(agent); } catch { /* gone */ }
+      check(f.untilFree('resumer'), '1103: the resumed seat is let go when its agent ends');
+    } finally { f.dispose(); }
+  }
+  // BOOT DETECTION: no state is a new boot; later commands read no event and write no state; each real boot is noticed.
+  {
+    const f = rrFixture('s281-1103-boots-');
+    try {
+      const B = f.boot(8601);
+      const status = () => f.run(['seat', 'status', '--json']);
+      status();
+      check(f.stateOf()?.completed?.key?.endsWith('r8601') && f.eventReads() === 1, '1103: no state is a new boot: one pass');
+      const reads = f.eventReads(), state = JSON.stringify(f.stateOf());
+      for (let n = 0; n < 3; n += 1) status();
+      check(f.eventReads() === reads && JSON.stringify(f.stateOf()) === state, '1103: several later commands do no event read or state write');
+      // A CLOCK CHANGE WITHIN THE BOOT: one event read and one write, then quiet.
+      f.config.bootMs = B + 4000;
+      f.save();
+      status();
+      check(f.eventReads() === reads + 1 && f.stateOf()?.completed?.key?.endsWith('r8601') && f.stateOf()?.completed?.estimate === B + 4000, '1103: a clock change within the boot rewrites the estimate once');
+      status();
+      equal(f.eventReads(), reads + 1, '1103: then quiet again');
+      // TWO BOOTS TWO MINUTES APART, then 25 SECONDS APART: two passes each.
+      f.boot(8602, B + 120_000);
+      status();
+      check(f.stateOf()?.completed?.key?.endsWith('r8602'), '1103: a boot two minutes later is a new pass');
+      f.boot(8603, B + 145_000);
+      status();
+      check(f.stateOf()?.completed?.key?.endsWith('r8603'), '1103: a boot 25 seconds after that, at a higher uptime, is a new pass');
+      // A BACKWARD CLOCK CHANGE ACROSS A REBOOT: one new pass, then quiet.
+      f.boot(8604, B + 60_000);
+      status();
+      check(f.stateOf()?.completed?.key?.endsWith('r8604'), '1103: a backward clock change across a reboot is one new pass');
+      // That fixture boot lies ahead of the real clock, so its completion reads earlier than the boot: one settle.
+      status();
+      const settled = f.eventReads();
+      status();
+      status();
+      equal(f.eventReads(), settled, '1103: and then quiet');
+      // AN UNPROVABLE BOOT clears nothing, says why, keeps the previous completion, and retries at most once a minute.
+      f.config.bootMs = B + 400_000;
+      f.config.events = null;
+      f.save();
+      const unprovable = status();
+      check(unprovable.stderr.includes('could not be established') && unprovable.stderr.includes('Nothing was cleared'), '1103: an unprovable boot explains why: ' + unprovable.stderr);
+      check(unprovable.stderr.trimEnd().endsWith('This can happen once the computer has been on for about a week. Deskpost keeps checking, and the next restart settles it.'), '1103: first notice gives the restart guidance');
+      check(f.stateOf()?.completed?.key?.endsWith('r8604') && f.stateOf()?.observed?.key === null, '1103: the previous completion is kept');
+      const waiting = f.eventReads();
+      status();
+      equal(f.eventReads(), waiting, '1103: an unchanged retry waits for the minute');
+      const stateFile = join(f.instanceFolders()[0]!, 'state.json');
+      const due = (edit?: (state: Record<string, any>) => void) => {
+        const saved = f.stateOf()!;
+        saved.observed.at -= 61_000;
+        edit?.(saved);
+        fs.writeFileSync(stateFile, JSON.stringify(saved));
+        return saved.observed.at;
+      };
+      const previousAttempt = due();
+      const silent = status();
+      equal(f.eventReads(), waiting + 1, '1103: the next due command still reads the events');
+      check(f.stateOf()?.observed?.at > previousAttempt, '1103: the silent attempt is still recorded');
+      equal(silent.stderr, '', '1103: the same boot stays silent on the next due attempt');
+      equal(silent.exit, unprovable.exit, '1103: notice suppression does not change the exit code');
+      equal(silent.stdout, unprovable.stdout, '1103: notice suppression does not change the command output');
+      due(saved => { if (saved.unestablished_notice) saved.unestablished_notice.at -= 24 * 3600_000; });
+      check(status().stderr.includes('could not be established'), '1103: the same boot is reported again after a day');
+      f.config.bootMs = B + 431_000;
+      f.save();
+      due();
+      check(status().stderr.includes('could not be established'), '1103: a changed estimate is reported on its first due attempt');
+      due(saved => { delete saved.unestablished_notice; });
+      check(status().stderr.includes('could not be established'), '1103: a state file written before the notice field is migrated on its next notice');
+      due();
+      equal(status().stderr, '', '1103: a migrated state file is quiet after the first notice');
+
+      const { binding } = f.boundSeat('first', 'alpha');
+      due();
+      f.boot(8605, B + 431_000);
+      status();
+      check(f.stateOf()?.completed?.key?.endsWith('r8605') && !fs.existsSync(binding), '1103: the first due readable boot completes and archives the older binding within the notice window');
+    } finally { f.dispose(); }
+  }
+  // A MAINTENANCE BARRIER: the remedy, no records; the first command after it lifts recovers.
+  {
+    const f = rrFixture('s281-1103-barrier-');
+    try {
+      const { binding } = f.boundSeat('first', 'alpha');
+      f.boot(8701);
+      const barrier = join(f.workspace, 'internal', 'maintenance-barrier.json');
+      fs.writeFileSync(barrier, JSON.stringify({ operation: 'library move', engaged_utc: new Date().toISOString(), reason: 'fixture', run_id: 'move-abc123-def456' }));
+      const barred = f.run(['seat', 'status', '--json']);
+      check(barred.stderr.includes('maintenance barrier') && barred.stderr.includes('--rollback move-abc123-def456') && !fs.existsSync(f.recordsFolder()) && fs.existsSync(binding), '1103: a barrier at entry prints its remedy and leaves no pass records: ' + barred.stderr.slice(0, 400));
+      fs.rmSync(barrier);
+      const lifted = f.run(['seat', 'status', '--json']);
+      check(notice(lifted.stderr) && !fs.existsSync(binding), '1103: the first command after the barrier lifts recovers');
+    } finally { f.dispose(); }
+  }
+  // THE ROOT REVALIDATED AFTER WAITING: renamed aside, or replaced, while the command waited for the pass lock. Windows
+  // only, for the same reason as section 1101's waiter: this process holds the lock share-nothing.
+  if (process.platform === 'win32') {
+    const { openShareNothing } = await import('../../src/seatclaim.ts');
+    for (const how of ['renamed aside', 'replaced'] as const) {
+      const f = rrFixture('s281-1103-root-');
+      try {
+        f.boundSeat('first', 'alpha');
+        const twin = join(f.root, 'twin');
+        if (how === 'replaced') fs.cpSync(f.workspace, twin, { recursive: true });
+        f.boot(8801);
+        fs.mkdirSync(f.recordsFolder(), { recursive: true });
+        const holder = openShareNothing(join(f.recordsFolder(), 'pass.lock'));
+        const waiting = f.runAsync(['seat', 'status', '--json']);
+        f.pause(3000);
+        fs.renameSync(f.workspace, join(f.root, 'aside'));
+        if (how === 'replaced') fs.renameSync(twin, f.workspace);
+        holder.close();
+        const result = await waiting;
+        check(result.stderr.includes(how === 'replaced' ? 'was replaced by a different Library' : 'is no longer there'), `1103: a root ${how} while the command waited is refused with its reason: ${result.stderr.slice(0, 400)}`);
+        check(!f.stateOf()?.completed, `1103: a root ${how} publishes no completion`);
+        check(fs.existsSync(join(f.root, 'aside', '.claude', 'seats', 'first', 'binding.json')), `1103: a root ${how}: nothing in the Library was changed`);
+      } finally { f.dispose(); }
+    }
+  }
+}
+
+/** A seat's claim from `seat status --json` (`free`, `held` or `orphaned`). */
+function claimOf(f: ReturnType<typeof rrFixture>, seat: string, at?: string): string {
+  try {
+    return String(((JSON.parse(f.run(['seat', 'status', '--json'], {}, at ?? f.workspace).stdout).seats ?? []) as { seat: string; claim: string }[]).find((row) => row.seat === seat)?.claim ?? '');
+  } catch {
+    return '';
+  }
+}
+
+async function section1104(): Promise<void> {
+  const f = rrFixture('s281-1104-');
+  try {
+    const session = '5a1d2c3b-5e4f-4a60-9b7c-8d9e0f1a2b3c';
+    // REWRITTEN ON ITS OWN TURN, after the pass chose it and before it takes the lock (the 'before-lock:changed' fault).
+    const changed = f.boundSeat('changed', 'gamma').binding;
+    // THE INCIDENT: a committed binding whose agent process number a protected process now holds (unreadable).
+    const { binding } = f.boundSeat('first', 'alpha', f.workspace, session);
+    const deskFiles = ['.open-books', '.open-projects'].map((name) => join(f.workspace, '.claude', 'seats', 'first', name));
+    const deskBefore = deskFiles.map((file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null));
+    const lettersBefore = treeDigest(join(f.workspace, 'shelf', 'letters'));
+    // The cases left in place, each with its reason.
+    const live = f.startAgent();
+    {
+      const args = ['seat', 'enter', 'held', '--create', '--project', 'beta', '--agent-pid', String(live), '--deadline-seconds', '10'];
+      equal(f.plain(['hub', 'new', 'beta', '--title', 'beta']).exit, 0, '1104: hub beta');
+      const plan = JSON.parse(f.plain([...args, '--preflight'], { CLAUDE_PID: String(live) }).stdout || '{}').plan_id;
+      equal(f.plain([...args, '--plan-id', String(plan)], { CLAUDE_PID: String(live) }).exit, 0, '1104: a seat held by a live session');
+    }
+    const reborn = f.boundSeat('reborn', 'delta').binding;
+    fs.writeFileSync(reborn, JSON.stringify({ ...JSON.parse(fs.readFileSync(reborn, 'utf8').replace(/^﻿/, '')), seat_id: '0123456789abcdef0123456789abcdef' }, null, 2));
+    const renaming = f.boundSeat('renaming', 'epsilon');
+    const registry = JSON.parse(fs.readFileSync(join(f.workspace, '.claude', 'seats', '_registry.json'), 'utf8').replace(/^﻿/, '')) as { seats: { seat: string; seat_id: string }[] };
+    const renamingId = registry.seats.find((row) => row.seat === 'renaming')!.seat_id;
+    fs.mkdirSync(join(f.workspace, 'internal', 'seat-rename-journals'), { recursive: true });
+    fs.writeFileSync(join(f.workspace, 'internal', 'seat-rename-journals', `${renamingId}.json`), JSON.stringify({ old: 'renaming', new: 'renamed', state: 'in-progress' }));
+    const noIdentity = f.boundSeat('noid', 'iota').binding;
+    const { seat_id: _id, ...withoutId } = JSON.parse(fs.readFileSync(noIdentity, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
+    void _id;
+    fs.writeFileSync(noIdentity, JSON.stringify(withoutId, null, 2));
+    const pending = f.boundSeat('pending', 'zeta').binding;
+    fs.writeFileSync(pending, JSON.stringify({ ...JSON.parse(fs.readFileSync(pending, 'utf8').replace(/^﻿/, '')), state: 'pending' }, null, 2));
+    const unprovable = f.boundSeat('unprovable', 'eta').binding;
+    const { agent_start_utc: _dropped, ...noStart } = JSON.parse(fs.readFileSync(unprovable, 'utf8').replace(/^﻿/, '')) as Record<string, unknown>;
+    void _dropped;
+    fs.writeFileSync(unprovable, JSON.stringify(noStart, null, 2));
+    const keptBytes = new Map([changed, reborn, renaming.binding, pending, unprovable, noIdentity].map((file) => [file, fs.readFileSync(file)]));
+    const bootedAt = f.boot(9001);
+    // After the boot: a seat bound since, which is current (its agent starts more than a second after the boot).
+    f.pause(2600);
+    const after = f.boundSeat('after', 'theta').binding;
+    // THE PASS IS THE WINDOWS ONE ON EVERY HOST, so `after`'s start is spelled as Windows records one, three seconds
+    // after the simulated boot. A Linux host's own spelling (ticks since boot, from 1970) would predate it.
+    if (fs.existsSync(after)) {
+      const bound = JSON.parse(fs.readFileSync(after, 'utf8').replace(/^﻿/, '')) as Record<string, unknown>;
+      fs.writeFileSync(after, JSON.stringify({ ...bound, agent_start_utc: new Date(bootedAt + 3000).toISOString().replace('Z', '0000Z') }, null, 2));
+    }
+    const afterBytes = fs.existsSync(after) ? fs.readFileSync(after) : Buffer.alloc(0);
+    check(afterBytes.length > 0, '1104: a seat bound after the boot');
+    // The binding of `changed` is rewritten after the pass chose it and before its lock: on its own turn only, so the
+    // rewrite never lands before its bytes are captured, whatever order the registry lists seats in.
+    const rewritten = JSON.stringify({ ...JSON.parse(fs.readFileSync(changed, 'utf8').replace(/^﻿/, '')), session_id: '6b2e3d4c-6f50-4b71-ac8d-9e0f1a2b3c4d' }, null, 2);
+    f.config.faults = { 'before-lock:changed': [changed, rewritten] };
+    f.save();
+    const status = f.run(['seat', 'status', '--json']);
+    f.config.faults = {};
+    f.save();
+    const seats = (JSON.parse(status.stdout || '{}').seats ?? []) as { seat: string; claim: string }[];
+    equal(seats.find((row) => row.seat === 'first')?.claim, 'free', '1104: seat status reads the incident seat free after recovery: ' + status.stderr.slice(0, 600));
+    check(!fs.existsSync(binding) && f.archives().filter((name) => name.startsWith('first-restart-')).length === 1, '1104: the binding is archived once');
+    const reasons: [string, RegExp][] = [
+      ['held', /a live session holds the seat/], ['changed', /changed while the pass ran/], ['reborn', /retired and made again/],
+      ['renaming', /rename of this seat is in progress/], ['pending', /provisional/], ['noid', /names no seat identity/], ['unprovable', /no readable agent start time/], ['after', /started after the restart/],
+    ];
+    for (const [seat, reason] of reasons) {
+      const line = status.stderr.split('\n').find((text) => text.includes(`Seat ${seat}:`)) ?? '';
+      check(reason.test(line), `1104: ${seat} stays in place with its reason listed: ${line || status.stderr.slice(0, 900)}`);
+    }
+    check([...keptBytes].every(([file, bytes]) => !fs.existsSync(file) ? false : file === changed ? fs.readFileSync(file, 'utf8') === rewritten : fs.readFileSync(file).equals(bytes)) && fs.existsSync(after) && fs.readFileSync(after).equals(afterBytes) && fs.existsSync(join(f.workspace, '.claude', 'seats', 'held', 'binding.json')), '1104: every left binding is untouched');
+    same(deskFiles.map((file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null)), deskBefore, '1104: the Desk is untouched');
+    same(treeDigest(join(f.workspace, 'shelf', 'letters')), lettersBefore, '1104: the letters are untouched');
+    // SEAT START AND THE MENU OPEN THE SEAT, with no release and no hand edit; the menu still offers the conversation.
+    const assistant = standInAssistant(f.root);
+    const started = f.run(['seat', 'start', 'first', '--workspace', f.workspace, '--command', process.execPath, '--', assistant.script], {}, null);
+    check(started.exit === 0 && fs.existsSync(assistant.calls), '1104: seat start opens the recovered seat: ' + started.stderr.slice(0, 400));
+    check(f.untilFree('first'), '1104: the launched stand-in ended');
+    const onPath = claudeOnPath(f.root);
+    const pathValue = [onPath.bin, process.env['PATH'] ?? process.env['Path'] ?? ''].join(process.platform === 'win32' ? ';' : ':');
+    const withClaude = { PATH: pathValue, Path: pathValue };
+    const script = join(f.root, 'answers.txt');
+    fs.writeFileSync(script, 'q\n');
+    const listing = f.run(['menu', '--script', script, '--width', '200'], withClaude).stdout;
+    const index = /^\s*(\d+)\. first\b/m.exec(listing)?.[1] ?? '';
+    check(index !== '', '1104: the menu lists the recovered seat: ' + listing.slice(-600));
+    fs.writeFileSync(script, `${index}\n`);
+    const menu = f.run(['menu', '--script', script, '--width', '200'], withClaude);
+    check(fs.existsSync(onPath.calls) && fs.readFileSync(onPath.calls, 'utf8').includes(session), '1104: the menu still offers the saved conversation and resumes it: ' + menu.stdout.slice(-600) + menu.stderr.slice(0, 300));
+    try { process.kill(live); } catch { /* gone */ }
+    check(f.untilFree('held'), '1104: the live fixture seat let go');
+  } finally { f.dispose(); }
+  // A BINDING OF BYTES THAT ARE NOT UTF-8 is left and named, and a seat registered after it is still recovered. (The
+  // command's own seat reads then refuse that binding, as they always have; only the pass is judged here.)
+  {
+    const h = rrFixture('s281-1104c-');
+    try {
+      const garbled = h.boundSeat('garbled', 'alpha').binding;
+      // A MALFORMED BINDING whose own value reads like a read failure is still a malformed record, never a reason to stop.
+      const misleading = h.boundSeat('misleading', 'gamma').binding;
+      // NAMED TO SORT LAST: the registry lists seats alphabetically, so every malformed binding is met before this one.
+      const eligible = h.boundSeat('zz-eligible', 'beta').binding;
+      fs.writeFileSync(garbled, Buffer.from([0x7b, 0x22, 0xff, 0xfe, 0x22, 0x7d]));
+      fs.writeFileSync(misleading, JSON.stringify({ agent_pid: 123, state: 'file could not be read: broken' }));
+      // And one whose value cannot even be turned into text.
+      const hostile = h.boundSeat('hostile', 'delta').binding;
+      fs.writeFileSync(hostile, '{"agent_pid":1,"state":{"toString":null}}');
+      h.boot(9151);
+      const ran = h.run(['seat', 'status', '--json']);
+      check(/Seat garbled: .*cannot be parsed/.test(ran.stderr) && fs.existsSync(garbled), '1104: a binding that is not UTF-8 is left and named: ' + ran.stderr.slice(0, 400));
+      check(/Seat misleading: .*cannot be parsed/.test(ran.stderr) && fs.existsSync(misleading), '1104: a malformed binding is left and named whatever its values say');
+      check(/Seat hostile: .*cannot be parsed/.test(ran.stderr) && fs.existsSync(hostile), '1104: a binding whose value cannot be read as text is left and named');
+      check(!fs.existsSync(eligible) && h.archives().some((name) => name.startsWith('zz-eligible-restart-')) && h.stateOf()?.completed?.key?.endsWith('r9151') === true, '1104: the seat after it is still recovered and the pass completes');
+    } finally { h.dispose(); }
+  }
+  // THE MANUAL RELEASE AND THE PASS ON COPIES OF ONE PRE-BOOT FIXTURE archive the same bytes and keep the same records.
+  const g = rrFixture('s281-1104b-');
+  try {
+    const session = '7c3f4e5d-7061-4c82-bd9e-0f1a2b3c4d5e';
+    g.boundSeat('first', 'alpha', g.workspace, session, true);
+    const manual = join(g.root, 'manual');
+    fs.cpSync(g.workspace, manual, { recursive: true });
+    const B = g.boot(9101);
+    // The manual copy: `seat release`'s preview and plan id, called in process, where no recovery runs (it is switched on
+    // only at the program's entry point), with the same boot facts through the same probe.
+    const { setProcessProbeForSelfTest } = await import('../../src/procstart.ts');
+    const { seatRelease } = await import('../../src/seat.ts');
+    const savedRegistry = process.env['LIBRARY_WORKSPACES'];
+    let manualResult: Record<string, unknown> | null = null;
+    try {
+      process.env['LIBRARY_WORKSPACES'] = g.registry;
+      setProcessProbeForSelfTest({ identity: (pid) => g.config.identities[String(pid)], listed: (pid) => g.config.listed[String(pid)], windowsBootTimeMs: () => B, windowsBootEvents: () => g.config.events });
+      if (process.platform === 'win32') {
+        const preview = seatRelease(['first', '--preflight', '--workspace', manual]) as Record<string, unknown>;
+        manualResult = seatRelease(['first', '--plan-id', String(preview['plan_id']), '--workspace', manual]) as Record<string, unknown>;
+      }
+    } finally {
+      setProcessProbeForSelfTest(null);
+      if (savedRegistry === undefined) delete process.env['LIBRARY_WORKSPACES']; else process.env['LIBRARY_WORKSPACES'] = savedRegistry;
+    }
+    g.run(['seat', 'status', '--json']);
+    if (process.platform === 'win32') {
+      const manualArchive = String(manualResult?.['archived_to'] ?? '');
+      const autoArchive = join(g.workspace, 'internal', 'seat-bindings-released', g.archives()[0] ?? 'none');
+      check(fs.existsSync(manualArchive) && fs.existsSync(autoArchive) && fs.readFileSync(manualArchive).equals(fs.readFileSync(autoArchive)), '1104: the manual release and the pass archive the same bytes');
+      check(/first-\d{8}-\d{6}(?:-\d+)?\.json$/.test(manualArchive) && /first-restart-[0-9TZ]+-r9101\.json$/.test(autoArchive), '1104: each route keeps its own destination naming rule');
+      const activity = (at: string) => JSON.parse(fs.readFileSync(join(at, '.claude', 'seats', 'first', 'activity.json'), 'utf8').replace(/^﻿/, '')) as { session_id?: string };
+      const conversations = (at: string) => fs.existsSync(join(at, '.claude', 'seats', 'first', 'conversations.json')) ? (JSON.parse(fs.readFileSync(join(at, '.claude', 'seats', 'first', 'conversations.json'), 'utf8').replace(/^﻿/, '')) as { conversations?: { session_id: string }[] }).conversations?.map((row) => row.session_id) : null;
+      check(activity(manual).session_id === session && activity(g.workspace).session_id === session, '1104: both routes keep the legacy seat\'s only conversation locator');
+      same(conversations(g.workspace), conversations(manual), '1104: both routes keep the same conversations record');
+      check(!fs.existsSync(join(manual, '.claude', 'seats', 'first', 'binding.json')) && !fs.existsSync(join(g.workspace, '.claude', 'seats', 'first', 'binding.json')), '1104: both routes leave the seat free');
+    }
+  } finally { g.dispose(); }
+}
+
+async function section1105(): Promise<void> {
+  const { seatConversationRecord } = await import('../../src/conversation.ts');
+  const { writeSeatActivity } = await import('../../src/seatclaim.ts');
+  /** A conversation id the program accepts: a version-4 UUID made from the words. */
+  const conversation = (words: string) => {
+    const hex = createHash('sha256').update(words).digest('hex');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+  };
+  let id = 9200;
+  /** One case on its own fixture Library: its seats, one boot, the pass killed at `point`, then `between`, then a retry. */
+  const killedCase = async (label: string, seats: { seat: string; legacy?: boolean }[], point: string, retryWith: 'status' | 'menu' = 'status',
+    between: (f: ReturnType<typeof rrFixture>) => void = () => {}, after: (f: ReturnType<typeof rrFixture>, retry: { exit: number; stdout: string; stderr: string }, sessions: string[]) => void | Promise<void> = () => {}) => {
+    const f = rrFixture(`s281-1105-${label}-`);
+    try {
+      const sessions = seats.map(({ seat }) => conversation(label + seat));
+      seats.forEach(({ seat, legacy }, index) => f.boundSeat(seat, `${seat}-hub`, f.workspace, sessions[index], legacy ?? false));
+      id += 1;
+      f.boot(id);
+      f.config.faults = { [point]: 'kill' };
+      f.save();
+      check(f.run(['seat', 'status', '--json']).exit !== 0, `1105: ${label}: the pass was killed ${point}`);
+      f.config.faults = {};
+      f.save();
+      f.ageObserved();
+      between(f);
+      f.ageObserved();
+      const script = join(f.root, 'answers.txt');
+      fs.writeFileSync(script, 'q\n');
+      const retry = retryWith === 'menu' ? f.run(['menu', '--script', script, '--width', '200']) : f.run(['seat', 'status', '--json']);
+      await after(f, retry, sessions);
+    } finally { f.dispose(); }
+  };
+  const offered = (f: ReturnType<typeof rrFixture>, seat: string) => seatConversationRecord(join(f.workspace, '.claude'), seat).session_id;
+  const archivesOf = (f: ReturnType<typeof rrFixture>, seat: string) => f.archives().filter((name) => name.startsWith(`${seat}-restart-`));
+  const noStaging = (f: ReturnType<typeof rrFixture>) => !fs.readdirSync(join(f.workspace, 'internal', 'seat-bindings-released')).some((name) => name.endsWith('.staging'));
+  // EACH INTERRUPTION POINT, retried through seat status or the menu: one verified archive, the seat free, its
+  // conversation still offered.
+  for (const [point, retryWith] of [['after-staging', 'status'], ['after-publish', 'status'], ['after-archive', 'menu'], ['after-unlink', 'status']] as const) {
+    await killedCase(point, [{ seat: 'one' }], point, retryWith, () => {}, (f, retry, sessions) => {
+      check(retry.stderr.includes('Seat one:') && archivesOf(f, 'one').length === 1 && noStaging(f), `1105: killed ${point}, the retry archives the binding once: ${retry.stderr.slice(0, 500)} ${JSON.stringify(f.archives())}`);
+      equal(claimOf(f, 'one'), 'free', `1105: killed ${point}, the seat reads free`);
+      equal(offered(f, 'one'), sessions[0], `1105: killed ${point}, its conversation is still offered`);
+    });
+  }
+  // AFTER ONE OF TWO ACTIONS: the notice accounts for both, the first attempt's included.
+  await killedCase('pair', [{ seat: 'one' }, { seat: 'two' }], 'after-action', 'status', () => {}, (f, retry) => {
+    check(retry.stderr.includes('Seat one:') && retry.stderr.includes('Seat two:') && retry.stderr.includes('by an earlier attempt that was interrupted'), '1105: the notice accounts for every action that landed, the first attempt\'s included: ' + retry.stderr.slice(0, 700));
+    check(archivesOf(f, 'one').length === 1 && archivesOf(f, 'two').length === 1, '1105: each binding has one archive');
+  });
+  // A TORN FINAL LINE, THEN A SECOND INTERRUPTION: the journal stays readable and the action finishes once.
+  await killedCase('torn', [{ seat: 'one' }], 'after-staging', 'status', (f) => {
+    const journal = f.instanceFolders().flatMap((folder) => fs.readdirSync(folder).filter((name) => name.endsWith(`-r${id}`)).map((name) => join(folder, name, 'actions.jsonl')))[0];
+    check(journal !== undefined && fs.existsSync(journal), '1105: torn: the first attempt journalled its intent');
+    if (journal) fs.appendFileSync(journal, '{"type":"result","id":"one-');
+    f.config.faults = { 'after-archive': 'kill' };
+    f.save();
+    f.ageObserved();
+    check(f.run(['seat', 'status', '--json']).exit !== 0, '1105: torn: the second interruption');
+    f.config.faults = {};
+    f.save();
+  }, (f, retry) => {
+    const journal = f.instanceFolders().flatMap((folder) => fs.readdirSync(folder).filter((name) => name.endsWith(`-r${id}`)).map((name) => join(folder, name, 'actions.jsonl')))[0] ?? '';
+    const text = fs.existsSync(journal) ? fs.readFileSync(journal, 'utf8') : '';
+    check(text.endsWith('\n') && text.split('\n').filter(Boolean).every((line) => { try { JSON.parse(line); return true; } catch { return false; } }), '1105: torn: the journal is readable after a torn line and a second interruption');
+    check(archivesOf(f, 'one').length === 1 && retry.stderr.includes('Seat one:') && !fs.existsSync(join(f.workspace, '.claude', 'seats', 'one', 'binding.json')), '1105: torn: the action finished once');
+  });
+  // REPLAY'S OWN CHECKS: a new claim, a changed binding and a conflicting archive are left and named.
+  let claimAgent = 0;
+  await killedCase('claimed', [{ seat: 'one' }], 'after-archive', 'status', (f) => {
+    claimAgent = f.startAgent();
+    const entered = f.plain(['seat', 'enter', 'one', '--agent-pid', String(claimAgent), '--deadline-seconds', '10', '--json'], { CLAUDE_PID: String(claimAgent) });
+    equal(entered.exit, 0, '1105: claimed: a new session entered the seat: ' + entered.stderr.slice(0, 300));
+  }, (f, retry) => {
+    check(/Seat one: .*live session/.test(retry.stderr) && fs.existsSync(join(f.workspace, '.claude', 'seats', 'one', 'binding.json')), '1105: replay leaves a seat a new session holds, and names why: ' + retry.stderr.slice(0, 500));
+    try { process.kill(claimAgent); } catch { /* gone */ }
+    f.untilFree('one');
+  });
+  await killedCase('rewritten', [{ seat: 'one' }], 'after-archive', 'status', (f) => {
+    fs.appendFileSync(join(f.workspace, '.claude', 'seats', 'one', 'binding.json'), '\n');
+  }, (f, retry) => {
+    check(/Seat one: .*changed/.test(retry.stderr) && fs.existsSync(join(f.workspace, '.claude', 'seats', 'one', 'binding.json')), '1105: replay leaves a changed binding, and names why: ' + retry.stderr.slice(0, 500));
+  });
+  await killedCase('rejected', [{ seat: 'one' }], 'after-staging', 'status', (f) => {
+    // The conversation changes and the agent's proven old start stays: replay rejects it, and the pass does not choose it again.
+    const file = join(f.workspace, '.claude', 'seats', 'one', 'binding.json');
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')), session_id: conversation('a later conversation') }, null, 2));
+  }, (f, retry) => {
+    check(/Seat one: .*changed/.test(retry.stderr) && fs.existsSync(join(f.workspace, '.claude', 'seats', 'one', 'binding.json')) && archivesOf(f, 'one').length === 0, '1105: a binding replay rejected is not cleared afresh in the same boot: ' + retry.stderr.slice(0, 500));
+  });
+  // A REJECTION RECORDED, THEN ANOTHER INTERRUPTION: the next command's notice still names the seat and its reason.
+  await killedCase('rejected-twice', [{ seat: 'one' }], 'after-staging', 'status', (f) => {
+    const file = join(f.workspace, '.claude', 'seats', 'one', 'binding.json');
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')), session_id: conversation('another later conversation') }, null, 2));
+    f.config.faults = { 'after-action': 'kill' };
+    f.save();
+    f.ageObserved();
+    check(f.run(['seat', 'status', '--json']).exit !== 0, '1105: rejected-twice: killed right after the rejection was recorded');
+    f.config.faults = {};
+    f.save();
+  }, (f, retry) => {
+    check(/Seat one: .*changed/.test(retry.stderr) && fs.existsSync(join(f.workspace, '.claude', 'seats', 'one', 'binding.json')), '1105: a rejection recorded before an interruption is still named in the notice: ' + retry.stderr.slice(0, 500));
+  });
+  // A BARRIER APPEARING WHILE AN ACTION IS STAGED stops the pass before the next clearing write: no completion, binding kept.
+  {
+    const f = rrFixture('s281-1105-midbarrier-');
+    try {
+      f.boundSeat('one', 'one-hub');
+      id += 1;
+      f.boot(id);
+      const barrier = join(f.workspace, 'internal', 'maintenance-barrier.json');
+      f.config.faults = { 'after-staging': [barrier, JSON.stringify({ operation: 'library move', engaged_utc: new Date().toISOString(), reason: 'fixture', run_id: 'move-abc123-def456' })] };
+      f.save();
+      const stopped = f.run(['seat', 'status', '--json']);
+      check(stopped.stderr.includes('maintenance barrier') && fs.existsSync(join(f.workspace, '.claude', 'seats', 'one', 'binding.json')) && !f.stateOf()?.completed && archivesOf(f, 'one').length === 0, '1105: a barrier written while an archive is staged stops the pass before its next write: ' + stopped.stderr.slice(0, 500));
+      f.config.faults = {};
+      f.save();
+    } finally { f.dispose(); }
+  }
+  await killedCase('conflict', [{ seat: 'one' }], 'after-staging', 'status', (f) => {
+    const bootFolder = f.instanceFolders().flatMap((folder) => fs.readdirSync(folder).filter((name) => name.endsWith(`-r${id}`)))[0];
+    fs.writeFileSync(join(f.workspace, 'internal', 'seat-bindings-released', `one-restart-${bootFolder}.json`), '{"different": true}\n');
+  }, (f, retry) => {
+    check(/Seat one: .*different contents/.test(retry.stderr) && fs.existsSync(join(f.workspace, '.claude', 'seats', 'one', 'binding.json')), '1105: replay leaves a conflicting archive, and names why: ' + retry.stderr.slice(0, 500));
+  });
+  // THE LOCATOR: a legacy binding's only locator survives replay; a newer locator wins; a matching archive with the
+  // binding gone counts as done only once the locator is preserved.
+  await killedCase('legacy', [{ seat: 'one', legacy: true }], 'after-staging', 'status', () => {}, (f, _retry, sessions) => {
+    equal(offered(f, 'one'), sessions[0], '1105: a legacy binding\'s only locator still offers its conversation after replay');
+  });
+  const newer = conversation('newer conversation');
+  await killedCase('newer', [{ seat: 'one', legacy: true }], 'after-staging', 'status', (f) => {
+    writeSeatActivity({ stateDirectory: join(f.workspace, '.claude'), seat: 'one', note: 'a newer conversation', conversation: newer, conversationRecordedUtc: new Date(Date.now() + 60_000).toISOString() });
+  }, (f) => {
+    equal(offered(f, 'one'), newer, '1105: a newer locator wins over the archived binding\'s');
+  });
+  await killedCase('gone', [{ seat: 'one', legacy: true }], 'after-archive', 'status', (f) => {
+    // The binding gone and the locator lost, as if both happened outside the pass: replay keeps it from the archive.
+    for (const name of ['binding.json', 'activity.json', 'conversations.json']) fs.rmSync(join(f.workspace, '.claude', 'seats', 'one', name), { force: true });
+  }, (f, retry, sessions) => {
+    check(offered(f, 'one') === sessions[0] && retry.stderr.includes('Seat one:'), '1105: a matching archive with the binding gone counts as done once the locator is preserved: ' + retry.stderr.slice(0, 300));
+  });
+  // INTERRUPTED BETWEEN THE REPORT AND THE COMPLETION: the next command neither loses nor doubles an action.
+  await killedCase('reported', [{ seat: 'one' }], 'after-report', 'status', () => {}, (f, retry) => {
+    check(retry.stderr.includes('Seat one:') && archivesOf(f, 'one').length === 1 && f.stateOf()?.completed?.key?.endsWith(`-r${id}`), '1105: after the report and before the completion, the next command neither loses nor doubles the action: ' + retry.stderr.slice(0, 400));
+    equal(f.journalOf().filter((line) => line.includes('"intent"')).length, 1, '1105: one intent');
+  });
+}
+
+/** Words a recovery report must never carry about a lock or guard: a removal command or removal steps. */
+const REMOVAL_ADVICE = /Remove-Item|\brm --|\bdelet|\bremov/i;
+
+async function section1106(): Promise<void> {
+  const { enterBookLock, enterPostboxStateLock, enterSeatRegistryLock, exitBookLock } = await import('../../src/locks.ts');
+  const f = rrFixture('s281-1106-');
+  const taken: { path: string }[] = [];
+  try {
+    const { binding } = f.boundSeat('first', 'alpha');
+    const assistant = standInAssistant(f.root);
+    const gone = f.startAgent();
+    try { process.kill(gone); } catch { /* gone */ }
+    const reused = f.startAgent();
+    f.config.identities[String(gone)] = null;
+    f.config.identities[String(reused)] = 'unreadable';
+    f.save();
+    const preBoot = new Date(Date.now() - 120_000).toISOString();
+    // THE REAL WRITERS TAKE EACH LOCK; the record then names an owner from before the boot, in the writer's own format
+    // with the start line the compiled program writes (a Windows source run writes none: locks.ts `cheapOwnStart`).
+    const asOwner = (lock: { path: string; bookRoot: string }, pid: number) => {
+      fs.writeFileSync(lock.path, `pid=${pid}\nstart=${preBoot}\nacquired=${preBoot}\nbook=${lock.bookRoot}\n`);
+      taken.push(lock);
+    };
+    const book = enterBookLock(f.workspace, 'shelf/handbook', 2);
+    asOwner(book, reused);
+    const postbox = enterPostboxStateLock(f.workspace);
+    asOwner(postbox, reused);
+    const registry = enterSeatRegistryLock(f.workspace, 2);
+    asOwner(registry, reused);
+    // GUARDS in the recovery-guard record format: one whose owner is gone, one whose number an unreadable process holds.
+    const guard = (file: string, pid: number) => fs.writeFileSync(file, `pid=${pid}\nstart=${preBoot}\nacquired=${preBoot}\nguard=0123456789ab\n`);
+    const bookGuard = `${book.path}.recover`;
+    guard(bookGuard, gone);
+    const postboxGuard = `${postbox.path}.recover`;
+    guard(postboxGuard, gone);
+    // An owner record that cannot be read, from before the boot by its file time.
+    const mystery = join(f.workspace, 'internal', 'book-locks', 'shelf-mystery.lock.recover');
+    fs.writeFileSync(mystery, 'not a record\n');
+    const B = f.boot(9301);
+    f.pause(2600);
+    // A CURRENT OWNER, after the boot: never a pre-boot blocker.
+    const current = join(f.workspace, 'internal', 'book-locks', 'shelf-current.lock');
+    fs.writeFileSync(current, `pid=${reused}\nstart=${new Date(B + 1500).toISOString()}\nacquired=${new Date().toISOString()}\nbook=shelf/current\n`);
+    const files = [book.path, postbox.path, registry.path, bookGuard, postboxGuard, mystery, current];
+    const bytes = new Map(files.map((file) => [file, fs.readFileSync(file)]));
+    const first = f.run(['seat', 'status', '--json']);
+    const report = JSON.parse(fs.readFileSync(join(f.instanceFolders()[0]!, fs.readdirSync(f.instanceFolders()[0]!).find((name) => name.endsWith('-r9301'))!, 'report.json'), 'utf8')) as { complete: boolean; left: { kind: string; name: string; detail: string; remedy?: string }[] };
+    const named = (file: string) => report.left.find((item) => item.name === file.slice(f.workspace.length + 1).replace(/\\/g, '/'));
+    for (const file of [book.path, postbox.path, registry.path]) {
+      const item = named(file);
+      check(item !== undefined && item.detail.includes(`recorded owner process ${reused}`) && item.detail.includes('before the restart'), `1106: a pre-boot lock whose number an unreadable process holds is named by path, owner and age: ${file} ${JSON.stringify(item)}`);
+    }
+    for (const file of [bookGuard, postboxGuard]) {
+      const item = named(file);
+      check(item?.kind === 'guard' && item.detail.includes(`recorded owner process ${gone}`), `1106: a leftover guard from before the boot is named: ${file} ${JSON.stringify(item)}`);
+    }
+    check((named(mystery)?.detail ?? '').includes('uncertain'), '1106: an unreadable record is left with the uncertainty stated');
+    check(named(current) === undefined, '1106: a current owner is never called a pre-boot blocker');
+    // THE REGISTRY LOCK BLOCKS THE PASS: the qualifying binding stays, the lock is listed, the pass stays incomplete.
+    check(fs.existsSync(binding) && !report.complete && first.stderr.includes('Recovery is not finished') && first.stderr.includes('registry-desk.lock'), '1106: a blocking pre-boot registry lock keeps the binding and the pass incomplete: ' + first.stderr.slice(0, 600));
+    const doctor = f.run(['doctor', '--json']);
+    const rows = [...(JSON.parse(doctor.stdout || '{}').library_checks ?? []), ...(JSON.parse(doctor.stdout || '{}').program_checks ?? [])] as { check: string; status: string; detail: string }[];
+    const restartRow = rows.find((row) => row.check === 'restart.recovery');
+    const guardRow = rows.find((row) => row.check === 'locks.stale-recovery-guard');
+    check(restartRow?.status === 'warn' && restartRow.detail.includes('shelf-handbook.lock') && restartRow.detail.includes('state.lock.recover'), '1106: doctor reports the same blockers in restart.recovery: ' + JSON.stringify(restartRow));
+    for (const [where, text] of [['the report', JSON.stringify(report)], ['the notice', first.stderr], ['restart.recovery', restartRow?.detail ?? '']] as const) {
+      check(!REMOVAL_ADVICE.test(text), `1106: no removal command or steps in ${where}`);
+    }
+    check(guardRow?.status === 'warn' && guardRow.detail.includes('shelf-handbook.lock.recover') && /Remove-Item|rm --/.test(guardRow.detail), '1106: doctor\'s own guard check keeps its established advice: ' + JSON.stringify(guardRow));
+    check(files.every((file) => fs.readFileSync(file).equals(bytes.get(file)!)), '1106: the diagnostic left every lock and guard byte for byte');
+    {
+      // A BLOCKER CHANGED IN ITS BYTES ALONE (same length, time restored), and one changed in its time alone: each is
+      // retried at once, and each still blocks, so the pass stays incomplete.
+      // A whole-second time first, which the fixture can restore exactly, recorded by one retry of its own.
+      const whole = Math.floor(Date.now() / 1000) - 3600;
+      const baseline = f.stateOf()?.observed?.at;
+      fs.utimesSync(registry.path, whole, whole);
+      f.run(['seat', 'status', '--json']);
+      check(f.stateOf()?.observed?.at !== baseline, '1106: the fixture\'s own whole-second time was retried and recorded');
+      const stat = fs.statSync(registry.path);
+      const original = fs.readFileSync(registry.path, 'utf8');
+      const otherPid = Number(String(reused).replace(/\d$/, (digit) => String((Number(digit) + 1) % 10)));
+      f.config.identities[String(otherPid)] = 'unreadable';
+      f.save();
+      const sameLength = original.replace(`pid=${reused}`, `pid=${otherPid}`);
+      const retried = (label: string, change: () => void) => {
+        const observedBefore = f.stateOf()?.observed?.at;
+        change();
+        f.run(['seat', 'status', '--json']);
+        check(f.stateOf()?.observed?.at !== observedBefore && !f.stateOf()?.completed, `1106: a blocker changed in its ${label} alone is retried at once`);
+      };
+      retried('bytes', () => {
+        fs.writeFileSync(registry.path, sameLength);
+        fs.utimesSync(registry.path, whole, whole);
+        check(sameLength.length === original.length && fs.statSync(registry.path).mtimeMs === stat.mtimeMs, '1106: the fixture changed only the bytes');
+      });
+      retried('time', () => {
+        check(fs.readFileSync(registry.path, 'utf8') === sameLength, '1106: the time-only change keeps the bytes the last attempt saw');
+        fs.utimesSync(registry.path, whole + 5, whole + 5);
+      });
+      fs.writeFileSync(registry.path, original);
+    }
+    // THE BLOCKER REMOVED: the next command inside the same minute retries at once, completes, and the seat opens.
+    fs.rmSync(registry.path);
+    const started = f.run(['seat', 'start', 'first', '--workspace', f.workspace, '--command', process.execPath, '--', assistant.script], {}, null);
+    check(started.exit === 0 && fs.existsSync(assistant.calls) && !fs.existsSync(binding) && f.stateOf()?.completed?.key?.endsWith('r9301'), '1106: with the registry lock gone, seat start in the same minute completes recovery and opens the seat: ' + started.stderr.slice(0, 500));
+    // A REPORTED LOCK REPLACED BY ANOTHER COMMAND'S LIVE LOCK: no instruction anywhere to remove it, and it survives.
+    const live = `pid=${process.pid}\nstart=${new Date().toISOString()}\nacquired=${new Date().toISOString()}\nbook=shelf/handbook\n`;
+    fs.writeFileSync(book.path, live);
+    f.run(['seat', 'status', '--json']);
+    const doctorAgain = f.run(['doctor', '--json']);
+    check(fs.readFileSync(book.path, 'utf8') === live, '1106: the replacing live lock survives');
+    check(!REMOVAL_ADVICE.test(((JSON.parse(doctorAgain.stdout || '{}').library_checks ?? []) as { check: string; detail: string }[]).find((row) => row.check === 'restart.recovery')?.detail ?? ''), '1106: the old report still gives no removal instruction');
+    // THE SECOND POSTBOX GUARD CASE: its old number now held by an unreadable process, at a later boot.
+    guard(postboxGuard, reused);
+    const old = new Date(Date.now() - 60_000);
+    fs.utimesSync(postboxGuard, old, old);
+    f.boot(9302, Date.now() + 60_000);
+    const later = f.run(['seat', 'status', '--json']);
+    check(later.stderr.includes(`state.lock.recover`) && later.stderr.includes(`recorded owner process ${reused}`), '1106: a pre-boot Postbox guard whose number an unreadable process holds is named: ' + later.stderr.slice(0, 500));
+    try { process.kill(reused); } catch { /* gone */ }
+  } finally {
+    for (const lock of taken) exitBookLock(lock as Parameters<typeof exitBookLock>[0]);
+    f.dispose();
+  }
+}
+
+async function section1107(): Promise<void> {
+  const f = rrFixture('s281-1107-');
+  try {
+    const onPath = claudeOnPath(f.root);
+    const pathValue = [onPath.bin, process.env['PATH'] ?? process.env['Path'] ?? ''].join(process.platform === 'win32' ? ';' : ':');
+    const withClaude = { PATH: pathValue, Path: pathValue };
+    equal(f.plain(['hub', 'new', 'alpha', '--title', 'alpha']).exit, 0, '1107: hub');
+    equal(f.plain(['seat', 'start', 'one', '--project', 'alpha', '--no-launch']).exit, 0, '1107: seat');
+    const session = '2b3c4d5e-6f70-4182-9394-a5b6c7d8e9f0';
+    const launch = (args: string[]) => {
+      const ran = f.run(['seat', 'start', 'one', '--workspace', f.workspace, '--command', 'claude', ...args], withClaude, null);
+      let result: Record<string, unknown> = {};
+      try { result = JSON.parse(ran.stdout.slice(ran.stdout.indexOf('{'))); } catch { /* reported */ }
+      f.untilFree('one');
+      return { ...ran, check: result['postbox_check'] };
+    };
+    // NO POSTBOX: the launch says nothing of one.
+    f.boot(9401);
+    const quiet = launch(['--session-id', session]);
+    check(quiet.exit === 0 && quiet.check === undefined, '1107: a Library with no Postbox stays quiet: ' + quiet.stderr.slice(0, 300));
+    // A POSTBOX: its cache, as setup leaves it (the check child it starts fails quietly: there is no server).
+    const statePath = join(f.workspace, 'internal', 'postbox', 'state.json');
+    fs.mkdirSync(join(f.workspace, 'internal', 'postbox'), { recursive: true });
+    fs.writeFileSync(statePath, JSON.stringify({ schema: 1, project_id: '11111111-2222-4333-8444-555555555555', library_id: 'fixture', library_card: 'Fixture' }));
+    const marker = () => (JSON.parse(fs.readFileSync(statePath, 'utf8')) as { session_check?: { session?: string; started_utc?: string; boot?: string } }).session_check ?? null;
+    const setMarker = (value: Record<string, unknown>) => {
+      const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+      fs.writeFileSync(statePath, JSON.stringify({ ...state, session_check: value }));
+    };
+    equal(launch(['--resume', session]).check, 'started', '1107: the first launch of a conversation starts the check');
+    check(marker()?.boot?.endsWith('r9401') === true, '1107: the marker records the boot key');
+    equal(launch(['--resume', session]).check, 'already-checked', '1107: a second launch in the same boot is suppressed');
+    f.boot(9402, Date.now() + 60_000);
+    equal(launch(['--resume', session]).check, 'started', '1107: after the boot the same conversation is checked again');
+    // A LEGACY MARKER: proven pre-boot runs once; a current or uncertain one stays protected.
+    f.boot(9403, Date.now() + 120_000);
+    setMarker({ session, started_utc: new Date(Date.now() - 60_000).toISOString().replace(/\.\d{3}Z$/, 'Z') });
+    equal(launch(['--resume', session]).check, 'started', '1107: a legacy marker proven to predate the boot no longer suppresses the check');
+    setMarker({ session, started_utc: new Date(Date.now() + 130_000).toISOString().replace(/\.\d{3}Z$/, 'Z') });
+    equal(launch(['--resume', session]).check, 'already-checked', '1107: a current legacy marker stays protected');
+    setMarker({ session, started_utc: new Date().toISOString(), boot: 'another-boot' });
+    const events = f.config.events;
+    f.config.events = null;
+    f.save();
+    equal(launch(['--resume', session]).check, 'already-checked', '1107: when the boot cannot be read, a marker stays protected');
+    f.config.events = events;
+    f.save();
+    // A BLOCKING PRE-BOOT POSTBOX-STATE LOCK: the seat opens, the launch says the check was deferred, nothing records it.
+    const reused = f.startAgent();
+    f.config.identities[String(reused)] = 'unreadable';
+    f.save();
+    const lock = join(f.workspace, 'internal', 'postbox', 'state.lock');
+    fs.writeFileSync(lock, `pid=${reused}\nstart=${new Date(Date.now() - 60_000).toISOString()}\nacquired=${new Date(Date.now() - 60_000).toISOString()}\nbook=Postbox cache\n`);
+    f.boot(9404, Date.now() + 180_000);
+    const before = JSON.stringify(marker());
+    const direct = launch(['--resume', session]);
+    check(direct.exit === 0 && String(direct.check ?? '').startsWith('deferred') && String(direct.check).includes('before the restart'), '1107: seat start opens the seat and its JSON says the check was deferred: ' + JSON.stringify(direct.check));
+    equal(JSON.stringify(marker()), before, '1107: no check marker lands while deferred');
+    // THE MENU, after another command completed recovery: its human launch line says so too.
+    f.run(['seat', 'status', '--json']);
+    check(f.stateOf()?.completed?.key?.endsWith('r9404') === true, '1107: another command completed recovery first');
+    const script = join(f.root, 'answers.txt');
+    fs.writeFileSync(script, 'q\n');
+    const index = /^\s*(\d+)\. one\b/m.exec(f.run(['menu', '--script', script, '--width', '200'], withClaude).stdout)?.[1] ?? '1';
+    fs.writeFileSync(script, `${index}\n`);
+    const menu = f.run(['menu', '--script', script, '--width', '200'], withClaude);
+    check(menu.stdout.includes('Postbox check deferred') && menu.stdout.includes('before the restart'), '1107: the menu\'s launch line says the check was deferred: ' + menu.stdout.slice(-700));
+    equal(JSON.stringify(marker()), before, '1107: still no check marker');
+    fs.rmSync(lock);
+    equal(launch(['--resume', session]).check, 'started', '1107: once the lock is gone, the next launch of that conversation runs the check');
+    // A LOCK WITHOUT A START LINE, from before the boot: acquisition would wait 30 minutes for it, so the launch defers.
+    fs.writeFileSync(lock, `pid=${reused}\nacquired=${new Date(Date.now() - 60_000).toISOString()}\nbook=Postbox cache\n`);
+    f.boot(9410, Date.now() + 200_000);
+    const noStart = launch(['--resume', session]);
+    check(String(noStart.check ?? '').startsWith('deferred'), '1107: a pre-boot lock with no start line defers the check: ' + JSON.stringify(noStart.check));
+    fs.rmSync(lock);
+    // A DIFFERENT FAILURE KEEPS ITS OWN REASON: a live owner's lock, which the launch waits for and then reports.
+    const laterBoot = f.boot(9405, Date.now() + 240_000);
+    fs.writeFileSync(lock, `pid=${process.pid}\nacquired=${new Date(laterBoot + 1000).toISOString()}\nbook=Postbox cache\n`);
+    const other = launch(['--resume', session]);
+    check(String(other.check ?? '').startsWith('not started') && String(other.check).includes('Another operation holds the lock'), '1107: a different failure keeps its own reason: ' + JSON.stringify(other.check));
+    fs.rmSync(lock);
+    try { process.kill(reused); } catch { /* gone */ }
+    // LINUX REPORTS ONLY: a marker from another boot is not reset by the reboot, and the notice lists the check as due.
+    f.config.platform = 'linux';
+    f.save();
+    f.boot(9406, Date.now() + 300_000);
+    setMarker({ session, started_utc: new Date(Date.now() - 60_000).toISOString().replace(/\.\d{3}Z$/, 'Z'), boot: 'an-earlier-boot-id' });
+    const linux = launch(['--resume', session]);
+    equal(linux.check, 'already-checked', '1107: on Linux the launch does not reset the marker because of the reboot');
+    check(linux.stderr.includes('Postbox check for conversation') && linux.stderr.includes('before the restart'), '1107: the Linux notice lists the pre-boot session check: ' + linux.stderr.slice(0, 600));
+  } finally { f.dispose(); }
+}
+
+async function section1108(): Promise<void> {
+  const { setBookManifestDirty } = await import('../../src/manifeststore.ts');
+  const { migrationJournalPath } = await import('../../src/notebooklayout.ts');
+  const f = rrFixture('s281-1108-');
+  try {
+    f.boundSeat('first', 'alpha');
+    const ws = f.workspace;
+    // EVERY REPORT-ONLY RECORD, each from before the boot.
+    setBookManifestDirty({ workspace: ws, slug: 'handbook', reason: 'a fixture write that did not finish', collection: 'shelf' });
+    setBookManifestDirty({ workspace: ws, slug: 'shared-guide', reason: 'a fixture publication that did not finish', collection: 'collection' });
+    const journals = join(ws, 'internal', 'publication-journals');
+    fs.mkdirSync(journals, { recursive: true });
+    const journal = (name: string, value: Record<string, unknown>) => fs.writeFileSync(join(journals, name), JSON.stringify(value));
+    journal('project-edit-alpha-project-20261211-010101-aaaaaaaa.json', { page_path: 'projects/alpha/_project.md', state: 'pending', operation: 'hub edit', timestamp_utc: new Date().toISOString() });
+    journal('project-edit-alpha-notes-gone-20261211-010102-bbbbbbbb.json', { page_path: 'projects/alpha/notes/gone.md', state: 'processing', operation: 'hub edit', timestamp_utc: new Date().toISOString() });
+    journal('shared-guide-0123456789abcdef.json', { state: 'copying', book_slug: 'shared-guide', destination: 'collection' });
+    journal('shelf-exit-batch-0123456789abcdef.json', { schema: 1, plan_id: 'x', items: [{ shelf_book: 'handbook', shared_book: 'handbook', action: 'publish', state: 'processing', error: null }] });
+    fs.mkdirSync(join(ws, 'internal', 'undo'), { recursive: true });
+    fs.writeFileSync(join(ws, 'internal', 'undo', 'u-fixture.json'), JSON.stringify({
+      schema: 2, id: 'u-fixture', action: 'undo', journal_id: 'j-fixture', journal: 'internal/publication-journals/j-fixture.json', operation_id: 'op-0123456789abcdef',
+      marker_operation_id: 'op-0123456789abcdef', kind: 'hub-edit', created_utc: new Date().toISOString(), updated_utc: new Date().toISOString(), state: 'started',
+      locks: [], marker: null, regenerates: [], evidence: [], paths: [{ path: 'notebook/x.md', preimage_base64: '', target_base64: '', status: 'pending' }], undo: { kind: 'hub-edit' },
+    }));
+    fs.mkdirSync(join(ws, 'internal', 'seat-rename-journals'), { recursive: true });
+    fs.writeFileSync(join(ws, 'internal', 'seat-rename-journals', '0123456789abcdef0123456789abcdef.json'), JSON.stringify({ old: 'ghost', new: 'phantom', state: 'in-progress' }));
+    fs.mkdirSync(join(ws, 'internal', 'hub-rename-journals'), { recursive: true });
+    fs.writeFileSync(join(ws, 'internal', 'hub-rename-journals', 'oldhub--newhub.json'), JSON.stringify({ schema: 1, plan: {}, done: [], state: 'running' }));
+    const migration = migrationJournalPath(ws);
+    fs.mkdirSync(join(migration, '..'), { recursive: true });
+    fs.writeFileSync(migration, JSON.stringify({ status: 'in-progress' }));
+    fs.mkdirSync(join(ws, 'internal', 'postbox', 'outbox'), { recursive: true });
+    fs.writeFileSync(join(ws, 'internal', 'postbox', 'outbox', 'd-fixture.json'), JSON.stringify({ schema: 1, delivery_id: 'd-fixture', created_utc: new Date().toISOString(), letter_page: 'notes/x', recipient_library_id: 'r', recipient_library_card: 'Workshop', for_seat: 's', for_seat_id: 'i', path: 'p', digest: 'd', title: 'a letter', body: 'b', metadata: {}, state: 'unsent', attempts: 0, sent_utc: null }));
+    const moveJournal = join(f.registry, 'move-journals', 'move-abc123-def456', 'journal.json');
+    fs.mkdirSync(join(moveJournal, '..'), { recursive: true });
+    fs.writeFileSync(moveJournal, JSON.stringify({ schema: 1, run_id: 'move-abc123-def456', root: ws, target: join(f.root, 'moved'), state: 'aside' }));
+    const failedMove = join(f.registry, 'move-journals', 'move-abc123-fff000', 'journal.json');
+    fs.mkdirSync(join(failedMove, '..'), { recursive: true });
+    fs.mkdirSync(join(f.root, 'moved-in-place'), { recursive: true });
+    fs.mkdirSync(join(f.root, 'source-aside'), { recursive: true });
+    fs.writeFileSync(failedMove, JSON.stringify({ schema: 1, run_id: 'move-abc123-fff000', root: ws, target: join(f.root, 'moved-in-place'), aside: join(f.root, 'source-aside'), state: 'phase-b-failed' }));
+    const diedMove = join(f.registry, 'move-journals', 'move-abc123-aaa111', 'journal.json');
+    fs.mkdirSync(join(diedMove, '..'), { recursive: true });
+    fs.writeFileSync(diedMove, JSON.stringify({ schema: 1, run_id: 'move-abc123-aaa111', root: ws, target: join(f.root, 'moved-in-place'), aside: join(f.root, 'source-aside'), state: 'aside' }));
+    const nullMove = join(f.registry, 'move-journals', 'move-abc123-000000', 'journal.json');
+    fs.mkdirSync(join(nullMove, '..'), { recursive: true });
+    fs.writeFileSync(nullMove, 'null');
+    const seatId = (JSON.parse(fs.readFileSync(join(ws, '.claude', 'seats', '_registry.json'), 'utf8').replace(/^﻿/, '')) as { seats: { seat: string; seat_id: string }[] }).seats.find((row) => row.seat === 'first')!.seat_id;
+    fs.mkdirSync(join(ws, 'internal', 'checkpoints', seatId), { recursive: true });
+    fs.writeFileSync(join(ws, 'internal', 'checkpoints', seatId, '3d4e5f60-7182-4a93-9b04-1c2d3e4f5061.json'), JSON.stringify({ schema: 1, saveState: 'asked', closeout: 'none', request: { kind: 'save', at: Date.now() - 1000 } }));
+    // The Hub page the pending journal names is open on this seat's Desk.
+    fs.appendFileSync(join(ws, '.claude', 'seats', 'first', '.open-projects'), '\nprojects/alpha\n');
+    const planted = [join(journals, 'project-edit-alpha-project-20261211-010101-aaaaaaaa.json'), join(journals, 'project-edit-alpha-notes-gone-20261211-010102-bbbbbbbb.json'),
+      join(journals, 'shared-guide-0123456789abcdef.json'), join(journals, 'shelf-exit-batch-0123456789abcdef.json'), join(ws, 'internal', 'undo', 'u-fixture.json'),
+      join(ws, 'internal', 'seat-rename-journals', '0123456789abcdef0123456789abcdef.json'), join(ws, 'internal', 'hub-rename-journals', 'oldhub--newhub.json'), migration,
+      join(ws, 'internal', 'postbox', 'outbox', 'd-fixture.json'), join(ws, 'internal', 'checkpoints', seatId, '3d4e5f60-7182-4a93-9b04-1c2d3e4f5061.json'),
+      join(ws, 'internal', 'book-manifests', 'shelf', 'handbook', 'dirty.json'), join(ws, 'internal', 'book-manifests', 'collection', 'shared-guide', 'dirty.json')];
+    const before = planted.map((file) => (fs.existsSync(file) ? createHash('sha256').update(fs.readFileSync(file)).digest('hex') : 'absent'));
+    check(before.every((digest) => digest !== 'absent'), '1108: every report-only record was planted');
+    f.boot(9501);
+    // BOTH STREAMS: the notice on standard error, standard output still JSON.
+    const status = f.run(['seat', 'status', '--json'], { LIBRARY_SEAT: 'first' });
+    let parsed = true;
+    try { JSON.parse(status.stdout); } catch { parsed = false; }
+    check(parsed && !status.stdout.includes('Deskpost restart recovery'), '1108: seat status --json keeps parseable standard output with no notice in it');
+    const notice = status.stderr;
+    for (const [what, pattern] of [
+      ['the boot time', /Windows started at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/], ['the cleared seat', /Cleared:[\s\S]*Seat first: archived/],
+      ['the Shelf manifest and its rebuild', /Dirty manifest of shelf Book handbook:.*Next step: deskpost shelf rebuild handbook/],
+      ['the Collection manifest and its rebuild', /Dirty manifest of collection Book shared-guide:.*Next step: deskpost collection rebuild/],
+      ['the pending Hub journal with its history', /left pending\..*Next step: deskpost hub history alpha _project/],
+      ['the processing Hub journal by its path', /notes\/gone\.md was left processing\..*Next step: inspect internal\/publication-journals\//],
+      ['the Collection publication', /Book shared-guide was left copying/], ['the batch item', /Shelf batch was left with an item processing/],
+      ['the unfinished undo', /Unfinished undo u-fixture:.*Next step: deskpost undo j-fixture/],
+      ['the seat rename', /seat rename ghost to phantom:.*deskpost seat rename --resume ghost/], ['the Hub rename', /Hub rename oldhub to newhub/],
+      ['the Notebook migration', /Notebook migration:.*deskpost library migrate --resume/],
+      ['the unfinished Library move', /Library move move-abc123-def456:.*library move --rollback move-abc123-def456 --preflight/],
+      ['the move that died after promotion, with resume', /Library move move-abc123-aaa111: the move stopped \(aside\)\..*library move --resume move-abc123-aaa111 --user-confirmed/],
+      ['the failed move whose destination is in place, with resume and the rollback preview', /Library move move-abc123-fff000: the move stopped \(phase-b-failed\)\..*library move --resume move-abc123-fff000 --user-confirmed.*library move --rollback move-abc123-fff000 --preflight/], ['the unsent letter', /Unsent letter d-fixture:.*Next step: deskpost postbox send/],
+      ['the checkpoint left asked', /Checkpoint for first, conversation .*Next step: check or cancel it from seat first/],
+    ] as const) check(pattern.test(notice), `1108: the notice names ${what}: ${notice.slice(0, 2500)}`);
+    same(planted.map((file) => (fs.existsSync(file) ? createHash('sha256').update(fs.readFileSync(file)).digest('hex') : 'absent')), before, '1108: nothing reported was repaired, sent, resumed or rewritten');
+    check(f.stateOf()?.completed?.key?.endsWith('r9501') === true, '1108: a malformed move journal does not stop the pass from completing');
+    const doctor = f.run(['doctor', '--json']);
+    let doctorJson: Record<string, unknown> = {};
+    try { doctorJson = JSON.parse(doctor.stdout); } catch { /* checked below */ }
+    const row = ((doctorJson['library_checks'] ?? []) as { check: string; status: string; detail: string }[]).find((item) => item.check === 'restart.recovery');
+    check(Object.keys(doctorJson).length > 0 && !doctor.stderr.includes('Deskpost restart recovery'), '1108: doctor --json stays parseable, and a later command is quiet');
+    check(row?.status === 'warn' && row.detail.includes('deskpost shelf rebuild handbook') && row.detail.includes('Seat first: archived'), '1108: doctor reports the same content in restart.recovery: ' + JSON.stringify(row));
+    const noLibrary = f.run(['doctor', '--json'], { LIBRARY_WORKSPACE: '' }, null);
+    const skipped = (((JSON.parse(noLibrary.stdout || '{}').program_checks ?? []) as { check: string; status: string }[]).concat((JSON.parse(noLibrary.stdout || '{}').library_checks ?? []) as { check: string; status: string }[])).find((item) => item.check === 'restart.recovery');
+    check(skipped === undefined || skipped.status === 'skipped', '1108: a doctor without a Library invents no recovery result: ' + JSON.stringify(skipped));
+    // THE MENU KEEPS IT: plain lines and the scripted menu.
+    const plainMenu = f.run(['menu']);
+    check(plainMenu.stdout.includes('Deskpost restart recovery') && plainMenu.stdout.includes('deskpost shelf rebuild handbook'), '1108: the plain menu shows the notice: ' + plainMenu.stdout.slice(0, 500));
+    const script = join(f.root, 'answers.txt');
+    fs.writeFileSync(script, 'q\n');
+    check(f.run(['menu', '--script', script, '--width', '200']).stdout.includes('Deskpost restart recovery'), '1108: the menu shows the notice');
+  } finally { f.dispose(); }
+  // AN EMPTY ROSTER, EXPIRY AT THE NEXT BOOT OR 24 HOURS, AND THE SIGNED CLOCK-RESET EXCEPTION.
+  const g = rrFixture('s281-1108b-');
+  try {
+    const { setBookManifestDirty: dirty } = await import('../../src/manifeststore.ts');
+    const marker = dirty({ workspace: g.workspace, slug: 'handbook', reason: 'fixture', collection: 'shelf' });
+    const B = g.boot(9601);
+    const script = join(g.root, 'answers.txt');
+    fs.writeFileSync(script, 'q\n');
+    const first = g.run(['menu', '--script', script, '--width', '200']);
+    check(first.stdout.includes('Deskpost restart recovery') && first.stdout.includes('has no seats yet'), '1108: the empty roster shows the notice: ' + first.stdout.slice(0, 600));
+    const plainLines = g.run(['menu']);
+    check(plainLines.stdout.includes('Deskpost restart recovery'), '1108: the plain empty roster shows it too');
+    const statePath = join(g.instanceFolders()[0]!, 'state.json');
+    const completed = JSON.parse(fs.readFileSync(statePath, 'utf8')).completed as { at: number; estimate: number };
+    // The signed exception: a reboot whose clock lands within 30 seconds of the previous boot's start and before that
+    // boot's completion is not noticed, and the old notice shows on.
+    g.boot(9602, completed.estimate - 10_000);
+    const missed = g.run(['menu']);
+    check(missed.stdout.includes('Deskpost restart recovery') && JSON.parse(fs.readFileSync(statePath, 'utf8')).completed.key.endsWith('r9601'), '1108: the signed exception keeps the previous notice');
+    // Even there it expires 24 hours after its pass completed.
+    const aged = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    aged.completed.at -= 24 * 3600_000 + 1000;
+    aged.observed.at -= 24 * 3600_000 + 1000;
+    fs.writeFileSync(statePath, JSON.stringify(aged));
+    g.config.events = null;
+    g.save();
+    const expired = g.run(['menu']);
+    check(!expired.stdout.includes('Dirty manifest'), '1108: after 24 hours the old notice is gone: ' + expired.stdout.slice(0, 400));
+    // The next boot with nothing to report: the old notice expires, and nothing new is shown.
+    fs.rmSync(marker, { force: true });
+    g.ageObserved();
+    g.boot(9603, B + 600_000);
+    g.run(['seat', 'status', '--json']);
+    const next = g.run(['menu']);
+    check(!next.stdout.includes('Deskpost restart recovery') && JSON.parse(fs.readFileSync(statePath, 'utf8')).completed.key.endsWith('r9603'), '1108: the next boot ends the old notice: ' + next.stdout.slice(0, 300));
+    // A boot that cannot be proven, and a barrier, each say why recovery did not complete.
+    g.config.events = null;
+    g.boot(9604, B + 1_200_000);
+    g.config.events = null;
+    g.save();
+    check(g.run(['seat', 'status', '--json']).stderr.includes('could not be established'), '1108: a boot-proof failure explains itself');
+    g.ageObserved();
+    equal(g.run(['seat', 'status', '--json']).stderr, '', '1108: the ordinary retry is quiet');
+    const silentMenu = g.run(['menu']);
+    check(silentMenu.stdout.includes('could not be established') && silentMenu.stdout.includes('keeps checking'), '1108: the menu still explains a silent boot-proof failure');
+    const silentDoctor = g.run(['doctor', '--json']);
+    const cachedFailure = ((JSON.parse(silentDoctor.stdout || '{}').library_checks ?? []) as { check: string; detail: string }[])
+      .find(item => item.check === 'restart.recovery');
+    check(cachedFailure !== undefined && cachedFailure.detail.includes('could not be established') &&
+      cachedFailure.detail.includes('keeps checking'), '1108: doctor still explains a silent boot-proof failure');
+  } finally { g.dispose(); }
+}
+
+// Interrupted attempts. Use the same fixture pages and boot source for each command.
+async function checkAttempts(section: number): Promise<void> {
+  const f = reportFixture('c253-run-'), probe = rrFixture('c253-boot-');
+  try {
+    const registry = join(f.workspace, '.claude/seats/_registry.json');
+    const entries = JSON.parse(fs.readFileSync(registry, 'utf8'));
+    for (const entry of entries.seats) {
+      if (entry.seat === 'viewer') Object.assign(entry, { department: 'deskpost', role: 'orchestrator' });
+      if (entry.seat === 'b-one') Object.assign(entry, { department: 'deskpost', role: 'performer' });
+    }
+    fs.writeFileSync(registry, JSON.stringify(entries));
+    const page = 'notes/2026-12-01-k1-a1';
+    const boot = '2026-12-01T12:00:01.000Z';
+    probe.boot(9601, Date.parse(boot));
+    const run = (yes: string, seat = 'b-one', unit = 'k1') => [
+      '# Attempt', '', '## Run', '', '- Kickoff: [[projects/one/kickoffs/' + unit + ']] r1, author_seat viewer.',
+      '- Kickoff hash: ' + '\x60' + 'a'.repeat(64) + '\x60.', '- Yes: Eric, ' + yes + '.',
+      '- Seat: \x60' + seat + '\x60, seat_id \x60' + '1'.repeat(32) + '\x60.', '- Session id: unrecorded.',
+      '- Agent: unrecorded.', '- Predecessor attempt: none.', '- State: started.', '',
+    ].join('\n');
+    const started = run('2026-12-01T04:00-08:00');
+    f.write('one', page, started);
+    f.section('one', 'Next', '- [x] Run k1: posted');
+    // Size the detailed pane separately so wrapping cannot split a fixture filename.
+    const commands = [['needs-you'], ['kickoff', 'status', '--seat', 'viewer'], ['dashboard', '--seat', 'viewer', '--width', '480', '--columns', '400']];
+    const read = (args: string[]) => probe.run(args, {}, f.workspace);
+    const { dashboardText, reportLines } = await import('../../src/dashboard.ts');
+    const views = (want: string[], avoid: string[] = []) => {
+      let needs: string[] = [], status = '';
+      const facts = (rows: { seat: string; current: string; state: string; reason: string; guidance: string; attempt_page: string;
+        details: { unit: string; page: string; state: string; reason: string; guidance: string }[] }[]) => {
+        const primary = rows.find(r => r.seat === 'b-one')!;
+        return [{ unit: primary.current, page: primary.attempt_page, state: primary.state, reason: primary.reason, guidance: primary.guidance },
+          ...primary.details.map(({ unit, page, state, reason, guidance }) => ({ unit, page, state, reason, guidance }))].filter(r => r.page);
+      };
+      for (const command of section === 1112 ? commands : [commands[Math.max(0, section - 1110)]!]) {
+        for (const flags of [[], ['--json']]) {
+          const result = read([...command, ...flags]);
+          equal(result.exit, 0, command.join(' ') + result.stderr.slice(0, 300));
+          const value = flags.length ? JSON.parse(result.stdout) : null;
+          const out = value?.report ? JSON.stringify(value.report.builders) : result.stdout;
+          if (section === 1112 && value) {
+            if (command[0] === 'needs-you') needs = value.sections[0].items.map((item: { text: string }) => item.text);
+            else if (command[0] === 'kickoff') status = JSON.stringify(facts(value));
+            else {
+              const rows = facts(value.report.builders);
+              equal(JSON.stringify(rows), status, '1112: builder status, reason and guidance agree by unit and page');
+              for (const row of rows) {
+                const matches = needs.filter(line => line.includes(row.page));
+                check(matches.length === 1 && [row.unit, row.state, row.reason, row.guidance].filter(Boolean).every(word => matches[0]!.includes(word))
+                  && (!!row.guidance === /(?:Run|restart) k1/.test(matches[0]!)), '1112: Needs you agrees on ' + row.page + ': ' + matches);
+              }
+              const primary = rows[0];
+              if (primary) for (const width of [45, 80, 120]) {
+                const compact = reportLines(value.report, width).row.map(line => line.map(part => part.text).join(''));
+                equal(compact.length, 2, '1112: compact height');
+                check(compact.every(line => line.length <= width), '1112: compact fits ' + width);
+                check(compact[1]!.includes('b-one ' + primary.state + ' ' + primary.unit) || compact[1]!.includes('1 builder'),
+                  '1112: compact primary or count ' + compact[1]);
+                for (const height of [3, 12]) {
+                  const lines = dashboardText(value, { width, rows: height, now: Date.now(), report: value.report }).split('\n');
+                  check(lines.length <= height && lines.every(line => line.length <= width), '1112: clipped to width and height');
+                  const builder = lines.find(line => line.startsWith('Builder b-one:'));
+                  if (height === 3) check(!builder, '1112: no clipped builder below frame');
+                  else check(!!builder && builder.includes(primary.state) && !builder.includes('running now'), '1112: truthful summary ' + builder);
+                }
+              }
+            }
+          }
+          if (value?.report) {
+            const pane = value.report.pane.flat().map((s: { text: string }) => s.text).join(' ').replace(/\s+/g, ' ');
+            const needs = JSON.stringify(value.report.needs_you);
+            for (const word of want) {
+              check(needs.includes(word), section + ' Needs you misses ' + word);
+              check(pane.includes(word), section + ' detailed pane misses ' + word);
+            }
+            equal(value.report.row.length, 2, 'compact dashboard fits two lines');
+          }
+          if (command[0] !== 'dashboard' && want.includes(page)) {
+            if (command[0] === 'kickoff' && value) {
+              const pages = value.flatMap((r: { attempt_page?: string; details?: { page: string }[] }) =>
+                [r.attempt_page, ...(r.details ?? []).map(d => d.page)]);
+              equal(pages.filter((p: string) => p === page).length, 1, 'one primary or detail for this attempt');
+            } else equal(out.split(page).length, 2, 'page appears once in ' + command[0]);
+          }
+          const tag = section + ' ' + command.join(' ') + flags.join('') + ': ';
+          for (const word of want) check(out.includes(word), tag + 'missing ' + word + ' in ' + out.slice(0, 440));
+          for (const word of avoid) check(!out.includes(word), tag + 'unexpected ' + word);
+        }
+      }
+    };
+    const restart = 'interrupted by the restart at ' + boot;
+    const none = ['Run k1', 'restart k1'];
+    const binding = join(f.workspace, '.claude/seats/b-one/binding.json');
+    const claim = (expected: string) => {
+      const result = read(['seat', 'status', '--seat', 'b-one', '--json']);
+      if (expected === 'unknown') check(result.exit !== 0 && !result.stdout.includes('"claim"'), 'seat status refuses bad binding');
+      else equal(JSON.parse(result.stdout).seats[0].claim, expected, 'seat status agrees with builder classification');
+    };
+    const { enterSeatClaim, exitSeatClaim } = await import('../../src/seatclaim.ts');
+    const second = 'notes/2026-11-30-k1-a2';
+    const later = run('2026-12-01T14:00+01:00');
+    const closed = 'Confirm the earlier terminal is closed';
+    claim('free');
+    if (section === 1110) {
+      const note = (book: string, title: string, hour: number) => {
+        const folder = join(f.workspace, 'shelf', book, 'wiki/notes');
+        fs.mkdirSync(folder, { recursive: true });
+        fs.writeFileSync(join(folder, 'fixture.md'), '---\ncaptured: 2026-12-01T' + hour +
+          ':00:00Z\nreview: pending\nfrom_seat: b-one\n---\n\n# ' + title + '\n');
+      };
+      note('reports', 'late report', 15);
+      const results: string[] = [];
+      for (const unit of ['k1', 'k2']) {
+        const done = unit === 'k1' ? second : 'notes/2026-11-30-k2-a1';
+        f.write('one', done, run('2026-12-01T14:00+01:00', 'b-one', unit) + '\n## Handback\nOutcome: pushed\n');
+        f.write('one', 'kickoffs/' + unit, '# Test\n\nROWS:\n');
+        note('letters', unit + ' handback: pushed', 14);
+        for (const pending of [false, true]) {
+          f.section('one', 'Next', pending ? '- [ ] Run ' + unit + ': posted\n- [ ] Run k3: later' : '');
+          const needs = read(['needs-you']).stdout;
+          const status = JSON.parse(read([...commands[1]!, '--json']).stdout);
+          const dashboard = JSON.parse(read([...commands[2]!, '--json']).stdout).report;
+          const request = JSON.parse(read(['meanwhile', 'prepare', '--seat', 'viewer', '--json']).stdout).request;
+          const checks = [needs.includes(unit + ', handed back (Outcome: pushed)') === pending, needs.includes(page) && needs.includes('interrupted')
+            && !needs.includes(closed) && (!pending || needs.includes('1 more queued')),
+            ...[status, dashboard.builders].map(rows => {
+              const row = rows.find((r: { seat: string }) => r.seat === 'b-one');
+              return row.state === 'handed back' && row.attempt_page === done && row.details.length === 1 &&
+                row.details[0].page === page && row.details[0].superseded && !row.details[0].guidance;
+            }), request.includes('Review b-one\u2019s handback'), request.includes('Reports filed after the handback letter: late report')];
+          if (!checks.every(Boolean)) results.push(unit + ' pending=' + pending + ' ' + checks.join(','));
+        }
+        if (unit === 'k2') {
+          f.section('one', 'Next', '');
+          f.write('desk', 'notes/2026-12-02-k2-review', '# Review');
+          const reviewed = JSON.parse(read(['meanwhile', 'prepare', '--seat', 'viewer', '--json']).stdout);
+          check(reviewed.runs.some((r: { state: string; attempt_page: string }) => r.state === 'reviewed' && r.attempt_page === done)
+            && !reviewed.request.includes('Review b-one\u2019s handback'), '1110: reviewed successor needs no further review');
+          check(!read(['needs-you']).stdout.includes('handed back'), '1110: no stale review request after review');
+        }
+        f.section('one', 'Next', '- [ ] Run k3: next\n- [ ] Run k4: later');
+        const queued = JSON.parse(read(['meanwhile', 'prepare', '--seat', 'viewer', '--json']).stdout);
+        check(queued.runs.some((r: { current: string; state: string; waiting: string[] }) =>
+          r.current === 'k3' && r.state === 'posted' && r.waiting.join() === 'k4') &&
+          !read(['needs-you']).stdout.includes('handed back'), '1110: next queue head follows ' + unit);
+        f.write('one', done, '# Draft');
+      }
+      equal(results.join(' | '), '', '1110: successor, interruption, status, dashboard, review, late Report');
+      f.section('one', 'Next', '');
+    }
+    if (section === 1109 || section === 1111) {
+      f.section('one', 'Next', '');
+      f.write('one', page, run('2026-02-25T11:00Z'));
+      f.write('one', second, run('2026-02-30T11:00Z'));
+      const march = '2026-03-03T00:00:00.000Z';
+      probe.boot(9601, Date.parse(march));
+      if (section === 1109) {
+        const { attemptReader } = await import('../../src/runstate.ts');
+        const { setBootProbeForSelfTest } = await import('../../src/boot.ts');
+        setBootProbeForSelfTest({ platform: () => 'linux', linuxBootTimeMs: () => Date.parse(march) });
+        try {
+          const states = attemptReader(f.workspace)('one', 'b-one', [page.slice(6), second.slice(6)], []);
+          check(states.length === 2 && states.every(s => s.state === 'interrupted' && !s.superseded && !s.guidance &&
+            s.reason === (s.page === page ? 'interrupted by the restart at ' + march : 'interrupted')),
+            '1109: impossible yes leaves both unresolved ' + JSON.stringify(states));
+        } finally { setBootProbeForSelfTest(null); }
+      } else {
+        for (const command of commands) {
+          const lines = command[0] === 'dashboard' ? JSON.stringify(JSON.parse(read([...command, '--json']).stdout).report.builders)
+            : read(command).stdout;
+          check(lines.includes(page) && lines.includes(second) && lines.split(march).length === 2
+            && !lines.includes(closed) && !lines.includes('newer yes'), '1111: impossible yes ' + command[0] + ' ' + lines.slice(0, 550));
+        }
+      }
+      probe.boot(9601, Date.parse(boot));
+      f.write('one', page, started);
+      f.write('one', second, '# Draft');
+    }
+    views([page, restart, 'restart k1', closed], ['running now', 'Run k1']);
+    if (section === 1109) {
+      const { readNeedsYou } = await import('../../src/needsyou.ts');
+      const { setBootProbeForSelfTest } = await import('../../src/boot.ts');
+      setBootProbeForSelfTest({ platform: () => 'linux', linuxBootTimeMs: () => null });
+      const items = () => readNeedsYou(f.workspace).sections[0]!.items.map(item => item.text).join('\n');
+      f.section('one', 'Next', '- [ ] Run k1: posted');
+      for (const body of ['# Draft', '## Rows\n']) {
+        f.write('one', page, body);
+        check(items().includes('waiting for you'), '1109: drafts are posted only');
+      }
+      for (const word of ['pushed', 'published', 'parked', 'stopped', 'done', '', 'invalid', '???', 'missing']) {
+        f.write('one', page, started + '\n## Handback\n' + (word === 'missing' ? '' : 'Outcome: ' + word));
+        const result = items();
+        check(['', 'invalid', '???', 'missing'].includes(word) ? result.includes(page) && result.includes('malformed Handback') && !result.includes('Run k1')
+          : result.includes('handed back (Outcome: ' + word + ')'), '1109: outcome ' + word + ': ' + result);
+      }
+      const held = enterSeatClaim(join(f.workspace, '.claude'), 'b-one');
+      try {
+        f.write('one', page, started);
+        for (const [body, supersedes] of [[later, true], [run('2026-12-01T12:00Z'), false], [run('bad'), false],
+          [run('2026-12-02T12:00Z', 'other'), false], ['## Rows\n' + later.split('## Run')[1], false], ['## Run\n', false]] as const) {
+          f.write('one', second, body);
+          equal(items().split('\n').some(line => line.includes(page) && line.includes('interrupted')), supersedes, '1109: only a strictly later yes on this seat supersedes');
+        }
+        f.write('one', second, '# Draft');
+        f.write('one', 'notes/2026-11-29-k2-a1', run('2026-12-01T13:30Z', 'b-one', 'k2'));
+        check(items().includes('interrupted') && items().includes('may be running'), '1109: another unit on this seat');
+        f.write('one', 'notes/2026-11-29-k2-a1', '# Draft');
+      } finally { exitSeatClaim(held); }
+      let at: number | null = Date.parse(boot);
+      setBootProbeForSelfTest({ platform: () => 'linux', linuxBootTimeMs: () => at, linuxBootId: () => null, windowsBootTimeMs: () => null, windowsBootEvents: () => null });
+      try {
+        check(items().includes(restart), '1109: Linux btime');
+        for (const stamp of [boot, 'bad', '2026-12-01T12:01Z']) {
+          f.write('one', page, run(stamp));
+          check(!items().includes('by the restart'), '1109: no proven earlier yes ' + stamp);
+        }
+        fs.utimesSync(f.hubFile('one', page), 1, 1);
+        check(items().includes('after a restart') && !items().includes(boot), '1109: clock change, no time');
+        at = null;
+        f.write('one', page, started);
+        check(!items().includes('by the restart'), '1109: unreliable boot');
+      } finally { setBootProbeForSelfTest(null); }
+    }
+    f.section('one', 'Next', '');
+    views([page, restart, 'restart k1'], ['Run k1']);
+    const queued = '- [ ] Run k2: next\n- [ ] Run k3: later';
+    f.section('one', 'Next', queued);
+    views([page, restart], none);
+    if (section === 1110) views(['1 more queued', 'waiting for you to start the seat and say yes'], none);
+    f.section('one', 'Next', '- [ ] Run k2: first\n- [ ] Run k1: later');
+    views([page, restart], none);
+    f.write('one', second, '# Draft\n## Rows\n');
+    f.section('one', 'Next', '- [ ] Run k1: first');
+    views([page, restart, 'Run k1', closed], ['restart k1', second, 'waiting for you']);
+    f.section('one', 'Next', '- [x] Run k1: done');
+    f.write('one', second, started);
+    views([page, second, restart], none);
+    f.write('one', second, '# Draft');
+    const held = enterSeatClaim(join(f.workspace, '.claude'), 'b-one');
+    try {
+      claim('held');
+      views([page, 'may be running'], [...none, second]);
+      f.write('one', second, later);
+      views([page, second, restart, 'may be running'], none);
+      f.section('one', 'Next', queued);
+      views([page, second, restart, 'may be running'], none);
+      f.open('viewer', ['desk']);
+      for (const args of commands.slice(1)) {
+        const result = read([...args, '--json']);
+        const data = JSON.parse(result.stdout);
+        const builders = JSON.stringify(data.report?.builders ?? data);
+        check(builders.includes('closed on this Desk') && !builders.includes(page) && !builders.includes(second), 'closed on viewer Desk');
+      }
+      f.open('viewer', ['desk', 'one']);
+    } finally { exitSeatClaim(held); }
+    f.section('one', 'Next', '');
+    probe.config.identities['4242'] = 'unreadable';
+    probe.config.listed['4242'] = true;
+    probe.save();
+    fs.writeFileSync(binding, JSON.stringify({ state: 'committed', agent_pid: 4242, agent_start_utc: boot }));
+    claim('orphaned');
+    views([page, 'unknown', 'earlier terminal is still open'], [...none, 'interrupted']);
+    fs.writeFileSync(binding, '{}');
+    claim('unknown');
+    views([page, 'unknown', 'earlier terminal is still open', 'binding.json'], [...none, 'interrupted']);
+    check(read(['desk', '--seat', 'b-one']).exit !== 0, 'own Desk refuses malformed binding');
+    fs.unlinkSync(binding);
+    f.write('one', second, '# Draft');
+    f.write('one', page, started + '\n## Handback\nOutcome: unrecognized\n');
+    views([page, 'malformed Handback'], none);
+    f.write('one', page, later);
+    views([page, 'interrupted', 'restart k1'], ['by the restart']);
+    f.write('one', page, '# draft');
+    views([], [page, second, 'interrupted']);
+    if (section === 1112) {
+      f.write('one', page, started + '\n## Handback\nOutcome: pushed\n');
+      const status = () => JSON.stringify(JSON.parse(read([...commands[2]!, '--json']).stdout).report.builders);
+      check(status().includes('handed back'), '1112: handed back');
+      f.write('desk', 'notes/2026-12-02-k1-review', '# Review');
+      check(status().includes('reviewed'), '1112: reviewed');
+      const plain = read(['dashboard', '--seat', 'other', '--width', '45']);
+      check(plain.exit === 0 && !plain.stdout.includes('Builder b-one'), '1112: ordinary viewer');
+    }
+  } finally { probe.dispose(); f.dispose(); }
 }

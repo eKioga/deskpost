@@ -1311,6 +1311,7 @@ export function restoreVerb(argv: string[], programRoot: string, workspace: stri
   // then the file it came from is inside a directory that has been moved.
   const recordText = readUtf8(recordFile);
   const record = JSON.parse(recordText) as Record<string, unknown>;
+  if (record['letter_archive'] === true) refuse('Letter archive parts cannot be restored as ordinary Shelf Books. Open the archived Book instead.');
   if (!('catalog_entry' in record)) refuse(`The archive record for ${slug} carries no catalog entry.`);
   if (findShelfCatalogEntry(catalogText, slug, `shelf/_catalog.md lists 'shelf/${slug}' more than once.`)) {
     refuse(`shelf/_catalog.md already lists a Book at shelf/${slug}. Repair the catalog before restoring.`);

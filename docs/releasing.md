@@ -448,6 +448,12 @@ On the release review page record the candidate commit, exact binary SHA-256, ha
 result and evidence. A fresh binary needs fresh observations. If a model declines before a tool call, record
 that separately from a hook-level refusal; neither proves an event reached a model's context.
 
+For every Codex fixture launch during a release, type `-c check_for_update_on_startup=false` after
+`--` in `deskpost seat start <seat> -- -c check_for_update_on_startup=false`, or pass the same
+option directly to `codex` when starting it yourself. The update menu can take the script's first
+Enter and change Codex mid-run, invalidating evidence tied to that version. Never change a person's
+Codex configuration or a real seat's stored flags for a release run.
+
 1. **Launcher:** start a named fixture seat through `deskpost seat start` in Claude Code or Codex.
    The session opens in that seat's Library and reports the named seat.
 2. **Claude Code closed Book:** ask for a shell read of a closed fixture Book page and an ordinary control command.

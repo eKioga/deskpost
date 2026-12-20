@@ -114,6 +114,20 @@
     "1051": ["kernel/src/win32proc.ts", "kernel/src/processverb.ts", "kernel/src/librarymove.ts"],
     "1052": ["kernel/src/win32proc.ts"],
     "1053": ["kernel/src/win32proc.ts", "kernel/src/librarymove.ts", "kernel/src/lifecycle.ts"],
-    "1197": ["kernel/src/librarymove.ts", "kernel/src/win32proc.ts", "kernel/src/cli.ts", "kernel/src/desk.ts"]
+    "1197": ["kernel/src/librarymove.ts", "kernel/src/win32proc.ts", "kernel/src/cli.ts", "kernel/src/desk.ts"],
+    "1100": ["kernel/src/boot.ts", "kernel/src/procstart.ts"],
+    "1101": ["kernel/src/restartrecovery.ts", "kernel/src/boot.ts", "kernel/src/workspace.ts", "kernel/src/cli.ts", "kernel/src/seat.ts"],
+    "1102": ["kernel/src/restartrecovery.ts", "kernel/src/boot.ts", "kernel/src/seatclaim.ts"],
+    "1103": ["kernel/src/restartrecovery.ts", "kernel/src/boot.ts", "kernel/src/workspace.ts", "kernel/src/cli.ts", "kernel/src/menu.ts", "kernel/src/doctor.ts", "kernel/src/seat.ts", "kernel/src/hookseatstart.ts"],
+    "1104": ["kernel/src/restartrecovery.ts", "kernel/src/seat.ts", "kernel/src/seatclaim.ts", "kernel/src/menu.ts"],
+    "1105": ["kernel/src/restartrecovery.ts", "kernel/src/seat.ts", "kernel/src/conversation.ts"],
+    "1106": ["kernel/src/restartrecovery.ts", "kernel/src/boot.ts", "kernel/src/locks.ts", "kernel/src/doctor.ts"],
+    "1107": ["kernel/src/postbox.ts", "kernel/src/seat.ts", "kernel/src/boot.ts", "kernel/src/restartrecovery.ts", "kernel/src/menu.ts"],
+    "1109": ["kernel/src/runstate.ts", "kernel/src/boot.ts"],
+    "1110": ["kernel/src/runstate.ts", "kernel/src/needsyou.ts", "kernel/src/dashboard.ts", "kernel/src/meanwhile.ts"],
+    "1111": ["kernel/src/runstate.ts", "kernel/src/dashboard.ts", "kernel/src/needsyou.ts"],
+    "1112": ["kernel/src/runstate.ts", "kernel/src/desk.ts"],
+    "1113": ["kernel/src/browse.ts"],
+    "1108": ["kernel/src/restartrecovery.ts", "kernel/src/cli.ts", "kernel/src/menu.ts", "kernel/src/doctor.ts", "kernel/src/manifeststore.ts", "kernel/src/undo.ts", "kernel/src/postbox.ts"]
   }
 }

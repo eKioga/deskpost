@@ -31,6 +31,8 @@ import { resolveContentPath } from './contentpath.ts';
 import { programRoot } from './programroot.ts';
 import { fencedLines, kickoffVerdict, parseKickoffNumbering, primaryTrainId, sectionStarts } from './kickoffcheck.ts';
 import { kickoffNameResolver } from './kickoffnames.ts';
+import { KICKOFF_SIZE_LIMIT } from './kickoff.ts';
+import { buildEnvelope } from './kickoffenvelope.ts';
 import { localDate } from './localdate.ts';
 import { noteJournalWrite } from './journal.ts';
 
@@ -167,6 +169,7 @@ export function writerReceiptProblem(text: string, file: string | undefined, wor
  * judged by `kernel/src/kickoffcheck.ts` with the program's own `docs/adr` and this Library's train register, which
  * `deskpost kickoff check` and `hub edit --mode new-page --page kickoffs/<id>` share. No register: the TRAIN rule is
  * skipped with a warning (standing answer 5); one that cannot be read is a problem, as the tool's `--train` says.
+ * A Kickoff over the size `kickoff send` carries is a warning (kickoffs/s283 row 3), measured as send measures it.
  */
 export function judgeKickoff(text: string, workspace: string, rules: { placeholders?: boolean; postedHint?: boolean; train?: boolean; names?: boolean; programRoot?: string; postingPage?: string } = {}): { problems: string[]; warnings: string[] } {
   const root = rules.programRoot ?? programRoot();
@@ -192,6 +195,8 @@ export function judgeKickoff(text: string, workspace: string, rules: { placehold
   catch (error) { numbering = { unreadable: `docs/areas.json cannot be read: ${(error as Error).message}` }; }
   const resolveName = kickoffNameResolver(workspace);
   const verdict = kickoffVerdict(text, { adrFiles, train, missingAdrs: 'warn', placeholders: rules.placeholders, postedHint: rules.postedHint, names: rules.names, resolveName: rules.names === false ? undefined : name => name === rules.postingPage ? { status: 'exists' } : resolveName(name), numbering });
+  const { bytes } = buildEnvelope('check', text);
+  if (bytes > KICKOFF_SIZE_LIMIT) warnings.push(`${bytes} bytes is over the ${KICKOFF_SIZE_LIMIT} bytes deskpost kickoff send carries to another office, which will refuse it; a Hub in this Library can hold it`);
   return { ...verdict, problems: [...verdict.problems, ...problems], warnings: [...warnings, ...verdict.warnings] };
 }
 

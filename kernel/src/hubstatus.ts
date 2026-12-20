@@ -21,7 +21,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { openLettersFor } from './capture.ts';
+import { letterAddresses, archiveOpenCommand, archivedLetter, openLettersFor } from './capture.ts';
 import { readSeatRegistry } from './desk.ts';
 import { nextShownLines, removeFrontmatter, sectionSpan, shownText, toLines } from './hubedit.ts';
 import { hubPages } from './hubpages.ts';
@@ -155,6 +155,11 @@ export function hubStatus(workspace: string, slug: string, seatOption?: string):
     // Each letter's review state, through the Shelf's own note reader: the file name without `.md`, to `review`.
     const letterReview = new Map<string, string>();
     try { for (const note of lettersBook === null ? [] : shelfNotes(lettersBook)) letterReview.set(path.basename(note.file).replace(/\.md$/i, ''), note.review); } catch { /* no letters read */ }
+    const historical = new Map<string,ReturnType<typeof letterAddresses>[number]>();
+    if (lettersOpen && lettersBook) {
+      try { for (const row of letterAddresses(lettersBook)) historical.set(path.posix.basename(row.page),row); }
+      catch { letterReview.clear(); add('pointers','letters','Letter history is unreadable. Check the archive lookup.'); }
+    }
     const ownRuns = runPointers(body);
     const otherRoots = new Map<string, string | null>();
     const kickoffPages = new Map<string, string[]>();
@@ -231,6 +236,15 @@ export function hubStatus(workspace: string, slug: string, seatOption?: string):
       // Letters, by their notes/ path, one by one only while the letters Book is open.
       for (const match of item.text.matchAll(/(?<![\w/])notes\/(\d{4}-\d{2}-\d{2}-[a-z0-9-]+)/g)) {
         const page = match[1]!;
+        const moved = historical.get(page);
+        if (moved && lettersBook) {
+          if (!openBooks.includes('shelf/_archive/' + moved.slug)) {
+            if (once('letter:' + page)) add('pointers', 'letters/notes/' + page, archiveOpenCommand(moved.slug));
+            continue;
+          }
+          try { letterReview.set(page, archivedLetter(lettersBook, moved).review); }
+          catch { add('pointers','letters/notes/' + page,'Archived letter is unreadable.'); continue; }
+        }
         if (!letterReview.has(page) || !once(`letter:${page}`)) continue;
         if (!lettersOpen) continue;
         const closed = letterReview.get(page) === 'done';

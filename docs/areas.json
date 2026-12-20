@@ -21,6 +21,8 @@
   },
   "areas": {
     "seats": [
+      "kernel/src/boot.ts",
+      "kernel/src/restartrecovery.ts",
       "kernel/src/librarymove.ts",
       "kernel/src/librarymovescreen.ts",
       "kernel/src/conversation.ts",
@@ -111,6 +113,7 @@
       "kernel/src/menuaccess.ts",
       "kernel/src/menuscreen.ts",
       "kernel/src/needsyou.ts",
+      "kernel/src/runstate.ts",
       "kernel/src/prompt.ts"
     ],
     "books": [

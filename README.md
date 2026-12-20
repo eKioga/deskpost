@@ -214,7 +214,7 @@ what is in them.
 
 ## Roadmap
 
-The current release is **1.7.10**, "Deskpost drops the reader map copy from a committed capture's journal". When an ordinary capture's Book manifest commits, Deskpost removes the saved copy of the Book's reader map from that capture's journal, so that part of a capture journal no longer grows with the size of the Book. The full roadmap is [`docs/roadmap.md`](docs/roadmap.md).
+The current release is **1.7.11**, "Restart Recovery and Letter Archives". Deskpost reports what a restart left behind, can free a proven older seat binding on Windows while keeping its conversation, and can archive eligible closed letters after approval. Closeout and shared Book edits report more clearly what landed and what still needs checking. The full roadmap is [`docs/roadmap.md`](docs/roadmap.md).
 In short:
 
 - **Next: builders working from Webtop**, reading and writing the shared collection, alongside the remaining work for builders to share the gate.

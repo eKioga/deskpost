@@ -75,12 +75,15 @@ import { markerField, markerPath, readMarker, withMarkerLock } from './workspace
 import { BasicMemoryRefusal, isLocalBackend, listFolderNodes, markerConnection, McpSession, moveNoteTo, needTools, noteBody, readExactOrNull, readListedContent, readProjectToolSurface, sendWrite } from './basicmemory.ts';
 import { recover, readRecords, completeStage, removeCompleted, ControlMovePending, controlTransportUnreachable, recordPendingControlMove } from './intent.ts';
 import { reportStageRunner, receiveReportOutcome, receiveReportControl } from './reportsend.ts';
-import { captureVerb, renderCapturedPage, linkConflictCopy } from './capture.ts';
+import { deskEntriesForSeat, resolveSeatName } from './seatdesk.ts';
+import { letterAddresses, letterReservations, archivedLetter, archiveOpenCommand, captureVerb, renderCapturedPage, linkConflictCopy } from './capture.ts';
 import { noteFrontmatter } from './shelfnote.ts';
 import { createServerProject, listServerProjects } from './bmconnection.ts';
 import { getShelfBook } from './shelfbook.ts';
 import { readSeatIdentityView } from './seatincarnation.ts';
 import { enterPostboxStateLock, exitBookLock } from './locks.ts';
+import { bootPlatform, currentBootKey, lockBlocksFromBeforeBoot, recordPredatesBoot, utcTimestampMs } from './boot.ts';
+import { testSeatAgentAlive } from './procstart.ts';
 import type { FiledConflict } from './reportsend.ts';
 
 export class PostboxRefusal extends Error {}
@@ -1749,12 +1752,37 @@ async function check(argv: string[], workspace: string): Promise<Record<string, 
  * in the cache first, and a second start with the same one spawns nothing. Its result lands in the cache, where the
  * Desk reads it. A Library with no Postbox spawns nothing and gets no answer.
  */
-export function startSessionCheck(workspace: string, session: string): 'started' | 'already-checked' | null {
+/** Why a launch did not start its Postbox check because the state lock is from before the restart (kickoffs/s281 row 7). */
+export const SESSION_CHECK_DEFERRED =
+  'deferred: the Postbox state lock is held from before the restart, so the Postbox check was not started; the next launch of this conversation runs it once that lock is gone';
+
+/**
+ * A SESSION CHECK RECORDED IN AN EARLIER BOOT does not stand for this one (kickoffs/s281 row 7; A4): a record carrying
+ * another boot's key, or a legacy record without a key whose start is proven to predate this boot. A record of this boot,
+ * or one whose time cannot be proven (the boot unreadable, a recent time), still suppresses a duplicate. On Linux the
+ * reboot does not reset the marker: restart recovery there only reports.
+ */
+function sessionCheckFromEarlierBoot(last: Record<string, unknown>): boolean {
+  if (bootPlatform() !== 'win32') return false;
+  const recorded = typeof last['boot'] === 'string' ? last['boot'] : null;
+  if (recorded !== null) {
+    const now = currentBootKey();
+    return now !== null && now !== recorded;
+  }
+  return recordPredatesBoot(utcTimestampMs(String(last['started_utc'] ?? '')));
+}
+
+export function startSessionCheck(workspace: string, session: string): 'started' | 'already-checked' | typeof SESSION_CHECK_DEFERRED | null {
   const state = readState(workspace);
   if (state === null || !UUID.test(String(state['project_id'] ?? ''))) return null;
   const last = state['session_check'] as Record<string, unknown> | null | undefined;
-  if (session && last?.['session'] === session) return 'already-checked';
-  updateState(workspace, { session_check: { session: session || null, started_utc: utcSeconds() } });
+  if (session && last?.['session'] === session && !sessionCheckFromEarlierBoot(last)) return 'already-checked';
+  // A STATE LOCK FROM BEFORE THE RESTART THAT THE NEXT WRITER CANNOT TAKE: the launch goes on, nothing records this
+  // conversation as checked, and the next launch after the lock is gone runs the check (A4; RR-46, RR-50).
+  const lockFile = path.join(workspace, 'internal', 'postbox', 'state.lock');
+  if (fs.existsSync(lockFile) && lockBlocksFromBeforeBoot(lockFile, (pid, start) => testSeatAgentAlive(pid, start, { fresh: true }))) return SESSION_CHECK_DEFERRED;
+  const boot = bootPlatform() === 'win32' || bootPlatform() === 'linux' ? currentBootKey() : null;
+  updateState(workspace, { session_check: { session: session || null, started_utc: utcSeconds(), ...(boot !== null ? { boot } : {}) } });
   const self = selfCommand();
   const child = spawn(self.file, [...self.args, 'postbox', 'check', '--send-first', '--workspace', workspace], {
     detached: true,
@@ -1980,6 +2008,17 @@ async function resumeConflict(workspace: string, id: string, deliveryId: string)
 }
 
 /** Save the immutable complete rendering before any Book mutation, with only the operation row in the cache. */
+function filedLetterPath(workspace:string, slug:string, page:string):string {
+  const book = getShelfBook(workspace,slug);
+  const address = letterAddresses(book).find(row=>row.original===page || row.page===page);
+  if (!address) return path.join(book.wikiPath,page+'.md');
+  const stateDirectory = path.join(workspace,'.claude');
+  const seat = resolveSeatName({stateDirectory});
+  if (seat.status !== 'named' || !deskEntriesForSeat(stateDirectory,seat.seat!,'books').includes('shelf/_archive/'+address.slug))
+    refuse('The destination Book is closed. Run ' + archiveOpenCommand(address.slug));
+  return archivedLetter(book,address).fullPath;
+}
+
 async function startConflictCopy(workspace: string, row: FiledConflictRow, filing: PostboxFiling, local: string, title: string): Promise<Record<string, PsJsonValue>> {
   const copyPage='notes/'+path.posix.basename(row.filed_page)+'-conflict-'+row.inbox_digest.slice(0,12);
   const opId='conflict-'+sha256OfText(JSON.stringify({delivery:row.delivery_id,path:row.path,digest:row.inbox_digest,updated:row.updated_at,page:copyPage}));
@@ -1997,7 +2036,7 @@ async function startConflictCopy(workspace: string, row: FiledConflictRow, filin
   const op:ConflictOperation={op_id:opId,delivery_id:row.delivery_id,state:'started',copy_page:copyPage,copy_text_digest:sha256OfText(text),inbox_path:row.path,inbox_updated_at:row.updated_at,inbox_digest:row.inbox_digest,filed_page:row.filed_page};
   const saved=conflictOperationPath(workspace,opId);
   mutateState(workspace,current=>{
-    if(JSON.stringify(conflictRows(current).find(r=>r.path===row.path))!==JSON.stringify(row) || fs.readFileSync(path.join(getShelfBook(workspace,'letters').wikiPath,row.filed_page+'.md'),'utf8')!==local)refuse('The conflict changed after preflight. Nothing was written.');
+    if(JSON.stringify(conflictRows(current).find(r=>r.path===row.path))!==JSON.stringify(row) || fs.readFileSync(filedLetterPath(workspace,'letters',row.filed_page),'utf8')!==local)refuse('The conflict changed after preflight. Nothing was written.');
     if(conflictOperations(current).some(r=>r.op_id===opId))return current;
     // A crash before the cache replace may leave the immutable file: reuse its exact rendering.
     if(fs.existsSync(saved)){
@@ -2048,7 +2087,7 @@ async function conflict(argv: string[], workspace: string): Promise<Record<strin
   if(row.path!==inboxPath(state.library_id,id))refuse('The conflict does not name this delivery in this Library inbox. Nothing was written.');
   if(disposition==='reopen'&&(row.disposition as {decided?:string}|null)?.decided!=='keep-filed')refuse('Only a keep-filed decision can be reopened. A file-as-new copy is final and remains an ordinary letter. Nothing was written.');
   if(!['letters','reports'].includes(row.filed_book)||! /^(notes|reviewed)\/[a-z0-9][a-z0-9./-]*$/.test(row.filed_page)||row.filed_page.split('/').some(part=>part==='.'||part==='..'))refuse('The filed conflict does not name a safe filed page. Nothing was written.');
-  const book=getShelfBook(workspace,row.filed_book), full=path.join(book.wikiPath,row.filed_page+'.md');
+  const book=getShelfBook(workspace,row.filed_book), full=filedLetterPath(workspace,row.filed_book,row.filed_page);
   const local=fs.readFileSync(full,'utf8');
   const session=await openPostbox(workspace,state);
   if(typeof session==='string')refuse(session);
@@ -2069,6 +2108,7 @@ async function conflict(argv: string[], workspace: string): Promise<Record<strin
     const stray=strayControlRefusal(filing.body,'The conflict body');
     if(stray!==null)refuse(stray);
     const copyPage='notes/'+path.posix.basename(row.filed_page)+'-conflict-'+row.inbox_digest.slice(0,12);
+    if(letterReservations(book).has(copyPage))refuse('The conflict copy name belongs to letter history.');
     if(fs.existsSync(path.join(book.wikiPath,copyPage+'.md'))){
       const operation=conflictOperations(state).find(op=>op.delivery_id===id&&op.inbox_digest===digest);
       refuse(operation ? `The fixed conflict copy already exists: deskpost postbox conflict ${id} --resume ${operation.op_id}. Nothing was written.` : 'The fixed conflict copy page already exists without an operation to resume. Nothing was written.');
