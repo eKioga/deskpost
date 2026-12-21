@@ -287,7 +287,10 @@ async function section1609(): Promise<void> {
     const cases: [string[], number, string][] = [
       [['kickoff', 'check'], 2, 'usage: library kickoff check <file> [--json] [--posted]\n'],
       [['kickoff', 'check', missing], 2, `kickoff-check: cannot read ${missing}: ENOENT: no such file or directory, open '${missing}'\n`],
-      [['kickoff', 'check', 'a.md', '--json', '--workspace'], 2, '--workspace needs a value after it.\n'],
+      [['kickoff', 'check', 'a.md', '--workspace'], 2, '--workspace needs a value after it.\n'],
+      [['kickoff', 'check', '--open'], 2, '--open needs a value after it.\n'],
+      [['kickoff', 'check', 'a.md', '--open', 'c264'], 2, 'usage: library kickoff check --open <id> [--json]\n'],
+      [['kickoff', 'check', '--open', '   '], 2, 'usage: library kickoff check --open <id> [--json]\n'],
       [['reports', 'triager', 'clerk', '--preflight'], 1, 'This Library has no Postbox yet: deskpost postbox setup --url <mcp-url> --preflight.\n'],
     ];
     for (const [args, exit, stderr] of cases) {
@@ -464,24 +467,32 @@ async function section1614(): Promise<void> {
     const functions = quoteStart < 0 ? '' : source.slice(quoteStart, source.indexOf('\n}', quoteStart) + 2);
     const posix = (value: string) => value.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, drive: string) => '/' + drive.toLowerCase());
     const quote = (value: string) => "'" + value.replace(/'/g, "'\"'\"'") + "'";
-    for (const exit of [0, 1]) {
-      const root = path.join(w.root, 'install-' + exit), log = path.join(root, 'calls');
+    // The installer's own failure functions (kickoffs/s293 row 8): `fail` before the switch, `fail_switched` after it.
+    const failures293 = source.split('\n').filter(line => /^fail(?:_switched)?\(\) \{/.test(line));
+    equal(failures293.length, 2, '1614 s293: the installer defines fail and fail_switched');
+    const failFunctions = failures293.join('\n');
+    // Green; the first doctor failing; the served-by doctor failing after an upgrade (`now` set). Exit 3 is the switched
+    // install's own status, and the message still says how to roll back.
+    for (const [name, first, served, upgrade, status] of [['green', 0, 0, false, 0], ['doctor', 1, 0, false, 3], ['served', 0, 1, true, 3]] as const) {
+      const exit = first;
+      const root = path.join(w.root, 'install-' + name), log = path.join(root, 'calls');
       const binary = path.join(root, 'current', 'bin', 'library');
       fs.mkdirSync(path.dirname(binary), { recursive: true });
-      fs.writeFileSync(binary, `#!/bin/sh\nprintf '%s\\n' "$@" "$PATH" >> ${quote(posix(log))}\ncase "$PATH" in "$BIN_DIR":*) exit ${exit} ;; *) exit 1 ;; esac\n`, { mode: 0o755 });
+      fs.writeFileSync(binary, `#!/bin/sh\nprintf '%s\\n' "$@" "$PATH" >> ${quote(posix(log))}\ncase "$PATH" in "$BIN_DIR":*) ;; *) exit 1 ;; esac\n[ "\${2:-}" = --served-by ] && exit ${served}\nexit ${exit}\n`, { mode: 0o755 });
       const script = path.join(root, 'step.sh');
-      fs.writeFileSync(script, `set -eu\nINSTALL_ROOT=${quote(posix(root))}\nexport BIN_DIR="$INSTALL_ROOT/bin"\nDESKPOST_WORKSPACE=''\nfail() { printf 'install.sh: %s\\n' "$1" >&2; exit 1; }\nsay() { printf '%s\\n' "$1"; }\n${functions}\n${closing}\n`);
+      fs.writeFileSync(script, `set -eu\nINSTALL_ROOT=${quote(posix(root))}\nexport BIN_DIR="$INSTALL_ROOT/bin"\nDESKPOST_WORKSPACE=''\n${upgrade ? 'now=1\n' : ''}${failFunctions}\nsay() { printf '%s\\n' "$1"; }\n${functions}\n${closing}\n`);
       const ran = spawnSync('sh', [posix(script)], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 10000 });
-      equal(ran.status, exit, '1614: doctor controls install outcome: ' + ran.stderr);
+      equal(ran.status, status, `1614: the ${name} closing check exits ${status}: ` + ran.stderr);
       check(fs.existsSync(log), '1614: doctor was called: ' + ran.stderr);
-      if (fs.existsSync(log)) {
+      if (fs.existsSync(log) && !upgrade) {
         const calls = fs.readFileSync(log, 'utf8').trimEnd().split('\n');
         equal(calls.length, 2, '1614: doctor ran once with one argument');
         equal(calls[0], 'doctor', '1614: doctor argument');
         check(calls[1]?.startsWith(posix(root) + '/bin:') === true, '1614: install bin first on doctor PATH');
       }
-      if (exit) {
-        check(ran.stderr.includes('library doctor is not green'), '1614: existing doctor failure message');
+      if (status) {
+        check(ran.stderr.includes(name === 'served' ? 'library doctor found a problem in the Libraries' : 'library doctor is not green'), '1614: existing doctor failure message');
+        check(ran.stderr.includes('It is in place; DESKPOST_ROLLBACK=1 switches back.'), '1614 s293: a switched failure still says how to roll back');
         check(!ran.stdout.includes('were not brought up to date'), '1614: failure prints no manual update line');
       } else {
         const lines = ran.stdout.trimEnd().split('\n');
@@ -489,6 +500,12 @@ async function section1614(): Promise<void> {
         check(lines.at(-1)?.includes('were not brought up to date by this installer') === true && lines.at(-1)?.includes(' init <folder>') === true, '1614: manual update is last');
       }
     }
+    // A failure before the switch keeps the generic status.
+    const before = path.join(w.root, 'before.sh');
+    fs.writeFileSync(before, `${failFunctions}\nfail 'the archive did not verify'\n`);
+    const early = spawnSync('sh', [posix(before)], { cwd: w.root, encoding: 'utf8', windowsHide: true, timeout: 10000 });
+    equal(early.status, 1, '1614 s293: a failure before the switch keeps status 1: ' + early.stderr);
+    check(source.includes('# Exit status: 0 installed and doctor green; 3 installed and switched') && source.includes('1 any other failure, which before the switch'), '1614 s293: the installer documents its exit statuses');
     const root = posix(w.root) + '/$(touch marker)`touch marker`"\'root';
     const advice = source.split('\n').find(line => line.startsWith('say "The Libraries'))!;
     const plugin = source.split('\n').find(line => line.includes('Run: claude plugin marketplace add'))!;
@@ -1456,6 +1473,20 @@ async function section1623(): Promise<void> {
       fs.writeFileSync(root, body(ticked, over));
       same(prepare(), { tidy: commands.length ? { decided: 'tidied', commands } : null }, `1623: tidy commands when ticked ${ticked}, over ${over}`);
     }
+    // kickoffs/s293 row 5: ## Now holds two Closed items lines, so its close-item would refuse. The replace-section repair
+    // comes first for that section; ## Next, with one pointer, keeps its plain close-item. Preparing changes nothing.
+    const pointer = (n: number) => `Closed items: [[projects/alpha/notes/2026-12-0${n}-hub-history-tidy-${n}]]`;
+    fs.writeFileSync(root, '# Alpha\n\n## Purpose\n\nFixture.\n\n## Now\n\n' + pointer(1) + '\n\n' + pointer(2) + '\n\n- [x] Finished now.\n\n## Next\n\n' + pointer(3) + '\n\n- [X] Finished next.\n');
+    const doubled = fs.readFileSync(root, 'utf8');
+    const repairNow = {
+      when: '## Now holds 2 Closed items lines, so close-item refuses there until it holds one',
+      repair: "Put ## Now's body, with one Closed items line, in a file, preview the replacement with it, then apply it",
+      preflight: ['deskpost', 'hub', 'edit', 'alpha', '--mode', 'replace-section', '--section', 'Now', '--content-path', '<file>', '--preflight'],
+      apply: ['deskpost', 'hub', 'edit', 'alpha', '--mode', 'replace-section', '--section', 'Now', '--content-path', '<file>', '--user-confirmed'],
+      plan_id_from: 'the preflight result; append --plan-id and that exact value',
+    };
+    same(prepare(), { tidy: { decided: 'tidied', commands: [repairNow, closeNow, closeNext] } }, '1623 s293: the repair comes before the blocked close-item, and Next keeps its own');
+    equal(fs.readFileSync(root, 'utf8'), doubled, '1623 s293: preparing left the Hub unchanged');
     equal(w.cli(['desk', 'close', 'project', 'alpha']).exit, 0, '1623: close Hub');
     same(prepare(), { tidy: null }, '1623: closed Hub has no tidy');
     equal(w.cli(['desk', 'open', 'project', 'alpha']).exit, 0, '1623: reopen Hub');
@@ -2370,6 +2401,23 @@ async function section1642(): Promise<void> {
       check(refusal.includes(named) && refusal.includes('nothing has been written'), `1642: ${label} hook is not Deskpost's and refuses: ${refusal || 'planned a write'}`);
       equal(fs.readFileSync(target, 'utf8'), text, `1642: ${label} refusal keeps the file`);
     }
+    // kickoffs/s293 row 6: a connected local Library with no shared Book list is told to rebuild it; one disconnected, or
+    // with the list recorded, is not.
+    const roster = (rows: { check: string; status: string; detail: string }[]) => rows.find(row => row.check === 'shared.discovery-roster');
+    const disconnected = roster(doctor());
+    check(disconnected?.status === 'pass' && !disconnected.detail.includes('collection rebuild'), '1642 s293: a disconnected Library is told to rebuild: ' + JSON.stringify(disconnected));
+    const markerFile = path.join(workspace, '.library', 'workspace.json');
+    const marker = JSON.parse(fs.readFileSync(markerFile, 'utf8').replace(/^\uFEFF/, ''));
+    equal(marker.backend, 'local', '1642 s293: the fixture Library is local');
+    marker.connections = { ...(marker.connections ?? {}), basic_memory: { url: 'http://127.0.0.1:9/mcp', collection_id: 'fixture-shared' } };
+    fs.writeFileSync(markerFile, JSON.stringify(marker));
+    const missing = roster(doctor());
+    check(missing?.status === 'warn' && missing.detail.includes('deskpost collection rebuild'), '1642 s293: a connected Library with no shared Book list is not told to rebuild: ' + JSON.stringify(missing));
+    const rosterFile = path.join(workspace, 'internal', 'book-manifests', 'shared', '_roster.json');
+    fs.mkdirSync(path.dirname(rosterFile), { recursive: true });
+    fs.writeFileSync(rosterFile, JSON.stringify({ schema: 1, generated_utc: '2026-12-20T00:00:00Z', books: [] }));
+    const present = roster(doctor());
+    check(present?.status === 'pass' && !present.detail.includes('collection rebuild'), '1642 s293: a recorded shared Book list is told to rebuild: ' + JSON.stringify(present));
   } catch (error) { failures.push('1642: ' + (error as Error).message); }
   finally { w.dispose(); }
 }
@@ -3285,6 +3333,13 @@ async function section1650(): Promise<void> {
     refused(['capture', 'letters', '--body', 'A body with no heading.'], 'Title is required', 'capture with no heading and no --title');
     refused(['capture', 'status', '--title', 'Wrong Book', '--body', 'Text.'], "No Shelf Book 'status' is listed", 'capture to no such Book');
     refused(['capture', 'letters', '--body', '# Only a heading'], 'holds only its heading', 'capture of a heading alone');
+    // kickoffs/s293 row 2 (Report 2026-12-20): a bad --why or capture date is refused before anything is written, and
+    // settles as unchanged, so closeout finds no gap.
+    const shelfFiles = () => { const out: string[] = []; const walk = (at: string) => { for (const entry of fs.readdirSync(at, { withFileTypes: true })) entry.isDirectory() ? walk(path.join(at, entry.name)) : out.push(path.join(at, entry.name)); }; walk(path.join(w.workspace, 'shelf')); return out.sort().join('|'); };
+    const shelfBefore = shelfFiles();
+    refused(['capture', 'letters', '--why', 'not-a-category', '--title', 'Bad why', '--body', 'Text.'], '--why must be one of', 'capture with a bad --why');
+    refused(['capture', 'letters', '--capture-date', '2026-02-30', '--title', 'Bad date', '--body', 'Text.'], 'CaptureDate must be a calendar date', 'capture with a bad capture date');
+    equal(shelfFiles(), shelfBefore, '1650 s293: a refused --why or capture date wrote a file');
     same(gaps(), [], '1650: closeout finds no gap after the refusals and the withdrawal');
     // The checkpoint's own status is closeout's reading of this conversation's ledger.
     const status = w.cp(['status', '--json']);
@@ -3420,6 +3475,31 @@ async function section1651(): Promise<void> {
   }
 }
 
+async function section1652(): Promise<void> {
+  const { tokenizeCommand } = await import('../../src/machine.ts');
+  const w = refusalFixture('c261-1652-');
+  try {
+    const workspace = path.join(w.root, 'Library with spaces');
+    equal(w.run(['init', workspace, '--registry-root', w.env.LIBRARY_WORKSPACES]).exit, 0, '1652: install a fixture registry row');
+    const command = ['library', 'forget', workspace];
+    const preview = w.run([...command, '--preflight', '--json']);
+    equal(preview.exit, 0, '1652: JSON preview');
+    const { plan_id: planId } = JSON.parse(preview.stdout);
+    const human = w.run([...command, '--preflight']);
+    equal(human.exit, 0, '1652: plain preview');
+    const apply = human.stdout.split(/\r?\n/).find(line => line.startsWith('deskpost library forget '));
+    equal(apply, "deskpost library forget '" + workspace + "' --user-confirmed --plan-id " + planId,
+      '1652: preflight puts the complete command on its own line');
+    if (!apply) return;
+    const [shim, ...args] = tokenizeCommand(apply);
+    equal(shim, 'deskpost', '1652: the line names the installed command');
+    const result = w.run(args);
+    equal(result.exit, 0, '1652: arguments copied from the apply line forget the fixture: ' + result.stderr);
+    equal(w.run([...command, '--preflight']).exit, 1, '1652: row is gone');
+    check(fs.existsSync(path.join(workspace, '.library', 'workspace.json')), '1652: the Library folder stays');
+  } finally { w.dispose(); }
+}
+
 export async function runLane(h: Harness): Promise<void> {
   ({ selected, prerequisite, check, equal, same, failures, runCli, runCliAsync, HERE, PROGRAM_ROOT, KERNEL_COMMAND, isCompiled } = h);
 if (selected(1600)) await section1600();
@@ -3444,7 +3524,7 @@ if (selected(1618)) await section1618();
 if (selected(1619) && prerequisite(1619, () => spawnSync('sh', ['-c', 'exit 0'], { encoding: 'utf8' }).status === 0, 'requires working sh (skipped on Windows without sh on PATH)')) await section1619();
 if (selected(1620)) await section1620();
 if (selected(1621)) await section1621();
-if (selected(1622)) await section1622();
+if (selected(1622) && prerequisite(1622, () => spawnSync(process.platform === 'win32' ? 'python' : 'python3', ['-I', '-c', 'pass'], { windowsHide: true, timeout: 5000 }).status === 0, 'requires Python for the subprocess writer')) await section1622();
 if (selected(1623)) await section1623();
 if (selected(1624)) await section1624();
 if (selected(1625)) await section1625();
@@ -3467,4 +3547,5 @@ if (selected(1648)) await section1648();
 if (selected(1649)) await section1649();
 if (selected(1650)) await section1650();
 if (selected(1651) && prerequisite(1651, () => !isCompiled(), 'requires the source fake server')) await section1651();
+if (selected(1652)) await section1652();
 }

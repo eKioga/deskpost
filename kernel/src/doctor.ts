@@ -21,7 +21,7 @@
  */
 
 import { postboxCache } from './postbox.ts';
-import { readProjectToolSurface } from './basicmemory.ts';
+import { markerConnection, readProjectToolSurface } from './basicmemory.ts';
 import { codexHookHash } from './codexhooktrust.ts';
 import { spawnSync } from 'node:child_process'; import { CODEX_HOOK_HASH_CHECKED, parseCodexVersion, compareVersions, codexSandboxSettings } from './codexversion.ts';
 import * as fs from 'node:fs';
@@ -36,7 +36,7 @@ import { argumentTable } from './verbs.ts';
 import { fileDoctorFindings } from './doctorreport.ts';
 import { releaseTuple } from './programroot.ts';
 import { homeDirectory, libraryResolved, readMarker, resolveWorkspace } from './workspace.ts';
-import { cachedRestartReport } from './restartrecovery.ts';
+import { cachedRestartReport, restartRecoveryDecision } from './restartrecovery.ts';
 import { readVaultConnection, type VaultConnection } from './vault.ts';
 import { enterBookLock, enterSeatRegistryLock, exitBookLock, listStaleRecoveryGuards } from './locks.ts';
 import { postboxLateDeliveriesRecent, captureBookRows, readSeatRegistry, readSeatRetirementRecords, seatRegistryConsistency } from './desk.ts';
@@ -1948,6 +1948,8 @@ function doctorChecks(workspace: string, program: string): { results: CheckResul
       const { guards, unreadable } = listStaleRecoveryGuards(workspace);
       return unreadable !== null ? `WARN: ${unreadable}` : guards.length ? `WARN: ${guards.map(guard => guard.message).join('\n')}` : 'no stale recovery guards';
     }) : { check: 'locks.stale-recovery-guard', status: 'skipped', detail: 'no Library here, so no recovery guards to check' },
+    // kickoffs/s293 row 6: a connected local Library with no shared Book list searches no shared Book until it is rebuilt.
+    workspace ? runCheck('shared.discovery-roster', () => sharedDiscoveryRoster(workspace)) : { check: 'shared.discovery-roster', status: 'skipped', detail: 'no Library here, so no shared Book list to check' },
     ...(workspace ? [runCheck('workspace.powershell-registrations', () => {
       const scripts = libraryScriptRegistrations(workspace).filter(row => ownedRegistration(row.entry, deskpostScripts(program)) !== null);
       return scripts.length
@@ -2050,8 +2052,23 @@ function refreshUnfinished(program: string): CheckResult[] {
   }];
 }
 
+/** `shared.discovery-roster`: a connected local Library's shared Book list, which discovery and search read. */
+function sharedDiscoveryRoster(workspace: string): string {
+  if (markerConnection(workspace) === null) return 'this Library is not connected to a shared collection, so it keeps no shared Book list';
+  const roster = path.join(workspace, 'internal', 'book-manifests', 'shared', '_roster.json');
+  if (fs.existsSync(roster)) return 'the shared Book list is recorded';
+  return `WARN: this Library is connected to a shared collection but has no shared Book list (${roster}), so discovery and search ` +
+    'cover no shared Book. Run deskpost collection rebuild from this Library.';
+}
+
 /** `restart.recovery`: the last restart recovery pass for this boot, as the notice said it. A WARN while anything is left. */
 function restartRecoveryDetail(workspace: string): string {
+  // kickoffs/s293 row 2: a records folder this command may not write is said here, never on every command's own output.
+  const decision = restartRecoveryDecision(workspace);
+  if (decision?.records_denied) {
+    return `WARN: restart recovery could not write its records folder ${decision.records_denied}, so commands here leave it to a ` +
+      'command run where that folder can be written (outside a sandbox); start a seat or run deskpost doctor there after a restart.';
+  }
   const cached = cachedRestartReport(workspace);
   if (cached === null) return 'no restart recovery was needed for this Library since the computer last started';
   if (!cached.lines.length) return 'restart recovery ran after the computer last started and found nothing to clear or report';

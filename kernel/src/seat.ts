@@ -1457,6 +1457,13 @@ async function seatStart(argv: string[], options: { human?: boolean } = {}): Pro
   const project = projectSlugArgument(parsed.options.get('project') ?? '');
   let command = parsed.options.get('command') ?? 'claude';
   const noLaunch = parsed.flags.has('no-launch');
+  // NO TERMINAL, NO ASSISTANT (kickoffs/s291): an agent's shell that runs `seat start` has no terminal to hand the
+  // assistant, which then fails with its own error after the JSON said the seat started. With standard input not a
+  // terminal, an applied start does exactly what --no-launch does once the seat is written: no assistant, no new
+  // conversation record, the claim released when this command ends. The plan, the preview and a seat's creation are
+  // unchanged, so a preview's plan id still applies. LIBRARY_SEAT_START_TERMINAL=1 is a FIXTURE SWITCH for the
+  // self-test sections that prove a launch, whose children never have a terminal; a real run never sets it.
+  const launches = !noLaunch && (process.stdin.isTTY === true || process.env['LIBRARY_SEAT_START_TERMINAL'] === '1');
   if (parsed.options.has('intent') && !['new', 'resume'].includes(parsed.options.get('intent')!)) refuse('--intent takes new or resume.');
   if (parsed.options.has('fallback-assistant') && !['claude', 'codex'].includes(parsed.options.get('fallback-assistant')!)) refuse('--fallback-assistant takes claude or codex.');
   const planId = parsed.options.get('plan-id') ?? '';
@@ -1805,7 +1812,7 @@ async function seatStart(argv: string[], options: { human?: boolean } = {}): Pro
     // THE CONVERSATION HISTORY, FOR THE ONE ENTRY ROUTE THAT WRITES NO BINDING (Start-LibrarySeat.ps1:508), inside the
     // lock this block already holds, and only when a conversation is actually started. `source` is `launcher`: a
     // locator, never identity.
-    if (!noLaunch && conversationId) {
+    if (launches && conversationId) {
       const entry = readRegistryRows(registryFile).find((row) => String(row['seat']) === seat);
       syncSeatConversationSeed(workspace, stateDirectory, seat);
       const plan = seatConversationDocument(stateDirectory, seat, conversationId, String(entry?.['seat_id'] ?? ''), 'launcher', assistant ?? undefined);
@@ -1829,7 +1836,7 @@ async function seatStart(argv: string[], options: { human?: boolean } = {}): Pro
     // A -NoLaunch RUN KEEPS WHATEVER WAS THERE, because it starts no conversation to replace it with.
     // A launch that names no conversation (a new Codex one, whose id its session reports later) keeps the record too:
     // replacing it with nothing would drop the conversation the menu just said stays resumable (inspection #4).
-    writeSeatActivity({ stateDirectory, seat, note: 'seat entered', keepConversation: noLaunch || !conversationId, conversation: noLaunch ? '' : conversationId, assistant: assistant ?? undefined });
+    writeSeatActivity({ stateDirectory, seat, note: 'seat entered', keepConversation: !launches || !conversationId, conversation: launches ? conversationId : '', assistant: assistant ?? undefined });
     // THE FOLDER THAT HOLDS THE COMMAND THE LIBRARIAN IS TOLD TO TYPE (PLAN-assistant-onboarding.md step 0, #4): an
     // installed binary runs from `<root>\versions\<v>\bin`, which holds only library.exe; the `deskpost` and `library`
     // shims are in `<root>\bin`. A Librarian started from a terminal with a stale PATH then finds `deskpost` too.
@@ -1857,16 +1864,16 @@ async function seatStart(argv: string[], options: { human?: boolean } = {}): Pro
       desk_directory: deskDirectory,
       desk_migrated: false,
       legacy_desk_retired: false,
-      claim_held: !noLaunch,
-      ...(noLaunch ? { claim_note: 'released when this command ended; nothing was launched' } : {}),
+      claim_held: launches,
+      ...(launches ? {} : { claim_note: 'released when this command ended; nothing was launched' }),
       environment: ['LIBRARY_SEAT', 'LIBRARY_SEAT_CLAIM', 'LIBRARY_WORKSPACE', 'DESKPOST_ASSISTANT', 'DESKPOST_LAUNCHER_PID', 'PATH'],
       workspace,
       picked: false,
       assistant,
       ...(existing !== null && requestedAssistant ? { launch_only: `launch only: ${requestedAssistant}. To save it for future launches, run deskpost seat settings ${seat} --assistant ${requestedAssistant}.` } : {}),
-      ...(noLaunch ? {} : { conversation: conversationId }),
+      ...(launches ? { conversation: conversationId } : {}),
       conversation_action: conversationAction,
-      conversation_recorded: !noLaunch && conversationId !== '',
+      conversation_recorded: launches && conversationId !== '',
       command: command,
       command_args: agentArguments,
       ...(launchPlan.record.state === 'valid' ? { launch_line: escapedArgv([command, ...agentArguments]) } : {}),
@@ -1902,7 +1909,7 @@ async function seatStart(argv: string[], options: { human?: boolean } = {}): Pro
       // S97 ROW 1: what the options set, after every existing key, and only when one was given.
       ...(existing === null && plan !== null && plan.options ? planJson(plan) : {}),
     };
-    if (noLaunch) return { result, exitCode: 0 };
+    if (!launches) return { result, exitCode: 0 };
     if (existing !== null) {
       try {
         for (const book of unopenedDefaultBooks(workspace, seat)) {

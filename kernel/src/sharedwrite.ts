@@ -50,6 +50,7 @@ import type { BmVerdict, McpSession } from './basicmemory.ts';
 import { createNote, deleteNote, replaceNote, WriteBudget, type WriteRecovery } from './bmwrite.ts';
 import { openServer } from './bmconnection.ts';
 import { enterSharedWriter } from './locks.ts';
+import { recordNewSharedBook } from './sharedmanifests.ts';
 import { homeDirectory } from './workspace.ts';
 import { postboxCache } from './postbox.ts';
 import { assertSeatClaimHeld } from './seatclaim.ts';
@@ -336,7 +337,7 @@ function unsettled(context: Context, what: string, reason: string, recordId: str
   if (!recordId) refuse(`The write of Catalog ${what} is unsettled: ${reason}. Run deskpost shared init --preflight to see whether it landed.`);
   refuse(
     `The write of ${what} is unsettled: ${reason}. Its change record is ${recordId}; run deskpost shared reconcile ${context.slug} ` +
-      'to see whether it landed. Check the page before repeating an append. Run the same command with --preflight before trying again.',
+      'to check which recorded text is current. Check the page before repeating an append. Run the same command with --preflight before trying again.',
   );
 }
 
@@ -1523,6 +1524,10 @@ async function runNewBook(parsed: ParsedArguments, workspace: string, connection
     refuse("Nothing was written: the plan_id given is not this preview's. The Book or the Catalog may have changed since the preview; rerun --preflight and pass its exact plan_id.");
   }
   const records = await writeBookSteps(opened, workspace, 'new-book', steps, catalog);
+  try { recordNewSharedBook(workspace, slug); }
+  catch (error) {
+    process.stderr.write(`shared/${slug} was made, but the local browse list could not be updated: ${(error as Error).message}. Run deskpost collection rebuild.\n`);
+  }
   return {
     schema: 1,
     operation: 'Make a shared Book',

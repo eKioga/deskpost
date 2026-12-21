@@ -16,6 +16,7 @@ import { getShelfBook } from './shelfbook.ts';
 import { shelfNotes } from './shelfnote.ts';
 import { hubStatus } from './hubstatus.ts';
 import { sectionSpan, shownText, toLines } from './hubedit.ts';
+import { closedRoot } from './hubtidy.ts';
 import { enterSeatRegistryLock, enterBookLock, exitBookLock } from './locks.ts';
 import { writeAtomicText } from './fsx.ts';
 import type { PsJsonValue } from './psjson.ts';
@@ -79,9 +80,21 @@ function prepareCloseout(workspace: string, stateDirectory: string, seat: string
   for (const section of ['Now', 'Next']) {
     const span = sectionSpan(lines, section);
     if (!span) continue;
+    let repaired = false;
     for (let index = span.start + 1; index < span.end; index++) {
       const line = shown[index];
-      if (line && /^(?:[-*+]|[0-9]+\.)[ \t]+\[[xX]\][ \t]+/.test(line)) commands.push({ argv: ['deskpost', 'hub', 'edit', hub, '--mode', 'close-item', '--section', section, '--match-text', line] });
+      if (!line || !/^(?:[-*+]|[0-9]+\.)[ \t]+\[[xX]\][ \t]+/.test(line)) continue;
+      // TWO CLOSED ITEMS LINES IN THE SECTION BLOCK ITS CLOSE-ITEM (kickoffs/s293 row 5): close-item names the
+      // replace-section repair and refuses, so that repair comes first here, once per section, as close-item counts them.
+      const pointers = repaired ? 0 : closedRoot(lines, index, index, '')?.pointers ?? 0;
+      if (pointers > 1) {
+        repaired = true;
+        const replace = ['deskpost', 'hub', 'edit', hub, '--mode', 'replace-section', '--section', section, '--content-path', '<file>'];
+        commands.push({ when: `## ${section} holds ${pointers} Closed items lines, so close-item refuses there until it holds one`,
+          repair: `Put ## ${section}'s body, with one Closed items line, in a file, preview the replacement with it, then apply it`,
+          preflight: [...replace, '--preflight'], apply: [...replace, '--user-confirmed'], plan_id_from: 'the preflight result; append --plan-id and that exact value' });
+      }
+      commands.push({ argv: ['deskpost', 'hub', 'edit', hub, '--mode', 'close-item', '--section', section, '--match-text', line] });
     }
   }
   if (!commands.length && !over) return { tidy: null };
@@ -150,7 +163,8 @@ export function runCheckpointVerb(argv: string[], input?: string, answerUnavaila
       if (!['codex','claude'].includes(harness)) throw Error('--harness is codex or claude.');
       prompt=checkpointPrompt(next.request!,next,harness==='codex'?'$':'/');
     } else if (action === 'observe') {
-      const event: unknown = JSON.parse(stdin());
+      const text = stdin();
+      const event: unknown = text.trim() ? JSON.parse(text) : undefined;
       if (!own(event) || !['command', 'cmd', 'tool_input', 'input'].some(key => key in event))
         throw Error('checkpoint observe reads one tool-result object as JSON on stdin, with command, cmd, tool_input or input; a bare writer receipt is not that shape.');
       next=observeCheckpointResult(state,event as CheckpointToolResult,at,true);

@@ -319,11 +319,17 @@ export class McpSession {
       // FROM HERE ON THE REQUEST MAY HAVE REACHED THE SERVER (kickoffs/s178-r2 row 5): TransportUncertain, same words.
       const name = (error as Error).name;
       if (name === 'TimeoutError' || name === 'AbortError') {
-        throw new TransportUncertain(`MCP ${method} failed: ${this.url} did not answer within ${Math.round(timeout / 100) / 10} s, so nothing was read from it.`);
+        const tool = method === 'tools/call' ? field(params, 'name') : null;
+        const request = typeof tool === 'string' ? ` (${tool})` : '';
+        throw new TransportUncertain(`MCP ${method}${request} failed: ${this.url} did not answer within ${Math.round(timeout / 100) / 10} s, so nothing was read from it.`);
       }
-      const cause = (error as Error & { cause?: { code?: unknown; message?: unknown } }).cause;
-      const detail = cause?.code ?? cause?.message;
-      throw new TransportUncertain(`MCP ${method} failed: ${(error as Error).message}${detail ? ` (${String(detail)})` : ''}`);
+      const failure = error as Error & { code?: unknown; cause?: { code?: unknown; message?: unknown } };
+      const cause = failure.cause ?? failure;
+      if (cause.code === 'EPERM' || cause.code === 'EACCES') {
+        throw new TransportUncertain(`MCP ${method} failed: the connection was denied (${cause.code}). Sandbox network restrictions can cause this.`);
+      }
+      const detail = cause.code ?? failure.cause?.message;
+      throw new TransportUncertain(`MCP ${method} failed: ${failure.message}${detail ? ` (${String(detail)})` : ''}`, { cause });
     }
     if (method === 'initialize') {
       const session = response.headers.get('Mcp-Session-Id');
@@ -357,12 +363,13 @@ export class McpSession {
     return frames[frames.length - 1];
   }
 
-  async initialize(): Promise<void> {
-    const answer = await this.once(
-      'initialize',
-      { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: this.clientName, version: '1.0.0' } },
-      false,
-    );
+  async initialize(options: { retryConnectionReset?: boolean } = {}): Promise<void> {
+    const params = { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: this.clientName, version: '1.0.0' } };
+    const answer = await this.once('initialize', params, false).catch((error: unknown) => {
+      if (!(options.retryConnectionReset && error instanceof TransportUncertain &&
+        (error.cause as { code?: unknown } | undefined)?.code === 'ECONNRESET')) throw error;
+      return this.once('initialize', params, false);
+    });
     const error = field(answer, 'error');
     if (error !== undefined && error !== null) refuse(`MCP initialization was rejected: ${String(field(error, 'message') ?? '')}`);
     await this.once('notifications/initialized', {}, true);

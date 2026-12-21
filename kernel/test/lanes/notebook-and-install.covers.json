@@ -90,6 +90,7 @@
     "1648": ["kernel/src/checkpoint.ts"],
     "1649": ["kernel/src/checkpoint.ts"],
     "1650": ["kernel/src/checkpoint.ts", "kernel/src/capture.ts"],
-    "1651": ["kernel/src/checkpoint.ts", "kernel/src/sharedwrite.ts"]
+    "1651": ["kernel/src/checkpoint.ts", "kernel/src/sharedwrite.ts"],
+    "1652": ["kernel/src/workspace.ts"]
   }
 }

@@ -171,6 +171,10 @@ A `triage batch` containing only review actions applies without a yes.
 On Windows, run `deskpost upgrade` from a terminal outside the sessions the install serves, or choose **Upgrade to <version>** when the main menu offers it. The Command Prompt installer and PowerShell forwarder can also upgrade an existing install. Close any sessions the installer names.
 On Linux, rerun the [install.sh line](../../README.md#install-from-a-terminal) to apply the upgrade. `deskpost upgrade --check` checks availability.
 After upgrading, an ordinary command that opens a Library can run restart recovery on the current boot.
+From 1.7.12, the main menu opens without the recovery notice. Run `deskpost doctor` to see the
+report while it is current. Pending checkpoint requests are no longer listed as recovery findings.
+If the Linux installer exits with status 3, the new version is in place and one of the closing
+doctor checks found a problem. Read the doctor's output before deciding whether to roll back.
 On Windows the upgrade normally brings the Libraries it serves up to date in the same plan and
 names any it left behind. A Library the install does not serve still needs
 `deskpost init <folder>` afterwards. `deskpost rollback` switches the program back and names the

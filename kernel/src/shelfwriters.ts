@@ -47,6 +47,7 @@ import {
   type BookMutation,
 } from './mutation.ts';
 import { sha256OfBytes, sha256OfText } from './sha.ts';
+import { getSeatClaimState } from './seatclaim.ts';
 import { psSortCompare, psSortUnique } from './pssort.ts';
 import {
   ARCHIVE_FOLDER,
@@ -940,13 +941,26 @@ function deletePlan(workspace: string, slug: string, reason: string, actingSeat:
   if (foreign.length) {
     // Refused BEFORE a plan_id is issued: an approval for an operation already certain to fail is
     // worse than no approval.
+    // EACH SEAT'S OWN ROUTE, BY ITS CLAIM (kickoffs/s221 row 4; kickoffs/s293-r2 row 18): a running seat is asked by
+    // letter to close it; a seat not running is started and closes it there, because a close is a Desk write its own
+    // claim must make (seatclaim.ts assertSeatClaimHeld); a seat whose holder is gone is released first.
+    const close = `deskpost desk close book ${slug} --location shelf`;
+    const route = (seat: string): string => {
+      let state = 'unknown';
+      let agentAbsent = false;
+      try { const claim = getSeatClaimState(desks, seat); state = claim.state; agentAbsent = claim.agentAbsent; } catch { /* named below as unreadable */ }
+      if (state === 'held') return `${seat} is running: ask it to run ${close} (a letter: deskpost capture letters --why for-seat --for ${seat})`;
+      // `seat release` frees only a record whose agent is gone (seat.ts, seatRelease); one that may still run is re-bound.
+      if (state === 'orphaned' && agentAbsent) return `${seat}'s session is gone: release it with deskpost seat release ${seat} --preflight and apply the plan it shows with its --plan-id, then start it with deskpost seat start ${seat} and run ${close} there`;
+      if (state === 'orphaned') return `${seat}'s claim holder is gone while its agent may still run: re-bind it from that conversation with deskpost seat enter ${seat} and run ${close} there, or end that session first`;
+      if (state === 'free') return `${seat} is not running: start it with deskpost seat start ${seat} and run ${close} there`;
+      return `${seat}'s state could not be read: run ${close} in that seat's session`;
+    };
     refuse(
       `shelf/${slug} is open at ${foreign.length} other seat(s): ${foreign.join(', ')}. ` +
         'Deletion would leave each of them an entry naming a Book that no longer exists, and entitling ' +
         'them to whatever Book lands on that slug next. Close it at those seats first: ' +
-        // EACH SEAT'S OWN COMMAND (kickoffs/s221 row 4): the remedy named, not only the state.
-        foreign.map((seat) => `ask ${seat} to run deskpost desk close book ${slug} --location shelf (a letter: deskpost capture letters --why for-seat --for ${seat})`).join('; ') +
-        '; a seat not running closes it at its next start.',
+        foreign.map(route).join('; ') + '.',
     );
   }
   const wasOpen = holders.length > 0;

@@ -6,6 +6,7 @@
     "tools": ["tools/**", ".githooks/**", ".forgejo/**"],
     "docs": ["docs/**", "**/*.md"]
   },
+  "productFloor": 20,
   "heavy": 3,
   "bloated": 6
 }

@@ -258,6 +258,19 @@ export function changeTrain(workspace: string, action: string, id: string, optio
     }
     if (action === 'set') {
       if (!Object.keys(fields).length) throw new Error('Train set needs at least one of --lane, --group or --note.');
+      // A STORED NOTE IS NEVER REPLACED BLIND (kickoffs/s293 row 4; Report 2026-11-17, five notes lost). Read under the
+      // register lock, so a second writer sees the first's note: the new note keeps the stored prose (the text before
+      // its manifest block) as its start, and may add to it or change the block. Nothing is written otherwise.
+      const stored = item!.note ?? '';
+      if (fields.note !== undefined && stored && fields.note !== stored) {
+        const found = manifestBlock(stored);
+        const prose = stored.slice(0, found.at >= 0 ? found.at : found.unread >= 0 ? found.unread : stored.length);
+        if (!fields.note.startsWith(prose)) {
+          throw new Error(`Train item '${id}' already has a note, and the new one does not keep it, so nothing was written. ` +
+            'A note may add to the stored text or change its manifest block, never drop or rewrite it: start the new note ' +
+            `with the stored text. Stored: ${readerText(JSON.stringify(prose))}`);
+        }
+      }
       const before = Object.fromEntries(Object.keys(fields).map(key => [key, item![key as keyof typeof fields] ?? null]));
       Object.assign(item!, fields);
       const committed = commit(workspace, record, at, by, action, id, before, fields);

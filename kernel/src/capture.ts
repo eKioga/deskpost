@@ -88,6 +88,8 @@ import { captureBookRows, seatConversationRecord } from './desk.ts';
 import { notebookScope } from './notebooklayout.ts';
 import { assertInsideRoot, convertToBookPagePath, lexists, renderPageBody, type RenderedPage } from './pagepath.ts';
 import { collectionBookSlugs } from './collectionbooks.ts';
+import { parseBookRoot } from './places.ts';
+import { quoteSharedCommandPath } from './sharedwrite.ts';
 import { isLocalBackend } from './basicmemory.ts';
 import { localDate } from './localdate.ts';
 import { releaseTuple } from './programroot.ts';
@@ -1815,7 +1817,7 @@ export function lettersListVerb(argv: string[], workspace: string): WriterResult
           })].join('\n')
       : `No open letters for seat '${seat}'.`;
     const postboxLine = postbox === null ? '' : postbox.checked
-      ? `\nPostbox checked now: ${postbox.filed} filed.`
+      ? `\nPostbox checked now: ${postbox.filed} ${postbox.filed === 1 ? 'letter or Report' : 'letters or Reports'} filed for this Library, for any of its seats.`
       : `\nPostbox not reached (${postbox.error}); last checked ${postbox.last_check ?? 'never'}. Letters filed before then are listed.`;
     return { refusal: null, value, text: text + postboxLine };
   } catch (error) {
@@ -2765,8 +2767,28 @@ function getPage(argv: string[], workspace: string): WriterResult {
   let book: ReturnType<typeof getShelfBook>;
   try { book = getShelfBook(workspace, slug); }
   catch (error) {
-    if (/^[a-z0-9][a-z0-9-]*$/.test(slug) && isLocalBackend(workspace) && collectionBookSlugs(workspace, 'active').includes(slug)) {
-      refuse(`'${slug}' is a Book in this Library's own collection, not on the Shelf. Nothing was written.`);
+    if (/^[a-z0-9][a-z0-9-]*$/.test(slug) && isLocalBackend(workspace)) {
+      if (collectionBookSlugs(workspace, 'active').includes(slug)) {
+        refuse(`'${slug}' is a Book in this Library's own collection, not on the Shelf. Nothing was written.`);
+      }
+      // THE OPEN SHARED BOOK (kickoffs/s288 row 3), as collection replace-page routes it: the collection keeps only a
+      // read-only archive of the slug, and the shared Book is open on this seat's Desk, so its own get-page is named.
+      if (collectionBookSlugs(workspace, 'archive').includes(slug)) {
+        const stateDirectory = path.join(workspace, '.claude');
+        const givenSeat = parsed.options.get('seat')?.trim();
+        let seat: string | null = null;
+        try { seat = resolveSeatName({ seat: givenSeat, stateDirectory }).seat ?? null; } catch { seat = null; }
+        if (seat && deskEntriesForSeat(stateDirectory, seat, 'books').some((entry) => parseBookRoot(entry.trim())?.root === `shared/${slug}`)) {
+          // An output path the shared get-page cannot take (a single quote) keeps the Shelf error: no new refusal here.
+          let out: string | null = null;
+          try { out = quoteSharedCommandPath(path.resolve(givenOut), process.platform, true); } catch { out = null; }
+          if (out !== null) {
+            // The command ends the message, so no sentence's full stop is pasted with it.
+            const command = ['deskpost shared get-page', slug, convertToBookPagePath(pagePath), '--out', out, ...(givenSeat ? ['--seat', seat] : [])].join(' ');
+            refuse(`'${slug}' is not on the Shelf, and this Library's collection holds only its read-only archive. Nothing was written. For the open shared Book use: ${command}`);
+          }
+        }
+      }
     }
     throw error;
   }

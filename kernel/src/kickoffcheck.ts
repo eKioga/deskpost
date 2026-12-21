@@ -14,10 +14,13 @@
  *   (e) every `ADR-NNNN` it names has a file `docs/adr/NNNN-*.md` (kickoffs/s127 row 2: s125's named one that did not);
  *   (f) a line that runs the acceptance matrix (`Invoke-AcceptanceMatrix`) gives `-Row` one row, never a comma list
  *       (kickoffs/s147 row 6: s138's `-Row a,b` passed; through `powershell.exe -File` it arrives as one row name).
- *   (g) a release TRAIN id requires WHY NOW's Audit line naming library-auditor and its answering letter
- *       (Decision 2026-10-27: library-auditor audits every release).
+ *   (g) a candidate or publish Kickoff, known by its release content (a version bump row, a CHARTER that grants
+ *       publishing, or a RELEASE header), requires WHY NOW's Audit line naming library-auditor and its answering
+ *       letter (Decision 2026-10-27: library-auditor audits every release; kickoffs/s293-r2 row 16: a release-prefixed
+ *       TRAIN id alone, as a documentation-only Kickoff may carry, does not).
  *   (h) sensitive paths in OWNS require WHY NOW's Second read line naming library-auditor (the same Decision).
- *   (i) a builder Kickoff orders no push test run and no push to master in inline code (Two Builders rules, 2026-11-10).
+ *   (i) a builder Kickoff orders no test run of an exclusive tier (cut, push or release, directly or through a proof
+ *       driver given the tier) and no push to master in inline code (Two Builders rules, 2026-11-10; kickoffs/s293-r2 row 17).
  * Two warnings, which do not refuse: a row whose text names a `tools/*.ps1` helper (other than the matrix harness)
  * and whose `Done when:` asks for green from the source kernel directs the author to a focused kernel self-test.
  * Also a WSL row reading origin/master: the clone reads the shared repository's local master, not its pushed tip (c71).
@@ -418,9 +421,42 @@ export function trainProblems(text: string, record: unknown): string[] {
     .map(id => "TRAIN id '" + id + "' is not an open item in the train register; a project that keeps its own queue adds a pointer first: deskpost train add <id> --title <t> --place lane:<project> --source <its TRAIN.md>"), ...malformed, ...spareProblems];
 }
 
+/**
+ * A CANDIDATE OR PUBLISH KICKOFF BY WHAT IT DOES (kickoffs/s293-r2 row 16): a row that bumps the version, a CHARTER that
+ * grants publishing a version (a sentence naming `publish <version>` that is not a refusal: "No ... publish" grants
+ * nothing, and "the publishing guide" names no version), or a RELEASE header. A release-prefixed TRAIN id alone is not
+ * one: a documentation-only Kickoff may carry such an item.
+ */
+export function releaseKickoff(source: string): boolean {
+  // A fenced example is no header, row or grant (the reader's F18, F24): backtick or tilde fences, indented or not.
+  let fence = '';
+  const text = source.split(/\r?\n/).filter(line => {
+    // A fence line holds only its marker and an info string: "```js``` inline" on one line opens nothing (the reader's F27).
+    const marker = (/^[ \t]*(`{3,})[^`]*$/.exec(line) ?? /^[ \t]*(~{3,})/.exec(line))?.[1];
+    if (marker && (!fence || (marker[0] === fence[0] && marker.length >= fence.length))) { fence = fence ? '' : marker; return false; }
+    return !fence;
+  }).join('\n');
+  if (/^RELEASE(?: \([^)]*\))?:/m.test(text)) return true;
+  // A row's own first line, its heading: a row that only describes the rule ("a version bump row") is no bump.
+  const headings = sectionText(text, 'ROWS').split(/\r?\n/).filter(line => /^\s*[AB]?\d+\.\s/.test(line));
+  // A bump of a named version (the reader's F22): "The 1.7.10 bump commit", "Bump the version to 1.5.2"; a heading that
+  // only names the procedure ("Document the version bump procedure") bumps nothing.
+  // A heading that opens with the bump orders one ("Bump the version", the reader's F28), whatever row names the number.
+  if (headings.some(line => /\bv?\d+\.\d+\.\d+ (?:version )?bump\b|\b(?:version bump|bump(?:s|ed|ing)?(?: the)? version) to v?\d+\.\d+\.\d+\b/i.test(line) ||
+    /^\s*[AB]?\d+\.\s+(?:\*\*)?(?:the\s+)?(?:v?\d+\.\d+\.\d+\s+)?(?:version\s+bump\b|bumps?\s+(?:the\s+)?(?:deskpost\s+)?version\b)/i.test(line))) return true;
+  return sectionText(text, 'CHARTER').split(/(?<=[.;])\s+|\r?\n/)
+    .some(sentence => {
+      // The verb publishing a version or the release (the reader's F12, F13): "publish 1.2.0", "publishes the signed
+      // release"; never a noun ("the publishing guide for 1.7.4", "the publish folder"). A refusal comes before what it
+      // refuses ("No ... publish 1.2.0"); a later "not" or "never before" in the same sentence is no refusal.
+      const grant = /\bpublish(?:es)?\b(?![ \t]+(?:folder|guide|page|notes|question|step|tier|recipe)\b)[^.;\n]{0,40}?(?:\bv?\d+\.\d+\.\d+\b|\b(?:the|this)[ \t]+(?:[\w-]+[ \t]+)?release\b)|\bpublish(?:es)?[ \t]+Deskpost\b/i.exec(sentence);
+      return grant !== null && !/\b(?:no|not|never|nor)\b/i.test(sentence.slice(0, grant.index));
+    });
+}
+
 /** Decision 2026-10-27: every release names the auditor's answering letter; text only, not a letter lookup. */
 export function auditProblems(text: string): string[] {
-  if (!/^release-/.test(primaryTrainId(text))) return [];
+  if (!releaseKickoff(text)) return [];
   const audit = sectionText(text, 'WHY NOW').split(/\r?\n/).find(line => line.startsWith('- **Audit:**')) ?? '';
   return /\blibrary-auditor\b/.test(audit) && /\[\[letters\/notes\/[^\]\s]+\]\]/.test(audit) ? []
     : ['release Kickoff needs a WHY NOW - **Audit:** line naming library-auditor and its answering [[letters/notes/<page>]] (Decision 2026-10-27)'];
@@ -481,8 +517,9 @@ export function secondReadProblems(text: string): string[] {
 export type KickoffAreas = { lanes: Record<string, readonly string[]>; areas: Record<string, readonly string[]> };
 
 /**
- * A KICKOFF STAYS IN ONE LANE (Two Builders rule 9; kickoffs/s206-r2 row 2). With WHY NOW's `- **Lane:** <lane>`, each
- * OWNS PATHS pattern is matched against the files `areas` lists: a file in another lane's area is a problem unless a
+ * EACH LANE CROSSING IS NAMED (kickoffs/s206-r2 row 2; kickoffs/s293-r2 row 14: Two Builders rule 9, the one-lane rule,
+ * was removed 2026-12-20, so a Kickoff may carry several lanes). With WHY NOW's `- **Lane:** <lane>`, each OWNS PATHS
+ * pattern is matched against the files `areas` lists: a file in another lane's area is a problem unless a
  * `- **Cross-lane:**` path matches it. A file the areas file does not list (docs/, templates/, a new file) is not judged;
  * no Lane bullet, or a `<placeholder>` value, judges nothing.
  */
@@ -499,7 +536,7 @@ export function laneProblems(text: string, areas: KickoffAreas): string[] {
     .filter(([area]) => !areas.lanes[lane]!.includes(area))
     .flatMap(([area, files]) => files.filter(file => ownsPatternMatches(pattern, file) && !cross.some(path => ownsPatternMatches(path, file)))
       .map(file => `OWNS PATHS ${pattern} names ${file}, in area ${area} of lane ${laneOf.get(area) ?? 'none'}, outside this Kickoff's lane ${lane}: ` +
-        'name it on a WHY NOW - **Cross-lane:** line with the reason, or give it to its own lane (Two Builders rule 9)')));
+        'name it on a WHY NOW - **Cross-lane:** line with the reason')));
 }
 
 /**
@@ -665,11 +702,17 @@ export const NODE_VALUE_OPTIONS = new Set([
 ]);
 
 /**
- * Two Builders rules (Eric, 2026-11-10): a builder Kickoff orders no push test run and no push to master. Inline code
- * and fenced command lines count; STAY OUT OF, NOT CHARTERED and NOT BUILDING may name them; a release TRAIN is exempt.
+ * Two Builders rules (Eric, 2026-11-10): a builder Kickoff orders no run of a tier that takes every slot (cut, push or
+ * release, kernel/test/gate-lock.ts) and no push to master. A proof driver given the tier counts (kickoffs/s293-r2 row 17:
+ * c182-r3's `tools/gate-no-powershell-proof.ts --tier cut`); the commit tier does not. Inline code and fenced command
+ * lines count, and so does the kernel's `npm run gate -- --tier <tier>`; STAY OUT OF, NOT CHARTERED and NOT BUILDING may
+ * name them; a Kickoff that does release work by `releaseKickoff` is exempt (c216 published 1.7.4 under
+ * `ps-delete-release`), and a release-prefixed TRAIN id alone is not.
  */
 export function builderPushLines(text: string): { line: number; text: string }[] {
-  if (/^release-/.test(primaryTrainId(text))) return [];
+  // Release work only, by what the Kickoff does (kickoffs/s293-r4 row 1, library-auditor's M1): a release-prefixed TRAIN
+  // id alone is no exemption, as it is no Audit requirement (auditProblems).
+  if (releaseKickoff(text)) return [];
   // Shell operators delimit commands only outside quoted arguments.
   const commands = (span: string): string[] => {
     const parts: string[] = [];
@@ -691,6 +734,20 @@ export function builderPushLines(text: string): { line: number; text: string }[]
     if (markers[index]) return [];
     if (heading === 'STAY OUT OF' || heading === 'NOT CHARTERED' || heading === 'NOT BUILDING') return [];
     const spans = inside[index] ? [line] : [...line.matchAll(/`([^`]+)`/g)].map(match => match[1]!);
+    // AN ORDER IN PLAIN PROSE COUNTS TOO (kickoffs/s293-r2 row 17, the reader's F25): a `node` or `npm` command outside
+    // inline code, read up to its sentence's end, unless a refusal comes before it in that sentence.
+    if (!inside[index]) {
+      const prose = line.replace(/`[^`]*`/g, ' ');
+      for (const found of prose.matchAll(/(?<![\w./-])((?:node|npm)(?:\.exe|\.cmd)?[ \t][^;\n]*?)(?=\.(?:\s|$)|;|$)/g)) {
+        // An order opens its sentence (after a list marker or a bold heading) or follows only "run" or "then"; prose
+        // that only names the command ("Document why node tools/gate.ts --tier cut ...") orders nothing (the reader's F31).
+        // A refusal anywhere earlier in the sentence holds, a colon included ("Do not run this command: node ...", F36).
+        const sentence = prose.slice(0, found.index).split(/[.;](?:\s|$)/).pop() ?? '';
+        const before = sentence.split(/:(?:\s|$)/).pop() ?? '';
+        if (!/\b(?:no|not|never|nor|without|don't)\b/i.test(sentence) &&
+          /^\s*(?:[-*]\s+|[AB]?\d+\.\s+)?(?:\*\*[^*]*\*\*\s*)?(?:(?:then|first|next|now|and)\s+)?(?:run\s+)?$/i.test(before)) spans.push(found[1]!);
+      }
+    }
     const orders = spans.some(span => commands(span).some(code => {
       const command = code.trim().replace(/^\(/, '').replace(/\)$/, '').replace(/^env[ \t]+/, '').replace(/^(?:[A-Za-z_][\w]*=\S*[ \t]+)*/, '');
       const words = (command.match(/(?:[^\s'"]+|"(?:\\.|[^"\\])*"|'[^']*')+/g) ?? []).map(word =>
@@ -707,9 +764,21 @@ export function builderPushLines(text: string): { line: number; text: string }[]
           if (word.startsWith('--') && !word.includes('=')) uncertain = true;
           script++;
         }
+        const exclusive = (from: number) => /(?:^| )--tier(?:[ \t]+|=)(?:cut|push|release)\b/.test(words.slice(from).join(' '));
+        // A WRAPPER THAT RUNS THE GATE (the reader's F37): `node tools/gate.ts --tier push` inside the command, after a
+        // wrapper's own words, is the gate run itself; `tools/gate.ts` as a plain argument of another script is not (1441).
+        if (words.some((word, at) => at > 0 && /^node(?:\.exe)?$/.test(word) && /^(?:.*[\\/])?tools[\\/]gate\.ts$/.test(words[at + 1] ?? '') && exclusive(at + 2))) return true;
         return words.slice(script, script + (uncertain ? 2 : 1)).some((word, offset) =>
-          /^(?:.*[\\/])?tools[\\/]gate\.ts$/.test(word) &&
-          /--tier(?:[ \t]+|=)push\b/.test(words.slice(script + offset + 1).join(' ')));
+          // The gate itself and the drivers that pass it the tier (kickoffs/s293-r2 row 17): another script given a
+          // `--tier` word is not the gate (sections 1408, 1421, 1430, 1431, 1437, 1441).
+          /^(?:.*[\\/])?tools[\\/](?:gate|gate-[\w-]*proof|wsl-run)\.m?ts$/.test(word) && exclusive(script + offset + 1));
+      }
+      // THE KERNEL'S npm SCRIPT (kernel/package.json `gate`): `npm [--prefix kernel] run gate -- --tier cut` is the same run.
+      if (/^npm(?:\.cmd)?$/.test(words[0] ?? '')) {
+        const run = words.findIndex(word => word === 'run' || word === 'run-script');
+        const rest = words.slice(run + 2);
+        return run > 0 && words[run + 1] === 'gate' && !rest.some(word => /^(?:--help|-h)$/.test(word)) &&
+          /(?:^| )--tier(?:[ \t]+|=)(?:cut|push|release)\b/.test(rest.join(' '));
       }
       if (words.shift() !== 'git') return false;
       while (/^(?:-[A-Za-z]|--[\w-]+(?:=.*)?)$/.test(words[0] ?? '')) {
@@ -732,7 +801,7 @@ export function builderPushLines(text: string): { line: number; text: string }[]
 }
 
 export function describeBuilderPushLines(lines: readonly { line: number; text: string }[]): string[] {
-  return lines.map(found => `line ${found.line} orders a push test run or a push to master: a builder Kickoff lands through \`node tools/land.mts --open int/<unit>\`; a push test run takes every test slot (Two Builders rules): "${found.text}"; a prohibition names the command under STAY OUT OF, NOT CHARTERED or NOT BUILDING`);
+  return lines.map(found => `line ${found.line} orders a cut, push or release tier run or a push to master: a builder Kickoff lands through \`node tools/land.mts --open int/<unit>\`; a cut, push or release tier run takes every test slot, directly or through a proof driver (Two Builders rules): "${found.text}"; a prohibition names the command under STAY OUT OF, NOT CHARTERED or NOT BUILDING`);
 }
 
 /** A Done when document command cannot judge files owned by behaviour checks. */
@@ -837,9 +906,9 @@ export function requiredReadProblems(text: string): string[] {
  * that form is recognised; a Kickoff without it, or a check given no covers, warns of nothing.
  */
 export function pinnedSectionWarnings(text: string, covers: Record<string, readonly string[]>): string[] {
-  const range = /every self-test section but (\d+) to (\d+)/.exec(sectionText(text, 'STAY OUT OF').replace(/\s+/g, ' '));
+  const range = pinnedSectionRange(text);
   if (!range) return [];
-  const [low, high] = [Number(range[1]), Number(range[2])];
+  const [low, high] = range;
   const named = new Set<number>();
   const owns = sectionText(text, 'OWNS').replace(/\s+/g, ' ');
   // Only numbers OWNS names as sections (s196 spare S1), so "rows 1 to 4" or "c121 takes 715 to 719" name none.
@@ -905,13 +974,41 @@ function newActionWarnings(text: string): string[] {
   return warnings;
 }
 
+function runSectionNumbers(text: string): number[] {
+  return [...text.matchAll(/\bLIBRARY_SELFTEST_SECTIONS\s*=\s*['"]?([0-9]+(?:\s*,\s*[0-9]+)*)/g)]
+    .flatMap(run => run[1]!.split(',').map(Number));
+}
+
+function pinnedSectionRange(text: string): [number, number] | undefined {
+  const range = /every self-test section but (\d+) to (\d+)/.exec(sectionText(text, 'STAY OUT OF').replace(/\s+/g, ' '));
+  return range ? [Number(range[1]), Number(range[2])] : undefined;
+}
+
+/** Explicit selections only. The pin range is bounded like the new-section declarations. */
+export function explicitSectionNumbers(text: string): Set<number> {
+  const lines = text.split(/\r?\n/);
+  const runText = kickoffParts(text)
+    .filter(part => !['STAY OUT OF', 'NOT CHARTERED', 'NOT BUILDING'].includes(part.name))
+    .map(part => lines.slice(part.line, part.endLine).join('\n')).join('\n');
+  const used = new Set(runSectionNumbers(runText).filter(Number.isSafeInteger));
+  const range = pinnedSectionRange(text);
+  if (range && range.every(Number.isSafeInteger) && range[1] - range[0] < 1000) {
+    for (let n = range[0]; n <= range[1]; n++) used.add(n);
+  }
+  return used;
+}
+
+function missingSectionWarnings(text: string, existing: ReadonlySet<number>): string[] {
+  const added = new Set(newSectionNumbers(text));
+  return [...explicitSectionNumbers(text)].sort((a, b) => a - b)
+    .filter(number => !existing.has(number) && !added.has(number))
+    .map(number => `Self-test selection names section ${number}, which is missing at the base.`);
+}
+
 function baseRunSectionWarnings(text: string): string[] {
   const rowZero = sectionText(text, 'ROWS').split(/(?=^(?:[AB])?\d+\. )/m).filter(row => /^(?:[AB])?0\. /.test(row));
   const base = [sectionText(text, 'OPEN'), ...rowZero].join('\n');
-  const used = new Set<number>();
-  for (const run of base.matchAll(/\bLIBRARY_SELFTEST_SECTIONS\s*=\s*['"]?([0-9]+(?:\s*,\s*[0-9]+)*)/g)) {
-    for (const number of run[1]!.split(',')) used.add(Number(number));
-  }
+  const used = new Set(runSectionNumbers(base));
   const added = new Set([...newSectionNumbers(text), ...newSectionDeclarations(text, 'RULES').numbers]);
   return [...added].filter(number => used.has(number))
     .map(number => `New sections: section ${number} appears in a base run before this unit adds it.`);
@@ -943,7 +1040,9 @@ function literalRepoPath(file: string): boolean {
     && !file.split('/').some(part => !part || part === '.' || part === '..');
 }
 
-function draftChecks(text: string, patterns: readonly string[], mentions?: TrackedDeletionMentions): { problems: string[]; warnings: string[] } {
+type ToolBaseFacts = { trackedPaths: ReadonlySet<string>; mapped?: (file: string) => boolean };
+
+function draftChecks(text: string, patterns: readonly string[], mentions?: TrackedDeletionMentions, toolBase?: ToolBaseFacts): { problems: string[]; warnings: string[] } {
   const problems: string[] = [];
   const live = new Set<string>();
   const deletions = new Map<string, Set<string>>();
@@ -953,6 +1052,14 @@ function draftChecks(text: string, patterns: readonly string[], mentions?: Track
     if (!ownership.has(file)) ownership.set(file, patterns.some(pattern => ownsPatternMatches(pattern, file)));
     return ownership.get(file);
   };
+  const checkToolChange = (row: string, file: string, action: 'addition' | 'deletion') => {
+    if (!toolBase || !file.startsWith('tools/') || !literalRepoPath(file)) return;
+    if (toolBase.trackedPaths.has(file) !== (action === 'deletion')) return;
+    if (!owned('tools/INVENTORY.md')) problems.push(`row ${row}: tool ${action} ${file} requires tools/INVENTORY.md in OWNS PATHS`);
+    if (action === 'addition' && toolBase.mapped?.(file) === false && !owned('tools/check-map.json')) {
+      problems.push(`row ${row}: unmapped tool addition ${file} requires tools/check-map.json in OWNS PATHS`);
+    }
+  };
   const remember = (index: Map<string, Set<string>>, row: string, file: string) => {
     if (!index.has(row)) index.set(row, new Set());
     index.get(row)!.add(file);
@@ -961,6 +1068,7 @@ function draftChecks(text: string, patterns: readonly string[], mentions?: Track
   for (const { row, name, value } of rowFields(text, /^\s*(Files|Deletes|History):\s*(.*)$/)) {
     if (name === 'Files') {
       for (const file of rowFiles(value)) {
+        checkToolChange(row, file, 'addition');
         if (owned(file)) live.add(file);
         // shortcut: skip unowned root-level names until we can distinguish repository files from evidence filenames.
         else if (file.includes('/')) problems.push(`row ${row} Files: ${file} is outside OWNS PATHS`);
@@ -975,6 +1083,7 @@ function draftChecks(text: string, patterns: readonly string[], mentions?: Track
         if (!literalRepoPath(file!)) problems.push(`row ${row} Deletes: ${file} is not a literal repository path`);
         else if (!owned(file!)) problems.push(`row ${row} Deletes: ${file} is outside OWNS PATHS`);
         else remember(deletions, row, file!);
+        checkToolChange(row, file!, 'deletion');
       }
     } else {
       const entry = /^\x60([^\x60]+)\x60:[ \t]+\S/.exec(value);
@@ -1022,7 +1131,8 @@ function draftChecks(text: string, patterns: readonly string[], mentions?: Track
 export function kickoffVerdict(
   text: string,
   options: { adrFiles: readonly string[]; train?: { record: unknown }; placeholders?: boolean; postedHint?: boolean; names?: boolean; missingAdrs?: 'refuse' | 'warn'; resolveName?: (name: string) => NameResolution; covers?: Record<string, readonly string[]>; areas?: KickoffAreas;
-    numbering?: KickoffNumbering | { unreadable: string }; newPathMapped?: (file: string) => boolean; trackedDeletionMentions?: TrackedDeletionMentions },
+    numbering?: KickoffNumbering | { unreadable: string }; newPathMapped?: (file: string) => boolean; trackedDeletionMentions?: TrackedDeletionMentions;
+    existingSections?: ReadonlySet<number>; toolBase?: ToolBaseFacts },
 ): { problems: string[]; warnings: string[]; sectionCount: number; sectionNames: string[] } {
   const names = options.names === false ? [] : kickoffNames(text);
   const nameProblems = options.resolveName ? names.flatMap(({ name, line }) => {
@@ -1033,7 +1143,7 @@ export function kickoffVerdict(
   }) : [];
   const { unclosed } = fencedLines(text);
   const ownership = ownsPaths(text);
-  const draft = draftChecks(text, ownership.patterns, options.trackedDeletionMentions);
+  const draft = draftChecks(text, ownership.patterns, options.trackedDeletionMentions, options.toolBase);
   const problems = [
     ...(unclosed === null ? [] : [`unclosed code fence at line ${unclosed}`]),
     ...describeProblems(checkKickoff(text)),
@@ -1064,6 +1174,7 @@ export function kickoffVerdict(
     ...revisionEvidenceWarnings(text),
     ...newActionWarnings(text),
     ...baseRunSectionWarnings(text),
+    ...(options.existingSections ? missingSectionWarnings(text, options.existingSections) : []),
     ...(options.covers ? pinnedSectionWarnings(text, options.covers) : []),
     ...(options.newPathMapped && !ownership.patterns.includes('tools/check-map.json')
       ? ownership.patterns.filter(file => file !== 'none' && !/^<[^<>]+>$/.test(file) && !file.includes('*') && !/^(?:kernel|tools|\.githooks)\//.test(file) && !options.newPathMapped!(file))

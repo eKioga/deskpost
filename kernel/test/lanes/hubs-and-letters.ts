@@ -431,7 +431,8 @@ async function section1404(): Promise<void> {
   equal(kc.builderPushLines('Run `node tools/gate.ts --tier push`, never skip it.').length, 1, '1404: later never does not excuse an order');
   same(kc.builderPushLines('ROWS:\n1. Run no `gate.ts --tier push`; the lander checks it.'), [], '1404: section 240 no gate form');
   same(kc.builderPushLines('NOT CHARTERED: `node tools/gate.ts --tier push`.'), [], '1404: section 240 exempt heading');
-  same(kc.builderPushLines('TRAIN: release-1-2-0\nROWS: `node tools/gate.ts --tier push`.'), [], '1404: section 240 release');
+  same(kc.builderPushLines('TRAIN: release-1-2-0\nROWS:\n1. **The 1.2.0 bump commit.** `node tools/gate.ts --tier push`.'), [], '1404: section 240 release');
+  equal(kc.builderPushLines('TRAIN: release-1-2-0\nROWS:\n1. Reword the guide; `node tools/gate.ts --tier push`.').length, 1, '1404 s293-r4: a release-prefixed TRAIN alone exempted a push-tier order');
   equal(kc.builderPushLines('Push with `git push origin int/c137:master`.').length, 1, '1404: section 240 master refspec');
   for (const command of ['node ./tools/gate.ts --tier push', 'git -C . push origin HEAD:master', 'git -c core.foo=bar --no-pager --literal-pathspecs push origin HEAD:refs/heads/master']) {
     equal(kc.builderPushLines(`Run \`${command}\`.`).length, 1, `1404: refuse push form ${command}`);
@@ -446,6 +447,20 @@ async function section1405(): Promise<void> {
   same(kc.laneProblems(text, areas), [], '1405: every Cross-lane line counts');
   const problems = kc.laneProblems(text.replace('STAY OUT OF:', '- `tools/land.mts`\nSTAY OUT OF:'), areas);
   check(problems.length === 1 && problems[0]!.includes('tools/land.mts'), `1405: undeclared third path refused: ${JSON.stringify(problems)}`);
+  // kickoffs/s293-r2 row 14: the one-lane rule is gone. A Kickoff over two real lanes, each crossing on its own line, is
+  // complete; a crossing left off is named with the line it needs, and nobody is told to give the work to its own lane.
+  const real = JSON.parse(fs.readFileSync(path.join(PROGRAM_ROOT, 'docs', 'areas.json'), 'utf8')) as { lanes: Record<string, string[]>; areas: Record<string, string[]> };
+  const hub = real.areas['hubs']![0]!, seat = real.areas['seats']![0]!, book = real.areas['books']![0]!;
+  const multi = `WHY NOW:\n- **Lane:** hubs-and-letters\n- **Cross-lane:** \`${seat}\` for the seat fix.\n- **Cross-lane:** \`${book}\` for the Book fix.\n` +
+    `OWNS PATHS:\n- \`${hub}\`\n- \`${seat}\`\n- \`${book}\`\nSTAY OUT OF: nothing`;
+  same(kc.laneProblems(multi, real), [], '1405 s293-r2: a Kickoff over three lanes with its Cross-lane lines was refused');
+  check(!kc.kickoffVerdict(multi, { adrFiles: [], areas: real }).problems.some((line: string) => /lane/i.test(line)), '1405 s293-r2: the verdict refused a named crossing');
+  const missing = kc.laneProblems(multi.replace(/^- \*\*Cross-lane:\*\* `[^`]+` for the Book fix\.\n/m, ''), real);
+  check(missing.length === 1 && missing[0]!.includes(book) && missing[0]!.includes('Cross-lane') && !/own lane|rule 9/.test(missing[0]!),
+    `1405 s293-r2: an unnamed crossing was not asked for its line alone: ${JSON.stringify(missing)}`);
+  const template = fs.readFileSync(path.join(PROGRAM_ROOT, 'docs', 'kickoff-template.md'), 'utf8');
+  check(!/stays in one lane|one lane from docs/.test(template) && template.includes('- **Cross-lane:**'), '1405 s293-r2: the template still keeps a Kickoff in one lane');
+  check(!/carries ready items of one car in one lane|stay in that lane's areas/.test(fs.readFileSync(path.join(PROGRAM_ROOT, 'docs', 'dev-loop-orchestrator.md'), 'utf8')), '1405 s293-r2: the authoring guide still keeps a Kickoff in one lane');
 }
 
 async function section1406(): Promise<void> {
@@ -987,6 +1002,23 @@ async function section1426(): Promise<void> {
   for (const files of [['docs/x.yaml', 'tools/check-map.json'], ['kernel/src/x.ts'], ['tools/x.mts'], ['.githooks/x'], ['docs/x.md'], ['docs/areas.json']])
     check(!warnings(files).some(line => line.includes('unmapped new path')), `1426: mapped or exempt path passes: ${files}`);
   check(!warnings(['docs/x.yaml'], true).some(line => line.includes('unmapped new path')), '1426: existing path passes');
+  const inventory = 'tools/INVENTORY.md';
+  const map = 'tools/check-map.json';
+  const added = 'tools/new.mts', old = 'tools/old.mts';
+  const toolBase = { trackedPaths: new Set([old, inventory, map]), mapped: () => false };
+  const draft = (name: string, file: string, more: string[] = []) =>
+    draftKickoff('   ' + name + ': \x60' + file + '\x60', [file, ...more].map(item => '- \x60' + item + '\x60').join('\n'));
+  const addition = draft('Files', added);
+  const problems = kickoffVerdict(addition, { adrFiles: [], toolBase }).problems;
+  for (const required of [inventory, map]) {
+    check(problems.some(line => line.includes(added) && line.includes(required)), '1426: tool addition names ' + required);
+  }
+  check(kickoffVerdict(draft('Deletes', old), { adrFiles: [], toolBase }).problems
+    .some(line => line.includes(old) && line.includes(inventory)), '1426: tool deletion requires inventory ownership');
+  same(kickoffVerdict(draft('Files', added, [inventory]), { adrFiles: [], toolBase: { ...toolBase, mapped: () => true } }).problems,
+    [], '1426: mapped tool addition with inventory ownership passes');
+  same(kickoffVerdict(draft('Files', old), { adrFiles: [], toolBase }).problems, [], '1426: ordinary tool edit passes');
+  same(kickoffVerdict(addition, { adrFiles: [] }).problems, [], '1426: form check without checkout facts still passes');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-w21-map-'));
   try {
     const { spawnSync } = await import('node:child_process');
@@ -2482,6 +2514,59 @@ async function section1466(): Promise<void> {
     deliver('w39', 'builder', office, 'w39 is withdrawn');
     deliveries('w39');
 
+    // kickoffs/s293 row 10: the production evidence (2026-11-17, 2026-11-29, 2026-12-15). A stop letter may name the unit
+    // after other words (`Keep running w80; w81-r3 is retired unrun`, `Next for workshop: run w70-r2; w71-r2 withdrawn
+    // (car first)`), and a status answer from the seat and Library it went to may list it as `<unit> done` or
+    // `<unit> retired`. Each ends only its own unit, at its own destination; a hold letter and a live line do not.
+    const keep = deliver('w80');
+    deliver('w81-r3');
+    deliver('w81-r3', 'builder', office, 'Keep running w80; w81-r3 is retired unrun');
+    deliveries('w81-r3');
+    deliveries('w80', keep);
+    const withdrawnElsewhere = deliver('w71-r2', 'builder', otherOffice);
+    deliver('w71-r2');
+    deliver('w71-r2', 'builder', office, 'Next for workshop: run w70-r2; w71-r2 withdrawn (car first)');
+    deliveries('w71-r2', withdrawnElsewhere);
+    const held = deliver('w72');
+    deliver('w72', 'builder', office, 'Next for workshop: w72 is held for the second read');
+    deliveries('w72', held);
+    deliver('w72', 'builder', office, 'Hold until w72 is withdrawn');
+    deliveries('w72', held);
+    const longer = deliver('w73');
+    deliver('w73', 'builder', office, 'Next for workshop: w73-b withdrawn');
+    deliveries('w73', longer);
+    const done = deliver('w84'), gone = deliver('w85'), live = deliver('w86'), sibling = deliver('w840');
+    const status = '\nWorkshop checked its Hub.\n\nw84 done — pushed.\nw85 retired — withdrawn unrun.\nw86 queued — not started.\nw86 done? No, still running.\n';
+    for (const [seat, library, recipient] of [['other', office, 'first'], ['builder', otherOffice, 'first'], ['builder', office, 'second']] as const) {
+      handback(seat, library, 'Workshop status for 3 Kickoffs', status, recipient);
+      deliveries('w84', done); deliveries('w85', gone);
+    }
+    handback('builder', office, 'Workshop status for 3 Kickoffs', status);
+    deliveries('w84'); deliveries('w85'); deliveries('w86', live); deliveries('w840', sibling);
+    // kickoffs/s293-r4 row 2 (library-auditor's M2 on pull request 290): a status line counts only in the letter's own
+    // prose. A correctly addressed hold letter that quotes an earlier completion line, in a fenced block or as a `>` quote,
+    // leaves the send sent.
+    const quoted = deliver('w87');
+    handback('builder', office, 'Workshop: w87 is on hold for the second read',
+      '\nThe earlier status said:\n\n```text\nw87 done — pushed.\n```\n\n~~~\nw87 retired — withdrawn unrun.\n~~~\n\n> w87 done — pushed.\n\nThat was wrong: w87 is held until the read clears.\n');
+    deliveries('w87', quoted);
+    // The self-review's G2: a line with an info string inside an open fence is content, not its closer.
+    const nested = deliver('w89');
+    handback('builder', office, 'Workshop: w89 is on hold',
+      '\nQuoted:\n\n```text\n```example\nw89 done — pushed.\n```\n\nw89 stays held.\n');
+    deliveries('w89', nested);
+    handback('builder', office, 'Workshop status for 2 Kickoffs', '\nAn example:\n\n```text\n```example\n```\n\nw87 done — pushed after the read.\nw89 done — pushed after the read.\n');
+    deliveries('w87'); deliveries('w89');
+    // The self-review's G3: fence-like lines in an indented code block (four spaces in) are code text, so a status line
+    // after the block still ends its send.
+    deliver('w90');
+    handback('builder', office, 'Workshop status for 1 Kickoff', '\nThe form:\n\n    ```text\n    ```example\n\nw90 done — pushed.\n');
+    deliveries('w90');
+    // The self-review's G5: a list item's fence opened two spaces in may close four spaces in.
+    deliver('w91');
+    handback('builder', office, 'Workshop status for 1 Kickoff', '\n- an example:\n  ```text\n  w91 done — quoted.\n    ```\n\nw91 done — pushed.\n');
+    deliveries('w91');
+
     // No source-less time rule, and another seat's Hub closed here is no problem of this seat's; its own Hub still is.
     for (const ran of [read, missing, noWiki, queued.meanwhile, sent.meanwhile]) {
       check(!ran.problems?.some((entry: { source: string }) => entry.source === 'time rule'), '1466: no time rule problem: ' + JSON.stringify(ran.problems));
@@ -3652,6 +3737,35 @@ async function section1515(): Promise<void> {
     equal(w.cli(0, ['letters', 'close', letter]).exit, 0, '1515: the letter closes');
     const after = await hubStatusOf(w, 0, 'first');
     check(after.lines.some(line => line.text === `letter ${letter}: closed; closed: tick or close this item`), '1515: a closed letter marks its item');
+
+    // A TICKED RUN'S ATTEMPT (kickoffs/s288 row 2): seat first is held by its agent here. s3's attempt is interrupted, since
+    // s4's later yes on the same seat supersedes it; s4's is held; s2's has a valid Handback; s0 has no attempt page; s5's
+    // first attempt handed back and its later retry was interrupted, so the retry decides.
+    const notes = path.join(w.ws, 'collection', 'projects', 'first', 'notes');
+    fs.mkdirSync(notes, { recursive: true });
+    const attempt = (unit: string, yes: string, handback: string, n = 1) => fs.writeFileSync(path.join(notes, `2026-12-01-${unit}-a${n}.md`), [
+      `# ${unit} attempt ${n}`, '', '## Run', '', `- Kickoff: [[projects/first/kickoffs/${unit}]] r1, author_seat lead.`,
+      `- Yes: Eric's standing yes, ${yes}.`, '- Seat: `first`, seat_id `x`.', '- State: started.', '', handback].join('\n'));
+    attempt('s2', '2026-12-01T09:00:00-08:00', `## Handback\n\nOutcome: pushed\nRan: kickoffs/s2 r1, sha256 x; attempt notes/2026-12-01-s2-a1\n`);
+    attempt('s3', '2026-12-01T10:00:00-08:00', '');
+    attempt('s4', '2026-12-01T11:00:00-08:00', '');
+    attempt('s5', '2026-12-01T08:00:00-08:00', `## Handback\n\nOutcome: pushed\nRan: kickoffs/s5 r1, sha256 x; attempt notes/2026-12-01-s5-a1\n`);
+    attempt('s5', '2026-12-01T10:30:00-08:00', '', 2);
+    // Only the older s5 attempt has a new-page journal (the second read's G1): the attempt number still decides.
+    const journals = path.join(w.ws, 'internal', 'publication-journals');
+    fs.mkdirSync(journals, { recursive: true });
+    fs.writeFileSync(path.join(journals, 'project-new-page-first-notes-2026-12-01-s5-a1-20261201-160000-abc.json'), '{}');
+    closeFixture(w, ['- [ ] Review kickoffs/s0', '- [ ] Review kickoffs/s2', '- [ ] Review kickoffs/s3', '- [ ] Review kickoffs/s4', '- [ ] Review kickoffs/s5'],
+      ['- [x] Run s0: [[projects/first/kickoffs/s0]] (r1)', '- [x] Run s2: [[projects/first/kickoffs/s2]] (r1)',
+        '- [x] Run s3: [[projects/first/kickoffs/s3]] (r1)', '- [x] Run s4: [[projects/first/kickoffs/s4]] (r1)', '- [x] Run s5: [[projects/first/kickoffs/s5]] (r1)']);
+    const runs = await hubStatusOf(w, 0, 'first');
+    const run = (unit: string) => runs.lines.find(line => line.source === `projects/first/_project ## Next Run ${unit}`)?.text;
+    equal(run('s0'), 'kickoffs/s0: ticked; closed: tick or close this item', '1515: a ticked Run with no attempt page keeps its closure advice');
+    equal(run('s2'), 'kickoffs/s2: ticked; closed: tick or close this item', '1515: a ticked Run whose attempt handed back keeps its closure advice');
+    equal(run('s3'), 'kickoffs/s3: ticked; interrupted (notes/2026-12-01-s3-a1)', '1515: an interrupted attempt reads interrupted and gives no closure advice');
+    equal(run('s4'), 'kickoffs/s4: ticked; held, may be running (notes/2026-12-01-s4-a1)', '1515: a held attempt gives no closure advice');
+    equal(run('s5'), 'kickoffs/s5: ticked; interrupted (notes/2026-12-01-s5-a2)', '1515: an interrupted retry after a Handback reads interrupted and gives no closure advice');
+    check(!/kickoffs\/s[345]: ticked; closed/.test(runs.text), '1515: the terminal view advises no close for s3, s4 or s5: ' + runs.text.slice(0, 600));
   } finally { await w.dispose(); }
 }
 
@@ -4377,6 +4491,12 @@ async function section1545(): Promise<void> {
     const { journalInvocation } = await import('../../src/hubedit.ts');
     same(journalInvocation({ CLAUDE_CODE_SESSION_ID: 'not an id', CODEX_THREAD_ID: '-leading' }),
       { ...journalInvocation({}), claude_session: null, codex_thread: null }, '1545: an id the ledger refuses stamps null');
+    // kickoffs/s293 row 3 (Report 2026-12-20): the section's own text with blank lines before it previews no change.
+    const padded = path.join(w.root, 's293-padded.md');
+    fs.writeFileSync(padded, '\n\nReplaced text.\n');
+    const same293 = result(as('', ['hub', 'edit', 'first', '--mode', 'replace-section', '--page', 'notes/s260-other', '--section', 'Notes', '--content-path', padded, '--preflight']), 'the padded preview');
+    check(same293['unchanged'] === true && same293['added_lines'] === 0 && same293['removed_lines'] === 0 && same293['current_sha256'] === same293['proposed_sha256'],
+      '1545 s293: leading blank lines counted as a change: ' + JSON.stringify({ unchanged: same293['unchanged'], added: same293['added_lines'], removed: same293['removed_lines'] }));
   } finally { await w.dispose(); }
 }
 
@@ -4469,6 +4589,11 @@ async function section1548(): Promise<void> {
       }
       check(!(field + '_summary' in full), `1548: the full preview omits the ${field} summary`);
     }
+    // kickoffs/s293 row 3: a summarized preview says how to see the text in full.
+    check(String(compact['sections_summarized'] ?? '').includes('--show-sections'), '1548 s293: the summarized preview does not name --show-sections: ' + JSON.stringify(compact['sections_summarized']));
+    check(!('sections_summarized' in full), '1548 s293: the full preview still says it is summarized');
+    const help = w.cli(0, ['hub', 'edit', '--help']);
+    check((help.stdout + help.stderr).includes('[--preflight [--show-sections]') && (help.stdout + help.stderr).includes('add --show-sections to see it in full'), '1548 s293: hub edit --help does not list --show-sections');
     const before = fixture.rootText();
     const refused = w.cli(0, [...edit, '--show-sections', '--json']);
     check(refused.exit !== 0 && (refused.stdout + refused.stderr).includes('--show-sections requires --preflight'), '1548: the flag requires --preflight');
@@ -4479,6 +4604,7 @@ async function section1548(): Promise<void> {
     equal(small['section_after'], '## Now\n\n- [ ] An item', '1548: the small section retains its text');
     check(['section_before', 'section_body_before', 'section_after'].every(field =>
       typeof small[field] === 'string' && !(field + '_summary' in small)), '1548: small fields have text and no summaries');
+    check(!('sections_summarized' in small), '1548 s293: a small preview says it is summarized');
   } finally { await w.dispose(); }
 }
 
@@ -4821,13 +4947,32 @@ async function section1576(): Promise<void> {
     equal(fixture.rootText(), beforeDuplicate, '1576: duplicate refusal writes nothing');
     const noop = preview([...replace, '--occurrence', '1', '--content', short]);
     if (noop) equal(noop.unchanged, true, '1576: the selected item is not its own sibling');
+    // kickoffs/s293 row 3 (Report 2026-12-09): text on the matched line outside the match that the content does not keep
+    // is named; content that keeps it names nothing.
+    const kept = preview([...replace, '--occurrence', '2', '--content', short + ' kept and more']);
+    if (kept) check(!('removed_outside_match' in kept) && kept.advice === null, '1576 s293: text the content keeps was named as removed: ' + JSON.stringify(kept.removed_outside_match));
     for (const [order, expected] of [['2', long], ['1', short]]) {
       const args = [...replace, '--occurrence', order!, '--content', short + ' changed ' + order];
       const plan = preview(args);
       if (!plan) continue;
-      equal(plan.item_before, expected, '1576: preview picks the intended paragraph line');
+      same(plan.removed_outside_match ?? null, order === '2' ? ['and more'] : null, '1576 s293: the preview names the text outside the match it removes');
+      check(order !== '2' || String(plan.advice).includes('"and more"'), '1576 s293: the advice does not name the removed text: ' + plan.advice);
       equal(apply(args, plan.plan_id).exit, 0, '1576: applies the selected paragraph replacement');
     }
+    // A piece is kept only as whole words: `No` is not kept by `November` (the self-review's F3).
+    equal(edit(['--mode', 'append-section', ...next, '--content', 'No release planned']).exit, 0, '1576 s293: add a short paragraph line');
+    const words = preview(['--mode', 'replace-item', ...next, '--match-text', 'release planned', '--content', 'November launch']);
+    if (words) same(words.removed_outside_match ?? null, ['No'], '1576 s293: a piece inside a longer word is not kept');
+    // A piece ending in punctuation is kept where its text stands, even before a digit (the self-review's F6).
+    equal(edit(['--mode', 'append-section', ...next, '--content', 'Release v1.2']).exit, 0, '1576 s293: add a version line');
+    const version = preview(['--mode', 'replace-item', ...next, '--match-text', 'v1.2', '--content', 'Release v1.3']);
+    if (version) check(!('removed_outside_match' in version), '1576 s293: a kept piece was named as removed: ' + JSON.stringify(version.removed_outside_match));
+    const digit = preview(['--mode', 'replace-item', ...next, '--match-text', '2', '--occurrence', '2', '--content', 'Release v1.3']);
+    if (digit) check(!('removed_outside_match' in digit), '1576 s293: a kept piece before a digit was named as removed: ' + JSON.stringify(digit.removed_outside_match));
+    // A character outside the Basic Multilingual Plane is one letter: `\u{10400}` is not kept by `A\u{10400}` (the self-review's F8).
+    equal(edit(['--mode', 'append-section', ...next, '--content', '\u{10400} zeta']).exit, 0, '1576 s293: add a line starting with an astral letter');
+    const astral = preview(['--mode', 'replace-item', ...next, '--match-text', 'zeta', '--content', 'A\u{10400} next']);
+    if (astral) same(astral.removed_outside_match ?? null, ['\u{10400}'], '1576 s293: an astral letter inside a longer word is not kept');
     const now = ['--mode', 'replace-item', '--section', 'Now', '--match-text', 'Same task',
       '--occurrence', '2', '--content', 'Changed task [[projects/first/notes/history]]'];
     const plan = preview(now);
@@ -6312,6 +6457,34 @@ function readingFixture(root: string, section: number) {
   return { root, cli, json, library, notes, files, server };
 }
 
+// A WOKEN SEAT ANSWERS AN IN-SCOPE REVIEW REQUEST WITHOUT A YES (kickoffs/s293-r2 row 11; Report 2026-12-17, "a seat waits
+// on Eric's yes to send a letter answering another seat"). Unattended: no reader answers anything here. The answer is one
+// capture with no preview or plan, the asker sees it, and a session that does not hold the seat is told the exact blocker.
+async function section1578(): Promise<void> {
+  const w = await letterWorkspace('s293-r2-1578');
+  try {
+    const ask = w.capture(0, ['--why', 'for-seat', '--for', 'second', '--title', 'Review request: read range a..b'], 'claude');
+    const page = String(ask['page'] ?? '');
+    check(page.startsWith('notes/'), `1578: the review request was not filed: ${JSON.stringify(ask)}`);
+    const waiting = w.cli(1, ['letters', 'list'], 'codex');
+    check(waiting.exit === 0 && waiting.stdout.includes('Review request'), `1578: the woken seat does not see the request: ${waiting.stdout.slice(0, 300)}`);
+    // The answer: no --preflight, no --plan-id, no --user-confirmed, and nothing in its output asks for one.
+    const answer = w.cli(1, ['capture', 'letters', '--answers', page, '--title', 'Review answer: no findings', '--body', 'Read a..b; no findings.', '--json'], 'codex');
+    const answered = w.json(answer);
+    check(answer.exit === 0 && typeof answered['page'] === 'string', `1578: the woken seat could not send its answer: ${answer.stderr.slice(0, 300)}`);
+    check(!('plan_id' in answered) && answered['confirmation_required'] !== true && !/user-confirmed|plan-id|approv/i.test(answer.stdout + answer.stderr),
+      `1578: the answer asked for approval: ${(answer.stdout + answer.stderr).slice(0, 400)}`);
+    const back = w.cli(0, ['letters', 'list'], 'claude');
+    check(back.exit === 0 && back.stdout.includes('Review answer'), `1578: the asker does not see the answer: ${back.stdout.slice(0, 300)}`);
+    // A session that does not hold the seat: refused, with the blocker named, and nothing written.
+    const before = fs.readdirSync(path.join(w.ws, 'shelf', 'letters', 'wiki', 'notes')).length;
+    const stray = w.cli(2, ['capture', 'letters', '--answers', page, '--title', 'Stray answer', '--body', 'No'], 'codex');
+    check(stray.exit !== 0 && /seat/i.test(stray.stderr) && !/user-confirmed|plan-id/i.test(stray.stderr),
+      `1578: a session not holding the seat was not told its blocker: ${stray.exit} ${stray.stderr.slice(0, 300)}`);
+    equal(fs.readdirSync(path.join(w.ws, 'shelf', 'letters', 'wiki', 'notes')).length, before, '1578: the refused answer wrote a note');
+  } finally { await w.dispose(); }
+}
+
 async function section1580(): Promise<void> {
   await withReadingFixture(1580, async t => {
     const local = t.library('local');
@@ -6330,6 +6503,23 @@ async function section1580(): Promise<void> {
         '1580: letters list finds the delivery without an earlier Postbox check');
       const postbox = listed['postbox'] as Record<string, unknown> | undefined;
       check(postbox?.['checked'] === true && postbox['filed'] === 1, '1580: JSON reports a successful check that filed one letter');
+
+      equal(t.cli(far, ['hub', 'new', 'work-desk', '--title', 'Work desk']).exit, 0, '1580: a second seat\'s Hub is made in Far Office');
+      equal(t.cli(far, ['seat', 'start', 'desk', '--project', 'work-desk', '--no-launch']).exit, 0, '1580: a second seat is made in Far Office');
+      fs.writeFileSync(path.join(far, '.claude', 'seats', 'desk', '.open-books'), 'shelf/letters\nshelf/holding\n');
+      const other = t.json(t.cli(home, ['capture', 'letters', '--for', 'clerk', '--library', 'Far Office',
+        '--title', 'For the other seat', '--body', 'Not for desk.', '--json'], 'asker'));
+      const plain = t.cli(far, ['letters', 'list'], 'desk');
+      equal(plain.exit, 0, '1580: the plain list succeeds: ' + plain.stderr);
+      check(plain.stdout.startsWith("No open letters for seat 'desk'.") && !plain.stdout.includes('For the other seat'),
+        '1580: the calling seat\'s inbox is empty and names its seat: ' + plain.stdout);
+      check(plain.stdout.includes('Postbox checked now: 1 letter or Report filed for this Library, for any of its seats.'),
+        '1580: the success line says the one letter was filed for the Library: ' + plain.stdout);
+      const clerk = t.json(t.cli(far, ['letters', 'list', '--json'], 'clerk'));
+      const clerkLetters = clerk['letters'] as Record<string, unknown>[] | undefined;
+      check(clerkLetters?.some(letter => letter['title'] === 'For the other seat' && letter['delivery_id'] === other['delivery_id']) ?? false,
+        '1580: the recipient seat lists the delivery filed during the other seat\'s check');
+      equal((clerk['postbox'] as Record<string, unknown> | undefined)?.['filed'], 0, '1580: the recipient\'s own check files nothing more');
 
       const offline = t.library('offline', 'Offline Office', server.url);
       equal(t.cli(offline, ['capture', 'letters', '--for', 'offline', '--title', 'Already filed', '--body', 'Local text.'], 'offline').exit,
@@ -6578,9 +6768,79 @@ async function section1589(): Promise<void> {
     check(ran.exit !== 0 && (ran.stdout + ran.stderr).includes('holds 2 Closed items lines'), '1589: two pointer lines are refused naming their count');
     equal(fixture.rootText(), before, '1589: refusal keeps the root unchanged');
     same(fixture.history().map(name => [name, fixture.notesText(name)]), notes, '1589: refusal writes no history');
+    // THE REPAIR IS NAMED (kickoffs/s288 row 1), also for a pair where one line is a prefix of the other, and it works:
+    // the section's content with one pointer, through the named replace-section, lets the close go ahead.
+    const repair = 'deskpost hub edit first --mode replace-section --section Now --content-path <file> --preflight';
+    check((ran.stdout + ran.stderr).includes(repair), '1589: the refusal names the replace-section repair: ' + (ran.stdout + ran.stderr).slice(0, 400));
+    const kept = 'Closed items: [[projects/first/notes/old]]';
+    const prefixed = closeFixture(w, [kept, kept + tail, '', '- [ ] Keep this item', '', '- [ ] Close after the repair'], []);
+    const prefixedBefore = prefixed.rootText();
+    const refused = prefixed.close('Close after the repair');
+    check(refused.exit !== 0 && (refused.stdout + refused.stderr).includes('holds 2 Closed items lines') && (refused.stdout + refused.stderr).includes(repair),
+      '1589: a prefix pair is refused with the repair named: ' + (refused.stdout + refused.stderr).slice(0, 400));
+    equal(prefixed.rootText(), prefixedBefore, '1589: the prefix pair refusal keeps the root unchanged');
+    const body = path.join(w.root, 's288-now.md');
+    fs.writeFileSync(body, [kept + tail, '', '- [ ] Keep this item', '', '- [ ] Close after the repair', ''].join('\n'));
+    const edit = ['hub', 'edit', 'first', '--mode', 'replace-section', '--section', 'Now', '--content-path', body, '--json'];
+    const plan = w.cli(0, [...edit, '--preflight']);
+    equal(plan.exit, 0, '1589: the named repair previews: ' + plan.stderr.slice(0, 300));
+    const applied = w.cli(0, [...edit, '--user-confirmed', '--plan-id', String(JSON.parse(plan.stdout)['plan_id'])]);
+    equal(applied.exit, 0, '1589: the named repair applies: ' + applied.stderr.slice(0, 300));
+    const repaired = prefixed.rootText().split('\n');
+    same(repaired.filter(line => line.startsWith('Closed items:')), [kept + tail], '1589: the repaired section keeps one pointer');
+    check(repaired.includes('- [ ] Keep this item') && repaired.includes('- [ ] Close after the repair'), '1589: the repaired section keeps its items');
+    const after = prefixed.close('Close after the repair');
+    equal(after.exit, 0, '1589: close-item succeeds after the repair: ' + after.stderr.slice(0, 300));
   } finally { await w.dispose(); }
 }
 
+
+/**
+ * A SHELF GET-PAGE FOR AN OPEN SHARED BOOK (kickoffs/s288 row 3): with no Shelf Book of the slug, a local collection archive
+ * of it and `shared/<slug>` open on the seat's Desk, book get-page writes nothing and names the shared get-page that reads
+ * it, with the page, the quoted output path and the seat when one was given; closed, that guidance is gone; an open Shelf
+ * copy still exports.
+ */
+async function section1579(): Promise<void> {
+  const w = await letterWorkspace('s288-get-page-shared');
+  try {
+    const archive = path.join(w.ws, 'collection', 'archive', 'demo', 'wiki');
+    fs.mkdirSync(archive, { recursive: true });
+    fs.writeFileSync(path.join(archive, 'guide.md'), '# Archived guide\n');
+    const books = path.join(w.ws, '.claude', 'seats', 'first', '.open-books');
+    const desk = (entries: string[]) => fs.writeFileSync(books, ['shelf/letters', ...entries, ''].join('\n'));
+    const folder = path.join(w.root, 'out folder');
+    fs.mkdirSync(folder);
+    const out = path.join(folder, 'guide copy.md');
+    const command = `deskpost shared get-page demo guide --out '${out}'`;
+    const get = (extra: string[] = []) => { const ran = w.cli(0, ['book', 'get-page', 'demo', 'guide', '--out', out, ...extra]); return { ...ran, said: ran.stdout + ran.stderr }; };
+    desk(['shared/demo']);
+    const routed = get();
+    // The command ends the message (the self-review's F1), so no full stop is pasted with it.
+    check(routed.exit !== 0 && routed.said.trimEnd().endsWith(`Nothing was written. For the open shared Book use: ${command}`), '1579: the refusal ends with the shared get-page: ' + routed.said.slice(0, 500));
+    check(!routed.said.includes(' --seat '), '1579: no seat is named when none was given');
+    check(!fs.existsSync(out), '1579: the refusal creates no export');
+    const seated = get(['--seat', 'first']);
+    check(seated.exit !== 0 && seated.said.trimEnd().endsWith(`For the open shared Book use: ${command} --seat first`), '1579: an explicit seat is carried into the command: ' + seated.said.slice(0, 500));
+    check(!fs.existsSync(out), '1579: the seated refusal creates no export');
+    // An output path the shared get-page cannot take keeps the Shelf error, with no new refusal (the self-review's F5).
+    const quoted = path.join(folder, "it's.md");
+    const kept = w.cli(0, ['book', 'get-page', 'demo', 'guide', '--out', quoted]);
+    check(kept.exit !== 0 && (kept.stdout + kept.stderr).includes("No Shelf Book 'demo'") && !(kept.stdout + kept.stderr).includes('single quote') && !fs.existsSync(quoted),
+      '1579: a single-quoted output path keeps the Shelf error: ' + (kept.stdout + kept.stderr).slice(0, 500));
+    desk([]);
+    const closed = get();
+    check(closed.exit !== 0 && !closed.said.includes('shared get-page'), '1579: with the shared Book closed the guidance is gone: ' + closed.said.slice(0, 500));
+    check(!fs.existsSync(out), '1579: the closed refusal creates no export');
+    equal(w.cli(0, ['shelf', 'new', 'demo', '--title', 'demo', '--summary', 'Curated.']).exit, 0, '1579: the Shelf copy is made');
+    const shelfPage = path.join(w.ws, 'shelf', 'demo', 'wiki', 'guide.md');
+    fs.writeFileSync(shelfPage, '# Shelf guide\n\nShelf text.\n');
+    desk(['shelf/demo', 'shared/demo']);
+    const exported = get();
+    equal(exported.exit, 0, '1579: an open Shelf copy exports: ' + exported.said.slice(0, 500));
+    check(fs.existsSync(out) && fs.readFileSync(out).equals(fs.readFileSync(shelfPage)), '1579: the export is the Shelf page byte for byte');
+  } finally { await w.dispose(); }
+}
 
 /** Every table of a page as a Markdown reader draws it: a header, its delimiter, then rows up to the first blank line. */
 function drawnTables(text: string): string[][] {
@@ -6836,6 +7096,27 @@ async function section1599(): Promise<void> {
     check(!fs.existsSync(path.join(wiki, 'pending.md')), '1599: pending target is still absent');
     same(snapshot(), beforeConflict, '1599: blocked preview preserves all Book paths and bytes');
   });
+}
+
+async function section1480(): Promise<void> {
+  const { kickoffVerdict } = await import('../../src/kickoffcheck.ts');
+  const target = 'kernel/src/kickoffcheck.ts';
+  const draft = draftKickoff('   Run \x60LIBRARY_SELFTEST_SECTIONS=555,1479,1480,1482,1483 node kernel/test/selftest.ts\x60.',
+    '- \x60' + target + '\x60')
+    .replace('OWNS PATHS:', 'OWNS: new section 1482.\nOWNS PATHS:')
+    .replace('STAY OUT OF: everything else', 'STAY OUT OF: every self-test section but 1479 to 1482')
+    .replace('CHARTER:', '2. Add section 1482.\n   Done when: the section passes.\nCHARTER:');
+  const options = { adrFiles: [], covers: { '554': [target] } };
+  const missing = (warnings: string[]) => warnings.filter(line => line.includes('missing at the base'));
+  const verdict = kickoffVerdict(draft, { ...options, existingSections: new Set([554, 555, 1479]) });
+  same(missing(verdict.warnings), [1480, 1481, 1483].map(n => 'Self-test selection names section ' + n + ', which is missing at the base.'),
+    '1480: run and pin selections report each missing number once and allow a declared new section');
+  check(verdict.warnings.some(line => line.includes('554') && line.includes('outside STAY OUT OF')),
+    '1480: existing pin warning still names the out-of-range claim');
+  same(missing(kickoffVerdict(draft, options).warnings), [], '1480: no checkout facts means no existence warnings');
+  const wrapped = draft.replace('CLOSE:', 'OPEN:\nRun LIBRARY_SELFTEST_SECTIONS="555,\n1482" before editing.\nCLOSE:');
+  check(kickoffVerdict(wrapped, options).warnings.some(line => line.includes('section 1482 appears in a base run')),
+    '1480: a wrapped base run still warns about a newly declared section');
 }
 
 function draftKickoff(fields: string, owns = '- `src/**`', header = ''): string {
@@ -7983,6 +8264,7 @@ if (selected(1476)) await section1476();
 if (selected(1477)) await section1477();
 if (selected(1478)) await section1478();
 if (selected(1479)) await section1479();
+if (selected(1480)) await section1480();
 if (selected(1481)) await section1481();
 if (selected(1482)) await section1482();
 if (selected(1483)) await section1483();
@@ -8090,6 +8372,7 @@ if (selected(1591)) await section1591();
 if (selected(1592)) await section1592();
 if (selected(1593)) await section1593();
 if (selected(1594)) await section1594();
+if (selected(1578)) await section1578();
 if (selected(1580)) await section1580();
 if (selected(1581)) await section1581();
 if (selected(1582)) await section1582();
@@ -8100,4 +8383,5 @@ if (selected(1586)) await section1586();
 if (selected(1587)) await section1587();
 if (selected(1588)) await section1588();
 if (selected(1589)) await section1589();
+if (selected(1579)) await section1579();
 }

@@ -222,23 +222,61 @@ export function seatHubNext(workspace: string): { hub: string; lines: string[] }
   return { hub, lines: next };
 }
 
-/** The first match of `pattern` on an unfenced line of a page's `## Handback` section, or null. */
-function handbackMatch(text: string, pattern: RegExp): string | null {
+/** A Markdown heading line of any level (up to three spaces of indent). */
+const HEADING_LINE = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+
+/**
+ * The unfenced lines of a page's `## Handback` section, or null when it has none. The section ends at the next top-level
+ * (`# `) or same-level (`## `) heading (kickoffs/s287-r3 row 1); `### ` headings inside it stay part of it.
+ */
+function handbackLines(text: string): string[] | null {
   const lines = text.replace(/\r\n/g, '\n').split('\n');
   const fenced = fencedLineMask(lines);
   const start = lines.findIndex((line, index) => !fenced[index] && /^##[ \t]+Handback[ \t]*$/.test(line));
   if (start < 0) return null;
+  const body: string[] = [];
   for (let index = start + 1; index < lines.length; index++) {
-    if (!fenced[index] && /^##[ \t]/.test(lines[index]!)) break;
-    const found = pattern.exec(lines[index]!)?.[1];
-    if (found !== undefined && !fenced[index]) return found;
+    if (fenced[index]) continue;
+    if (/^ {0,3}#{1,2}(?:[ \t]|$)/.test(lines[index]!)) break;
+    body.push(lines[index]!);
   }
-  return null;
+  return body;
 }
 
-/** The first `Outcome:` line of a page's `## Handback` section, or null when it has no Handback or no Outcome. */
-export function handbackOutcome(text: string): string | null {
-  return handbackMatch(text, /^Outcome:\s*(\S+)/)?.replace(/[.,;]$/, '') ?? null;
+/**
+ * THE OUTCOMES HANDBACKS HAVE USED (kickoffs/s287-r2 row 2): the loop's own four and `done`, and the words older Handbacks
+ * wrote (`built`, `committed`, `measured`, `landed`, `pull request open`). A Handback with no Outcome line that says
+ * `State: completed` has handed back as well.
+ */
+const HANDBACK_OUTCOME = /^(pull request open|pushed|published|parked|stopped|done|built|committed|measured|landed)\b/;
+
+/**
+ * What a page's `## Handback` says the attempt ended as: null when it has no Handback. The first Outcome line decides,
+ * plain, bulleted or bold (`Outcome: **parked at ...**`, `- Outcome: **published**, ...`); a word outside the known list
+ * is malformed. Without one, a `State: completed` line reads `completed`, another State is malformed, a `Ran:` line (the
+ * fixed form begun without its Outcome) is malformed, and a Handback written in prose alone reads `written in prose`; an
+ * empty Handback, or one holding only headings, is empty.
+ */
+export function handbackOutcome(text: string): { outcome: string } | { problem: 'malformed' | 'empty' } | null {
+  const body = handbackLines(text);
+  if (body === null) return null;
+  const said = (pattern: RegExp) => {
+    for (const line of body) {
+      const found = pattern.exec(line.replace(/\*\*/g, ''))?.[1];
+      if (found !== undefined) return found.replace(/`/g, '').trim().toLowerCase();
+    }
+    return null;
+  };
+  const outcome = said(/^(?:[-*][ \t]+)?Outcome:[ \t]*(.*)$/);
+  if (outcome !== null) {
+    const word = HANDBACK_OUTCOME.exec(outcome)?.[1];
+    return word ? { outcome: word } : { problem: 'malformed' };
+  }
+  const state = said(/^(?:[-*][ \t]+)?State:[ \t]*(.*)$/);
+  if (state !== null) return /^completed\b/.test(state) ? { outcome: 'completed' } : { problem: 'malformed' };
+  if (said(/^(?:[-*][ \t]+)?Ran:(.*)$/) !== null) return { problem: 'malformed' };
+  // Prose needs body text: headings alone (`### Needs you`) are an empty Handback (kickoffs/s287-r3 row 1).
+  return body.some((line) => line.trim() !== '' && !HEADING_LINE.test(line)) ? { outcome: 'written in prose' } : { problem: 'empty' };
 }
 
 /** The `## Next` lines that name the Kickoff's link, ticked or not. */

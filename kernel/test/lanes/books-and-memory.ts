@@ -16,6 +16,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import { McpSession, readProjectToolSurface, SessionDropped, structuredRecord } from '../../src/basicmemory.ts';
 import { createServerProject, listServerProjects } from '../../src/bmconnection.ts';
 import { createHash } from 'node:crypto';
@@ -321,6 +322,10 @@ async function section1204(): Promise<void> {
   const f = await fixture('1204');
   try {
     equal(f.gated(['shared', 'new-book', 'demo', '--title', 'Demo', '--summary', 'Map.']).exit, 0, '1204: Book');
+    const browse = f.cli(['browse']);
+    check(browse.exit === 0 && /Books in the collection \(1\).*?demo \[demo\]/s.test(browse.stdout), `1204: browse lists the new shared Book before a rebuild: ${browse.stdout} ${browse.stderr}`);
+    check(browse.stdout.includes('The shared Book list may be incomplete.') &&
+      browse.stdout.includes('Run deskpost collection rebuild to refresh it.'), '1204: a locally added entry does not imply full shared coverage');
     const content = f.put('content.md', '# Page\nBody.\n');
     const args = ['shared', 'add-page', 'demo', 'page', '--content-path', content];
     const map = path.join(f.storage, 'books/demo/wiki/_index.md');
@@ -1273,9 +1278,10 @@ async function section1244(): Promise<void> {
     const deadline = Date.now() + 15000;
     while (!fs.existsSync(ready) && Date.now() < deadline) await sleep(50);
     check(fs.existsSync(ready), '1244: second holder took the Book lock');
-    const roster = () => JSON.parse(fs.readFileSync(path.join(f.workspace, 'internal/book-manifests/shared/_roster.json'), 'utf8')).books[0];
+    const roster = (): { slug: string; unavailable_class?: string }[] =>
+      JSON.parse(fs.readFileSync(path.join(f.workspace, 'internal/book-manifests/shared/_roster.json'), 'utf8')).books;
     await rebuildSharedManifests(f.workspace);
-    equal(roster().unavailable_class, "the Book's lock was held", '1244: real held Book lock');
+    equal(roster().find(book => book.slug === 'demo')?.unavailable_class, "the Book's lock was held", '1244: real held Book lock');
     holder.kill();
     await new Promise<void>(resolve => holder!.once('exit', () => resolve()));
     holder = undefined;
@@ -1283,7 +1289,24 @@ async function section1244(): Promise<void> {
     fs.rmSync(path.join(f.workspace, 'internal/book-locks/shared-demo.lock'));
     f.put('ws/internal/book-locks/collection-export.lock', 'fixture export running\n');
     await rebuildSharedManifests(f.workspace);
-    equal(roster().unavailable_class, 'server error', '1244: collection export is not a held Book lock');
+    equal(roster().find(book => book.slug === 'demo')?.unavailable_class, 'server error', '1244: collection export is not a held Book lock');
+
+    // Remove the fixture's export lock, then create a Book after the rebuild has listed active Books.
+    fs.rmSync(path.join(f.workspace, 'internal/book-locks/collection-export.lock'));
+    const callTool = McpSession.prototype.callTool;
+    McpSession.prototype.callTool = function (name, args) {
+      if (name === 'bm_list' && args.path === 'archive' && args.page === 1) {
+        const created = f.gated(['shared', 'new-book', 'late-book', '--title', 'Late Book', '--summary', 'Made during rebuild.']);
+        equal(created.exit, 0, '1244: concurrent Book creation ' + created.stderr);
+      }
+      return callTool.call(this, name, args);
+    };
+    try {
+      await rebuildSharedManifests(f.workspace);
+    } finally {
+      McpSession.prototype.callTool = callTool;
+    }
+    same(roster().map(book => book.slug).sort(), ['demo', 'late-book'], '1244: rebuild keeps the concurrently added roster entry');
   } finally { holder?.kill(); await f.dispose(); }
 }
 
@@ -1697,11 +1720,47 @@ async function section1250(): Promise<void> {
       f.put('.claude/seats/second/.open-books', 'shelf/kept\n');
       const held = f.cli(['shelf', 'remove', 'kept', '--preflight', '--json']);
       const close = (f.said(held).match(/deskpost desk close book kept --location shelf/) ?? [''])[0];
-      check(held.exit !== 0 && close !== '' && f.said(held).includes('ask second to run') && f.said(held).includes('deskpost capture letters --why for-seat --for second') && !held.stdout.includes('"plan_id"'),
+      check(held.exit !== 0 && close !== '' && f.said(held).includes('second is running: ask it to run deskpost desk close book kept --location shelf') && f.said(held).includes('deskpost capture letters --why for-seat --for second') && !held.stdout.includes('"plan_id"'),
         `1250: the open-at-other-seats refusal named no command for the seat: ${f.said(held).slice(0, 500)}`);
       const closed = close ? f.cli(shellWords(close).slice(1), asSecond) : { exit: -1, stdout: '', stderr: 'no command' };
       check(closed.exit === 0 && !f.read('.claude/seats/second/.open-books').includes('shelf/kept'), `1250: the named close did not run for the second seat: ${f.said(closed).slice(0, 400)}`);
     } finally { agent.kill(); }
+    // A SEAT NOT RUNNING (kickoffs/s293-r2 row 18): no letter reaches it, so the refusal says to start it and close
+    // the Book there; the named start and close then clear it.
+    equal(f.cli(['hub', 'new', 'third-work', '--title', 'Third work']).exit, 0, '1250 s293-r2: third Hub');
+    const third = f.cli(['seat', 'start', 'third', '--project', 'third-work', '--no-launch']);
+    check(third.exit === 0, `1250 s293-r2: an idle third seat: ${f.said(third).slice(0, 500)}`);
+    f.put('.claude/seats/third/.open-books', 'shelf/kept\n');
+    const idle = f.cli(['shelf', 'remove', 'kept', '--preflight', '--json']);
+    check(idle.exit !== 0 && f.said(idle).includes('third is not running: start it with deskpost seat start third and run deskpost desk close book kept --location shelf there') &&
+      !f.said(idle).includes('--for third') && !idle.stdout.includes('"plan_id"'),
+      `1250 s293-r2: the refusal named no route for an idle seat: ${f.said(idle).slice(0, 500)}`);
+    const firstDesk = f.read('.claude/seats/first/.open-books');
+    f.put('.claude/seats/first/.open-books', firstDesk + (firstDesk.includes('shelf/kept\n') ? '' : 'shelf/kept\n'));
+    const publishIdle = f.cli(['publish', 'kept', '--title', 'Kept', '--summary', 'A Book.', '--preflight', '--json']);
+    f.put('.claude/seats/first/.open-books', firstDesk);
+    check(publishIdle.exit !== 0 && f.said(publishIdle).includes('third is not running: start it with deskpost seat start third'),
+      `1250 s293-r2: publish's refusal named no route for an idle seat: ${f.said(publishIdle).slice(0, 500)}`);
+    f.put('.claude/seats/third/.open-books', '');
+    // COLLECTION OWNER --STATUS NAMES THE CONNECTION (kickoffs/s293-r2 row 18), read-only and with shared writes on.
+    const markerFile = f.at('.library/workspace.json');
+    const markerText = fs.readFileSync(markerFile, 'utf8');
+    try {
+      for (const sharedWrites of [false, true]) {
+        const marker = JSON.parse(markerText) as Record<string, unknown>;
+        marker['connections'] = { basic_memory: { url: 'http://127.0.0.1:9/mcp', collection_id: '22222222-2222-4222-8222-222222222222', collection_name: 'team-books', storage: '', shared_writes: sharedWrites } };
+        fs.writeFileSync(markerFile, JSON.stringify(marker, null, 2) + '\n');
+        const status = f.cli(['collection', 'owner', '--status', '--json']);
+        const value = f.json(status);
+        check(status.exit === 0 && value['basic_memory']?.['url'] === 'http://127.0.0.1:9/mcp' && value['basic_memory']?.['collection_name'] === 'team-books' &&
+          String(value['refusal']).includes("shared collection 'team-books' through its Basic Memory connection (http://127.0.0.1:9/mcp)") &&
+          !String(value['refusal']).includes('no Basic Memory endpoint is configured') &&
+          String(value['refusal']).includes(sharedWrites ? 'deskpost shared add-page, replace-page and remove-page' : '--shared-writes on'),
+          `1250 s293-r2: owner status did not name the connection (shared writes ${sharedWrites}): ${f.said(status).slice(0, 600)}`);
+      }
+    } finally { fs.writeFileSync(markerFile, markerText); }
+    const plain = f.json(f.cli(['collection', 'owner', '--status', '--json']));
+    check(!('basic_memory' in plain), `1250 s293-r2: owner status named a connection the marker does not hold: ${JSON.stringify(plain).slice(0, 300)}`);
     runNext('shelf remove', ['shelf', 'remove', 'kept', '--reason', 'Done with it.']);
     check(!fs.existsSync(f.at('shelf/kept')), '1250: remove did not delete the Book');
   } catch (error) { failures.push('section 1250 stopped early: ' + (error as Error).message); }
@@ -2658,6 +2717,134 @@ async function section1254(): Promise<void> {
   }
 }
 
+async function section1272(): Promise<void> {
+  const { findOpenBookLines, formatFullTextResult } = await import('../../src/fulltext.ts');
+  const f = await fixture('1272');
+  try {
+    equal(f.cli(['shelf', 'new', 'first-book', '--title', 'First Book', '--summary', 'Long.']).exit, 0, '1272: large Shelf Book');
+    const project = 'aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa';
+    await createNote(f.session, project, 'books/later-book/wiki/_book.md', '# Later Book\n');
+    await createNote(f.session, project, 'books/later-book/wiki/answer.md', 'Only this page has the unique needle.\n');
+    f.put('ws/.claude/seats/first/.open-books', 'shelf/first-book\nshared/later-book\n');
+    const deskStateDirectory = path.join(f.workspace, '.claude/seats/first');
+    for (let index = 0; index < 5; index += 1) f.put(`ws/shelf/first-book/wiki/page-${index}.md`, '# Unrelated page\n');
+    f.put('ws/shelf/first-book/wiki/zz-answer.md', 'Found after the first share.\n');
+    const underCap = await findOpenBookLines({
+      workspace: f.workspace, query: 'Found after the first share', deskStateDirectory, limits: { maxFilesScanned: 10 },
+    });
+    same(underCap.results.map(hit => [hit.book, hit.page]), [['first-book', 'zz-answer']], '1272: the first Book can use the later Book’s unused share');
+    equal(underCap.books_searched, 2, '1272: both Books are fully searched when they fit');
+    check(!underCap.match_count_is_floor, '1272: a share does not make completed coverage partial');
+
+    f.put('ws/.claude/seats/first/.open-books', 'shared/first-shared\nshared/later-book\n');
+    for (const page of ['_book', 'a', 'b', 'c', 'zz-answer']) {
+      await createNote(f.session, project, `books/first-shared/wiki/${page}.md`, page === 'zz-answer' ? 'Last shared page.\n' : '# Unrelated page\n');
+    }
+    const sharedUnderCap = await findOpenBookLines({
+      workspace: f.workspace, query: 'Last shared page', deskStateDirectory, limits: { maxFilesScanned: 8 },
+    });
+    same(sharedUnderCap.results.map(hit => [hit.book, hit.page]), [['first-shared', 'zz-answer']], '1272: a shared Book also resumes within the cap');
+    equal(sharedUnderCap.pages_scanned, 7, '1272: resuming a shared Book does not scan pages again');
+    equal(sharedUnderCap.books_searched, 2, '1272: both shared Books are fully searched when they fit');
+
+    f.put('ws/.claude/seats/first/.open-books', 'shelf/first-book\nshared/later-book\n');
+    for (let index = 5; index < 5001; index += 1) {
+      f.put(`ws/shelf/first-book/wiki/page-${index}.md`, '# Unrelated page\n');
+    }
+    const result = await findOpenBookLines({
+      workspace: f.workspace, query: 'unique needle', deskStateDirectory,
+    });
+    same(result.results.map(hit => [hit.book, hit.page]), [['later-book', 'answer']], `1272: the later shared Book supplies the only hit: ${formatFullTextResult(result)}`);
+    equal(result.pages_scanned, 5000, '1272: the first Book uses the remaining pages without exceeding the cap');
+    same(result.books_partly_searched.map(row => row['book']), ['first-book'], '1272: the first Book is partial');
+    equal(result.books_searched, 1, '1272: the later Book was fully searched');
+    same(result.books_not_reached, [], '1272: both Books were reached');
+    check(result.match_count_is_floor && formatFullTextResult(result).includes('5000-page scan budget'), '1272: answer explains incomplete coverage');
+  } finally { await f.dispose(); }
+}
+
+/** Inject fetch failures into real CLI calls while letting successful requests reach the stand-in. */
+function mcpFaults(f: Awaited<ReturnType<typeof fixture>>) {
+  const log = f.put('mcp-requests.log', '');
+  const preload = f.put('mcp-faults.mjs', `
+import { appendFileSync } from 'node:fs';
+const realFetch = globalThis.fetch;
+const faults = JSON.parse(process.env.C260_MCP_FAULTS);
+globalThis.fetch = async (target, options) => {
+  const { method } = JSON.parse(options.body);
+  appendFileSync(process.env.C260_MCP_LOG, method + '\\n');
+  const code = faults[method]?.shift();
+  if (code) throw new TypeError('fetch failed', { cause: { code } });
+  return realFetch(target, options);
+};
+`);
+  return (args: string[], faults: Record<string, string[]>) => {
+    fs.writeFileSync(log, '');
+    const result = f.cli(args, {
+      NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+      C260_MCP_FAULTS: JSON.stringify(faults),
+      C260_MCP_LOG: log,
+      LIBRARY_POSTBOX_UNREACHABLE: '',
+    });
+    return { result, requests: fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) };
+  };
+}
+
+async function section1273(): Promise<void> {
+  const f = await fixture('1273');
+  try {
+    const call = mcpFaults(f);
+    for (const args of [['basic-memory', 'status'], ['postbox', 'check']]) {
+      for (const code of ['EPERM', 'EACCES']) {
+        const { result, requests } = call(args, { initialize: [code] });
+        const output = result.stdout + result.stderr;
+        check(output.includes(`connection was denied (${code})`) && output.includes('Sandbox network restrictions can cause this'),
+          `1273: ${args.join(' ')} explains ${code}: ${output}`);
+        same(requests, ['initialize'], `1273: ${args.join(' ')} attempts ${code} once`);
+      }
+    }
+  } finally { await f.dispose(); }
+}
+
+async function section1274(): Promise<void> {
+  const { createOutboxEntry, payloadDigest, readOutbox } = await import('../../src/postbox.ts');
+  const f = await fixture('1274');
+  try {
+    const call = mcpFaults(f);
+    const statePath = 'ws/internal/postbox/state.json';
+    const state = JSON.parse(fs.readFileSync(path.join(f.root, statePath), 'utf8'));
+    f.put(statePath, JSON.stringify({ ...state, project_name: 'stand-in-collection' }));
+    const recipient = 'cccccccc-3333-4333-8333-cccccccccccc';
+    const body = '# Fixture letter\n\nA delivery to the stand-in.\n';
+    const cases: { id: string; faults: Record<string, string[]>; attempts: number; sent: boolean }[] = [
+      { id: 'reset-once', faults: { initialize: ['ECONNRESET'] }, attempts: 2, sent: true },
+      { id: 'reset-twice', faults: { initialize: ['ECONNRESET', 'ECONNRESET'] }, attempts: 2, sent: false },
+      { id: 'other-failure', faults: { initialize: ['EHOSTUNREACH'] }, attempts: 1, sent: false },
+      { id: 'notification-reset', faults: { 'notifications/initialized': ['ECONNRESET'] }, attempts: 1, sent: false },
+    ];
+    for (const { id, faults, attempts, sent } of cases) {
+      const inbox = `postbox/inbox/${recipient}/${id}.md`;
+      createOutboxEntry(f.workspace, {
+        schema: 1, book: 'letters', delivery_id: id, created_utc: new Date().toISOString(), letter_page: `notes/${id}`,
+        recipient_library_id: recipient, recipient_library_card: 'Test Office', for_seat: 'reader', for_seat_id: '1'.repeat(32),
+        path: inbox, digest: payloadDigest(body), title: 'Fixture letter', body, metadata: {}, state: 'unsent', attempts: 0,
+        sent_utc: null, sent_path: null, refusal: null, last_error: null,
+      });
+      f.put('server/.calls.log', '');
+      const { result, requests } = call(['postbox', 'send', '--only', id, '--json'], faults);
+      const writes = fs.readFileSync(path.join(f.storage, '.calls.log'), 'utf8').split('\n').filter(line => line.includes('"tool":"bm_write"'));
+      equal(result.exit, 0, `1274: ${id} reports the outcome: ${result.stderr}`);
+      equal(requests.filter(method => method === 'initialize').length, attempts, `1274: ${id} initialize attempts`);
+      equal(requests.filter(method => method === 'notifications/initialized').length, sent || id === 'notification-reset' ? 1 : 0,
+        `1274: ${id} does not retry the initialized notification`);
+      equal(f.json(result).sent, sent ? 1 : 0, `1274: ${id} reports deliveries: ${result.stdout}`);
+      equal(readOutbox(f.workspace).find(entry => entry.delivery_id === id)?.state, sent ? 'sent' : 'unsent', `1274: ${id} durable outbox state`);
+      equal(writes.length, sent ? 1 : 0, `1274: ${id} sends at most one letter write`);
+      equal(fs.existsSync(path.join(f.storage, inbox)), sent, `1274: ${id} inbox delivery`);
+    }
+  } finally { await f.dispose(); }
+}
+
 export async function runLane(h: Harness): Promise<void> {
   ({ selected, prerequisite, check, equal, same, failures, runCli, runCliAsync, HERE, PROGRAM_ROOT, KERNEL_COMMAND, isCompiled } = h);
 
@@ -2752,6 +2939,9 @@ if (selected(1258) && prerequisite(1258, () => !isCompiled(), 'requires source s
 if (selected(1259) && prerequisite(1259, () => !isCompiled(), 'requires source stand-in')) await section1259();
 if (selected(1270) && prerequisite(1270, () => !isCompiled(), 'requires source stand-in')) await section1270();
 if (selected(1271) && prerequisite(1271, () => !isCompiled(), 'requires source stand-in')) await section1271();
+if (selected(1272) && prerequisite(1272, () => !isCompiled(), 'requires source stand-in')) await section1272();
+if (selected(1273) && prerequisite(1273, () => !isCompiled(), 'requires source stand-in')) await section1273();
+if (selected(1274) && prerequisite(1274, () => !isCompiled(), 'requires source stand-in')) await section1274();
 if (selected(1397) && prerequisite(1397, () => !isCompiled(), 'requires source stand-in')) await section1397();
 if (selected(1398) && prerequisite(1398, () => !isCompiled(), 'requires source stand-in')) await section1398();
 if (selected(1399) && prerequisite(1399, () => !isCompiled(), 'requires source stand-in')) await section1399();

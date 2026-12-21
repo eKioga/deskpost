@@ -76,6 +76,28 @@ function items(lines: string[]): string[] {
   return found.filter(Boolean);
 }
 
+/**
+ * THE ASKS A DECISION ANSWERED (kickoffs/s290 row 1; Decision 2026-12-08, projects/deskpost-desk notes/2026-12-08-decision-
+ * tagged-asks): each tag a `## Decisions` entry names as `answers ask <YYYY-MM-DD>-<letter>`, with the entry's own date,
+ * its first `YYYY-MM-DD` outside the tags it names. An entry with no date cannot be placed after its ask, so it answers
+ * nothing. A tag is matched whole: `answers ask 2026-12-12-a-extra` does not name `2026-12-12-a`.
+ */
+function answeredAsks(text: string): Map<string, string> {
+  const answered = new Map<string, string>();
+  // Whole: ended by the text's end, a space, a closing mark, emphasis, a quote or a pause, or a full stop that ends the sentence; anything else
+  // (`-a-extra`, `-a.extra`, `-a.-extra`) makes it another tag.
+  const named = /\banswers ask (\d{4}-\d{2}-\d{2}-[a-z]+)(?=$|[\s),;:!?\]*`"']|\.(?:$|[\s)\]\[*`"']))/g;
+  for (const entry of items(sectionLines(text, 'Decisions'))) {
+    const dated = /\b(\d{4}-\d{2}-\d{2})\b/.exec(entry.replace(/\banswers ask [\w.-]*/g, ''))?.[1];
+    if (dated === undefined) continue;
+    for (const match of entry.matchAll(named)) {
+      const was = answered.get(match[1]!);
+      if (was === undefined || dated > was) answered.set(match[1]!, dated);
+    }
+  }
+  return answered;
+}
+
 /** The seat as the page names it: `<nickname> (<seat>)` when it has a nickname, else its name. */
 function seatLabel(seat: string, nicknames: Map<string, string | null>): string {
   const nickname = nicknames.get(seat);
@@ -168,6 +190,7 @@ export function sentElsewhere(workspace: string, hubs: readonly string[]): { sen
   try { rows = readRegistryRows(registryFilePath(path.join(workspace, '.claude'))); }
   catch (error) { return { sends: [], problems: [`the seat registry: ${firstLine(error)}`] }; }
   let handbacks: { title: string; fullPath: string; fromSeat: string | null; forSeat: string | null; fromLibraryId: string | null }[] | null = null;
+  const letterText = new Map<string, string>();
   const handedBack = (unit: string, sender: string, seat: string, library: string): boolean => {
     if (handbacks === null) {
       try {
@@ -188,9 +211,35 @@ export function sentElsewhere(workspace: string, hubs: readonly string[]): { sen
     // only beside the loop's `Ran: kickoffs/<unit> r<N>, sha256 ...` line, so no other letter about the unit ends it.
     const bare = new RegExp(`^${escaped} handback$`, 'i');
     const ran = new RegExp(`^Ran:[ \\t]*kickoffs/${escaped}(?=[\\s,;]|$)`, 'im');
-    const ranLine = (file: string): boolean => {
-      try { return ran.test(fs.readFileSync(file, 'utf8')); }
-      catch (error) {
+    // kickoffs/s293 row 10: a status answer from that seat lists each unit on a line of its own, `<unit> done — ...` or
+    // `<unit> retired — ...` (workshop's of 2026-12-15), the word followed by its dash. That line ends the send; any other
+    // word, or `done?` asked, does not.
+    const status = new RegExp(`^${escaped}[ \\t]+(?:done|retired)[ \\t]+[—–-][ \\t]`, 'im');
+    // THE LETTER'S OWN PROSE (kickoffs/s293-r4 row 2, library-auditor's M2): lines inside a fenced block (``` or ~~~, at any
+    // indent) and quoted `>` lines are what the letter cites, not what it reports, so a status line counts only outside them.
+    const prose = (text: string): string => {
+      // An opener may carry an info string; a closer is its own character, at least as long, and nothing else; each is at
+      // most three spaces in (CommonMark). So "```example" inside an open fence is content (the self-review's G2), and a
+      // deeper-indented "```" is code text, never a fence (G3). Inside a list item a closer may sit up to three spaces
+      // deeper than its opener (G5); fences opened deeper in nested containers are a recorded limit.
+      let fence = '', depth = 0;
+      return text.split(/\r?\n/).filter(line => {
+        if (fence) {
+          const close = /^( *)(`{3,}|~{3,})[ \t]*$/.exec(line);
+          if (close && close[1]!.length <= depth + 3 && close[2]![0] === fence[0] && close[2]!.length >= fence.length) fence = '';
+          return false;
+        }
+        const open = /^( {0,3})(`{3,})[^`]*$/.exec(line) ?? /^( {0,3})(~{3,})/.exec(line);
+        if (open) { fence = open[2]!; depth = open[1]!.length; return false; }
+        return !/^[ \t]*>/.test(line);
+      }).join('\n');
+    };
+    const body = (file: string, pattern: RegExp, own = false): boolean => {
+      try {
+        let text = letterText.get(file);
+        if (text === undefined) letterText.set(file, text = fs.readFileSync(file, 'utf8'));
+        return pattern.test(own ? prose(text) : text);
+      } catch (error) {
         problems.push(`a handback letter for a sent Kickoff cannot be read, so it may be missed: ${firstLine(error)}`);
         return false;
       }
@@ -198,7 +247,7 @@ export function sentElsewhere(workspace: string, hubs: readonly string[]): { sen
     // From the seat it went to, in the Library it went to (a seat of the same name in another office is not it), and
     // addressed to the seat that sent it (a copy for another seat is not the handback).
     return handbacks.some(note => note.fromSeat === seat && (note.fromLibraryId ?? '').toLowerCase() === library && note.forSeat === sender
-      && (bare.test(note.title.trim()) ? ranLine(note.fullPath) : heading.test(note.title)));
+      && ((bare.test(note.title.trim()) ? body(note.fullPath, ran) : heading.test(note.title)) || body(note.fullPath, status, true)));
   };
   const sends: SentElsewhere[] = [];
   const revision = (id: string) => {
@@ -239,8 +288,12 @@ export function sentElsewhere(workspace: string, hubs: readonly string[]): { sen
       && revision(other.id).number > current.number)) continue;
     const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const stop = new RegExp(`^${escaped}(?:[ :,–—]|-(?=\\s)).*?\\bis (?:paused|superseded|withdrawn)\\b`, 'i');
+    // kickoffs/s293 row 10: a stop letter may name the unit after other words, as deskpost-lead's of 2026-11-17
+    // (`Keep running w32-r2; w32-r3 is retired unrun`) and 2026-11-29 (`...; w71-r2 withdrawn (car first)`) do.
+    // The unit starts the title or a clause after `;` or `:`, so `Hold until w72 is withdrawn` names no withdrawal.
+    const named = new RegExp(`(?:^|[;:][ \\t]*)${escaped}(?: is)? (?:paused|superseded|withdrawn|retired)\\b`, 'i');
     if (entries.some(entry => {
-      if (entry.state !== 'sent' || entry.book !== 'letters' || destination(entry) !== target || !stop.test(entry.title)) return false;
+      if (entry.state !== 'sent' || entry.book !== 'letters' || destination(entry) !== target || !(stop.test(entry.title) || named.test(entry.title))) return false;
       // readOutbox normalizes every non-report Book to letters. Check the original field before hiding a delivery.
       try {
         const file = path.join(workspace, 'internal', 'postbox', 'outbox', entry.delivery_id + '.json');
@@ -360,9 +413,15 @@ export function readNeedsYou(workspace: string, read: AttemptReader = attemptRea
       kickoffs.push({ seat: hubSeat(hub), text: hubSeat(hub) + ': ' + row.unit + ', ' + attemptWords(row, hub) });
     }
     if (runs.length > 1) kickoffs.push({ seat: hubSeat(hub), text: `${hubSeat(hub)}: ${runs.length - 1} more queued` });
+    const answered = answeredAsks(text);
     for (const item of [...items(sectionLines(text, 'Now')), ...next]) {
       const open = /^- \[ \] (?:\*\*)?(Eric:.*)$/.exec(item);
       if (!open) continue;
+      // AN ASK A LATER DECISION ANSWERED IS NOT ERIC'S (kickoffs/s290 row 1): its exact tag, answered on or after the ask's
+      // own date. An untagged ask, or one only an earlier Decision names, still waits on him.
+      const tag = /\(ask ((\d{4}-\d{2}-\d{2})-[a-z]+)\)/.exec(open[1]!);
+      const answeredOn = tag ? answered.get(tag[1]!) : undefined;
+      if (tag && answeredOn !== undefined && answeredOn >= tag[2]!) continue;
       const plain = open[1]!.replace(/\*\*/g, '');
       const stop = /\.(\s|$)/.exec(plain);
       const said = (stop ? plain.substring(0, stop.index + 1) : plain).trim();

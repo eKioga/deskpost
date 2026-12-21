@@ -207,9 +207,10 @@ export async function findOpenBookLines(options: {
   let captureBooks: string[] = [];
   let searched: string[] = [];
   let pagesScanned = 0;
-  let order = 0;
+  const orderedBooks = [...shelfBooksOpen, ...collectionBooksOpen, ...sharedBooksOpen];
+  let bookPageLimit = 0;
 
-  const scanPage = (openBook: ParsedRoot, title: string, kind: string, page: string, text: string, shared = false): boolean => {
+  const scanPage = (openBook: ParsedRoot, order: number, title: string, kind: string, page: string, text: string, shared = false): boolean => {
     const slug = openBook.slug;
     let contributed = false;
     let lineNumber = 0;
@@ -241,11 +242,9 @@ export async function findOpenBookLines(options: {
 
   const partlySearched: Record<string, unknown>[] = [];
   const notReachedLocal: Record<string, unknown>[] = [];
-  for (const openBook of [...shelfBooksOpen, ...collectionBooksOpen]) {
-    if (testSearchBudgetSpent(budget)) { notReachedLocal.push({ book: openBook.slug, book_root: openBook.root }); continue; }
+  function* scanLocalBook(openBook: ParsedRoot, order: number): Generator<void, void> {
     const slug = openBook.slug;
     const isArchived = openBook.shelf === 'archive';
-    order += 1;
     // A Book the catalog does not list, or whose wiki directory is gone, is NAMED. Dropping it
     // would make the answer look like it covered every open Book.
     let book: ShelfBook;
@@ -280,7 +279,7 @@ export async function findOpenBookLines(options: {
           ? `check shelf/_archive/${slug}/_archived.json is intact, or close the Book with deskpost desk close book ${slug} --location shelf --shelf archive`
           : `check shelf/_catalog.md lists this Book, or close it with deskpost desk close book ${slug} --location shelf`,
       });
-      continue;
+      return;
     }
     if (!fs.existsSync(book.wikiPath)) {
       const moved = openBook.form === 'books' ? movedNoteLine(root, slug) : null;
@@ -293,7 +292,7 @@ export async function findOpenBookLines(options: {
         reason: moved === null ? `This Book has no pages directory at ${openBook.form === 'books' ? `collection/${openBook.storeWiki}` : openBook.wikiRoot}.` : `This Book moved to shared/${slug}. ${moved}`,
         repair: moved === null ? `restore the Book directory, or close it with deskpost desk close book ${slug}` : `open it there with deskpost basic-memory open ${slug}, and close the old entry with deskpost desk close book ${slug} --location collection`,
       });
-      continue;
+      return;
     }
 
     const kind = book.isCapture ? 'capture' : 'curated';
@@ -302,6 +301,7 @@ export async function findOpenBookLines(options: {
     let stopped = false;
 
     for (const file of bookPageFiles(book.wikiPath)) {
+      if (!testSearchBudgetSpent(budget) && budget.filesScanned >= bookPageLimit) yield;
       if (testSearchBudgetSpent(budget)) { stopped = true; break; }
 
       // Containment, applied to every page BEFORE it is opened: a junction inside a Book's wiki
@@ -332,7 +332,7 @@ export async function findOpenBookLines(options: {
       const page = convertToCanonicalPagePath(wikiRoot, file);
       const text = fs.readFileSync(file, 'utf8');
 
-      contributed = scanPage(openBook, book.title, kind, page, text) || contributed;
+      contributed = scanPage(openBook, order, book.title, kind, page, text) || contributed;
     }
 
     if (stopped || budget.collectedMatchesHit || budget.wallClockHit || budget.filesScannedHit) partlySearched.push({ book: openBook.slug, book_root: openBook.root });
@@ -341,9 +341,7 @@ export async function findOpenBookLines(options: {
   }
 
   const reachedShared = new Set<string>();
-  for (const openBook of sharedBooksOpen) {
-    if (testSearchBudgetSpent(budget)) break;
-    order += 1;
+  async function* scanSharedBook(openBook: ParsedRoot, order: number): AsyncGenerator<void, void> {
     let title = openBook.slug;
     let kind = 'unknown';
     let contributed = false;
@@ -353,10 +351,10 @@ export async function findOpenBookLines(options: {
       };
       if (!connection) throw new Error('This Library has no Basic Memory connection; run deskpost basic-memory setup.');
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(connection.collection_id)) throw new Error('The Basic Memory connection records no collection UUID; run deskpost basic-memory setup again.');
-      if (testSearchBudgetSpent(budget)) break;
+      if (testSearchBudgetSpent(budget)) return;
       const session = new McpSession(connection.url, 'deskpost-shared-fulltext');
       await session.initialize();
-      if (testSearchBudgetSpent(budget)) break;
+      if (testSearchBudgetSpent(budget)) return;
       reachedShared.add(openBook.root);
       const project = { id: connection.collection_id, name: connection.collection_name || connection.collection_id };
       const wiki = openBook.storeWiki;
@@ -393,7 +391,7 @@ export async function findOpenBookLines(options: {
             }
             budget.filesScanned += 1;
             pagesScanned += 1;
-            contributed = scanPage(openBook, title, kind, page, text, true) || contributed;
+            contributed = scanPage(openBook, order, title, kind, page, text, true) || contributed;
             if (budget.collectedMatches >= budget.maxCollectedMatches) { budget.collectedMatchesHit = true; stopped = true; }
           } catch (error) {
             withheld.push({ book: openBook.slug, book_root: openBook.root, page, reason: (error as Error).message });
@@ -406,6 +404,7 @@ export async function findOpenBookLines(options: {
           const file = String(node.file_path);
           const page = file.slice(wiki.length + 1, -3);
           if (page === '_index') continue;
+          if (!testSearchBudgetSpent(budget) && budget.filesScanned >= bookPageLimit) yield;
           if (testSearchBudgetSpent(budget)) { stopped = true; break; }
           // Start the read while this listed page is available. A slow next directory must not strand it.
           const read = readListedContent(session, project, file, String(node.permalink ?? '')).then(
@@ -413,7 +412,7 @@ export async function findOpenBookLines(options: {
             (reason) => ({ status: 'rejected', reason } as const),
           );
           batch.push({ page, read });
-          if (batch.length >= Math.min(SHARED_READ_CONCURRENCY, budget.maxFilesScanned - budget.filesScanned)) await scanBatch();
+          if (batch.length >= Math.min(SHARED_READ_CONCURRENCY, bookPageLimit - budget.filesScanned)) await scanBatch();
         }
       } catch (error) {
         if (!listingBudgetSpent) throw error;
@@ -432,6 +431,23 @@ export async function findOpenBookLines(options: {
     for (const entry of hits) if (entry.hit.book_root === openBook.root) { entry.hit.book_title = title; entry.hit.book_kind = kind; }
     if (contributed && kind === 'capture') captureBooks.push(openBook.root);
   }
+
+  // Give every Book a share before returning unused pages to the ones that still have work.
+  // The iterators keep their place and reuse open shared sessions when resumed.
+  const deferred: (Generator<void, void> | AsyncGenerator<void, void>)[] = [];
+  for (const [order, book] of orderedBooks.entries()) {
+    const shared = placeOfRoot(book, localBackend) === 'shared';
+    if (testSearchBudgetSpent(budget)) {
+      if (!shared) notReachedLocal.push({ book: book.slug, book_root: book.root });
+      continue;
+    }
+    const remaining = budget.maxFilesScanned - budget.filesScanned;
+    bookPageLimit = budget.filesScanned + Math.ceil(remaining / (orderedBooks.length - order));
+    const scanner = shared ? scanSharedBook(book, order) : scanLocalBook(book, order);
+    if (!(await scanner.next()).done) deferred.push(scanner);
+  }
+  bookPageLimit = budget.maxFilesScanned;
+  for (const scanner of deferred) await scanner.next();
 
   // SECOND READ, unconditional. Compared as ROOTS rather than as a composed `shelf/<slug>`: an
   // archived Book's root is `shelf/_archive/<slug>`, so a composed form would declare every

@@ -547,7 +547,8 @@ export function deskOverview(options: DeskOptions): Record<string, PsJsonValue> 
           by_book: tally.byBook,
           oldest_pending: tally.oldest,
           // THE ONE-LINE LIST MADE FOR IT (kickoffs/s159 row 4): this seat's open letters, each read through the validated reader.
-          route: 'deskpost letters list',
+          // It lists only from an open letters Book, so a closed one is opened first (kickoffs/s290 row 4), as it refuses.
+          route: openBookRoots.includes('shelf/letters') ? 'deskpost letters list' : 'deskpost desk open book letters --location shelf',
           // STUCK (kickoffs/s99 row 4, ruling 2), the last key: its department letters older than their own Book's age.
           stuck: mine.filter(({ book, note }) => isStuckLetter(note, book)).length,
           ...(foreign.length

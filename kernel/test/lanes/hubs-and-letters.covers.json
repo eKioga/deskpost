@@ -542,6 +542,9 @@
       "kernel/src/triage.ts",
       "kernel/src/verbs.ts"
     ],
+    "1578": [
+      "kernel/src/capture.ts"
+    ],
     "1580": [
       "kernel/src/capture.ts",
       "kernel/src/postbox.ts"
@@ -580,6 +583,7 @@
     "1589": [
       "kernel/src/hubtidy.ts"
     ],
+    "1480": ["kernel/src/kickoffcheck.ts"],
     "1481": [
       "kernel/src/desk.ts",
       "kernel/src/verbs.ts"
@@ -619,6 +623,9 @@
     "1484": [
       "kernel/src/cli.ts",
       "kernel/src/desk.ts"
+    ],
+    "1579": [
+      "kernel/src/capture.ts"
     ]
   }
 }

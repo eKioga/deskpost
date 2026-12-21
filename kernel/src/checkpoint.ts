@@ -64,15 +64,31 @@ export type ReportsVerdict = { verdict: 'filed' | 'none'; detail: string };
 function lastBlock(answer: string, fence: CheckpointKind): string | undefined {
   return [...answer.matchAll(new RegExp('```' + fence + String.raw`\s*\r?\n([\s\S]*?)` + '```', 'g'))].at(-1)?.[1];
 }
+// The prompt's "book slug (location)" and the legacy "book slug@location" name the same verdict.
+const VERDICT_LABEL = /^\s*(?:(book|hub)\s+([^:\s@]+)(?:@([^:\s]+(?:,[ \t]+archived)?))?(?:[ \t]+\(([^():\r\n]+)\))?|(reports))\s*:/i;
+function verdictKey(label: RegExpExecArray): string | undefined {
+  if (label[5]) return 'reports';
+  const kind = label[1]!.toLowerCase();
+  const legacy = label[3]?.toLowerCase(), location = label[4]?.trim().toLowerCase();
+  if (kind === 'hub' && (legacy || location)) return undefined;
+  if (legacy && location && legacy !== location) return undefined;
+  const where = location ?? legacy;
+  return itemKey(kind, label[2]!, where);
+}
+
 export function parseCloseoutBlock(answer: string, fence: CheckpointKind = 'closeout'): Map<string, Verdict> | null {
   const body = lastBlock(answer, fence);
   if (body === undefined) return null;
   const values = new Map<string, Verdict>();
   for (const line of body.split(/\r?\n/)) {
-    const m = /^\s*(book|hub)\s+([^:\s]+)\s*:\s*(updated|nothing new|needs update|waits for (?:eric|approval))\b\s*:?\s*(.*)$/i.exec(line);
+    const label = VERDICT_LABEL.exec(line);
+    if (!label || label[5]) continue;
+    const key = verdictKey(label);
+    if (!key) continue;
+    const m = /^\s*(updated|nothing new|needs update|waits for (?:eric|approval))\b\s*:?\s*(.*)$/i.exec(line.slice(label[0].length));
     if (!m) continue;
-    const word = m[3]!.toLowerCase();
-    values.set(`${m[1]!.toLowerCase()}:${m[2]}`, { verdict: (word.startsWith('waits') ? 'waits for eric' : word) as Verdict['verdict'], detail: m[4]!.trim() });
+    const word = m[1]!.toLowerCase();
+    values.set(key, { verdict: (word.startsWith('waits') ? 'waits for eric' : word) as Verdict['verdict'], detail: m[2]!.trim() });
   }
   return values;
 }
@@ -101,7 +117,11 @@ export function checkCheckpoint(state: CheckpointState, id: string, answer: stri
   if (!values) gaps.push(`The answer had no \`\`\`${r.kind} block.`);
   else {
     const body = lastBlock(answer, r.kind)!;
-    const keys = [...body.matchAll(/^\s*((?:book|hub)\s+[^:\s]+|reports)\s*:/gim)].map(m => m[1]!.toLowerCase());
+    const keys = body.split(/\r?\n/).flatMap(line => {
+      const label = VERDICT_LABEL.exec(line);
+      const key = label && verdictKey(label);
+      return key ? [key.toLowerCase()] : [];
+    });
     if (new Set(keys).size !== keys.length) gaps.push('The block has duplicate verdict lines.');
     const reports = parseReportsLine(answer, r.kind);
     const hadTrouble = r.trouble.length > 0 || (r.kind === 'closeout' && state.trouble.length > 0);
@@ -886,6 +906,9 @@ function refusedBeforeWriting(record: LedgerRecord, refusal: string): boolean {
       firstLine.startsWith('The placeholder {seat} cannot be filled: ') ||
       firstLine.startsWith('The placeholder {git <ref>} cannot be filled: ') ||
       firstLine.startsWith('--carried is internal to Deskpost: ') ||
+      // The option grammar, checked before the capture reads a seat's notes or journals anything (kickoffs/s293 row 2).
+      /^--why must be one of: [^\r\n]*; '[^\r\n]*' is not one\.$/.test(refusal) ||
+      /^CaptureDate must be a calendar date written yyyy-MM-dd; '[^\r\n]*' is not one\.$/.test(refusal) ||
       // captureVerb checks the Book and the note's name before it reads a seat's notes or journals anything (kickoffs/s282 row 2).
       /^No Shelf Book '[^'\r\n]*' is listed in shelf\/_catalog\.md\.$/.test(refusal) ||
       refusal === 'Title is required: the body has no leading H1 to name the note, so pass --title.' ||

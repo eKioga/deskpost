@@ -58,7 +58,7 @@ another. Its self-review reads the whole unit diff, the correction's range first
 the charter with its proofs rerun; a Must that needs work outside the charter stops the opener,
 for a correction as for a new unit, and the builder hands back with the finding.
 
-[correction-step]: /Kioga/deskpost-skills/src/commit/943e9c39fef2c1293e7907cfb19e1fec630f6a95/skills/deskpost-kickoff/SKILL.md#steps
+[correction-step]: /Kioga/deskpost-skills/src/commit/bae4daffa047993787153f29ff7f17a1f9aae5f0/skills/deskpost-kickoff/SKILL.md#steps
 
 **Every Kickoff starts from [the one-page template](kickoff-template.md).** Fill the block in a file and run
 `node tools/kickoff-check.mts <file> --train <register file>` before `hub edit --mode new-page --content-path <file>`.
@@ -187,9 +187,10 @@ repeated its row 4 proof on the candidate. For a drafted manifest, premise check
 ### The manifest
 
 Every builder builds: the Claude Builder, the Codex Builder and a builder in another office. Each manifest carries
-ready items of one car in one lane (Two Builders rule 9, approved by Eric, 2026-11-10).
+ready items of one car, from one lane or several (Two Builders rule 9, the one-lane rule, was removed on Eric's
+"yes, remove all six", 2026-12-20).
 
-A Kickoff carries ready items of one car in one lane, including fixes. Keep ownership disjoint from other posted
+A Kickoff carries ready items of one car, including fixes, from as many lanes as the work needs. Keep ownership disjoint from other posted
 Kickoffs. Carry the ready work together even when it changes several commands or screens. The 2026-11-20
 `PLAN-features-ship` rule tied size to one visible outcome. Keep naming the outcome of each row and the deliverable
 that a blocker removal unblocks.
@@ -197,11 +198,9 @@ that a blocker removal unblocks.
 A third parked or red handback on the same car lane goes to Eric. The orchestrator reads the failure, reproduces it
 where it failed, and asks Eric: "re-cut, ship what works with the limit listed, or continue".
 
-Each Kickoff names its lane in WHY NOW as `- **Lane:** <lane>`, from `docs/areas.json`. Its rows and OWNS PATHS
-stay in that lane's areas, with shared files where a row needs them (Two Builders rule 9). An exception requires
-Eric's yes quoted on that Kickoff. The template leaves the checker's legacy `Cross-lane` field out of ordinary
-authoring. If an approved exception for a mapped path needs that field to pass `kickoff-check`, the quoted yes
-supplies authorization and the field supplies the checker input, until a tooling change retires the field.
+Each Kickoff names its main lane in WHY NOW as `- **Lane:** <lane>`, from `docs/areas.json`. Each OWNS PATHS file in
+another lane's area is named on a `- **Cross-lane:**` line, in backticks, with the reason; `kickoff-check` asks for
+one per crossing. One unit per builder, in its own files (Two Builders rule 4), still holds.
 
 ## The second reader
 
@@ -228,8 +227,12 @@ Kickoff, the diff for that read and the handback.
 Until a pull request can be opened already held, a branch push can open it. For sensitive work, the builder's CLOSE
 asks the hold at the moment the opener prints the number, before anything else (a Claude seat by message, a Codex
 seat by letter; Close step 1). `deskpost-lead` applies the hold with its own credential before merge. Send the
-second read to `library-auditor` by letter (Decision, 2026-10-27). Release the hold only when the read covers the
-current head and its required findings are resolved or Eric has accepted them in writing.
+second read to `library-auditor` by letter (Decision, 2026-10-27). The request names the base and candidate head and
+gives the auditor the Kickoff that defines what the change promises, by one of two routes: the Hub to open and the
+exact Kickoff page the auditor can read there (for example `projects/deskpost-dev`, page `kickoffs/s292`), or, when
+that Hub route is unavailable to the auditor, the approved Kickoff text carried whole in the letter with its SHA-256
+(the hash the Run pointer names: UTF-8, LF line endings, no byte-order mark). Release the hold only when the read
+covers the current head and its required findings are resolved or Eric has accepted them in writing.
 
 The orchestrator's Hub review record names base and candidate SHA, reviewer and harness, commits and
 paths covered, and each finding's disposition (Decision, 2026-10-12). A change to a covered path requires a fresh

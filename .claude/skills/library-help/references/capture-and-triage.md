@@ -270,6 +270,16 @@ A `review` note stays on disk as the record. Deleting one is `discard`, with its
   moves one back to `notes/` first, previewed the same way. It refuses a name already in `notes/`
   rather than renaming.
 
+**Archiving closed letters by month.** `deskpost shelf tidy letters --archive` moves closed letters out
+of the Letters Book itself (`letters` is the only Book it accepts, and it takes neither `--days` nor
+`--restore`). Each eligible `done` letter whose `reviewed:` stamp is more than 14 days old moves into an archived
+Shelf Book named for the month of that stamp, `letters-<yyyy-mm>`; when a month's Book is full, the rest
+go to numbered parts, `letters-<yyyy-mm>-2`, `letters-<yyyy-mm>-3` and so on. Kickoffs and handbacks
+stay in the Letters Book, as do letters still pending or with malformed metadata. It previews with `--preflight` and runs with `--user-confirmed --plan-id`.
+Letter lookups still find an archived letter. To read one, open the Book that holds it from the archive
+shelf, by its full name with any part number: `deskpost desk open book letters-<yyyy-mm> --location
+shelf --shelf archive` (or `letters-<yyyy-mm>-2` and so on).
+
 There is deliberately **no discard from the Notebook**. A reset quarantines the Notebook rather than
 deleting it, so discarding there would be strictly worse than waiting for the reset. For a Holding
 Shelf `discard`, preview first, show the note and the plan id, ask once, then run. The plan id covers
@@ -323,7 +333,7 @@ so whoever reads it verifies it against the code before acting. It licenses an i
 it is never a task. Reading one means opening `reports` on the Desk, like any other Shelf Book.
 Triage reaches it as `source: "holding"` with `source_slug: "reports"` (the slug defaults to `holding`),
 for example `{"kind":"review","source":"holding","source_slug":"reports","source_match":"<title>"}`.
-Full design: [cross-seat reports](https://github.com/eKioga/deskpost/blob/v1.7.11/docs/cross-seat-reports.md).
+Full design: [cross-seat reports](https://github.com/eKioga/deskpost/blob/v1.7.12/docs/cross-seat-reports.md).
 
 ## Reports across Libraries
 

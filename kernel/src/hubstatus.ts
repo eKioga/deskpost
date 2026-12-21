@@ -26,6 +26,7 @@ import { readSeatRegistry } from './desk.ts';
 import { nextShownLines, removeFrontmatter, sectionSpan, shownText, toLines } from './hubedit.ts';
 import { hubPages } from './hubpages.ts';
 import { readNeedsYou } from './needsyou.ts';
+import { attemptReader, hubNotesNames, type UnitState } from './runstate.ts';
 import type { PsJsonValue } from './psjson.ts';
 import { deskEntriesForSeat, requireSeat } from './seatdesk.ts';
 import { seatIncarnation } from './seatincarnation.ts';
@@ -137,7 +138,8 @@ export function hubStatus(workspace: string, slug: string, seatOption?: string):
   const hubSource = `projects/${slug}/_project`;
   const readRoot = (hub: string): string => removeFrontmatter(fs.readFileSync(path.join(workspace, 'collection', 'projects', hub, '_project.md'), 'utf8').replace(/^﻿/, ''));
   const hubOpen = openProjects.includes(`projects/${slug}`);
-  const owner = readSeatRegistry(stateDirectory).find((row) => row.project === slug)?.seat ?? null;
+  const registry = readSeatRegistry(stateDirectory);
+  const owner = registry.find((row) => row.project === slug)?.seat ?? null;
 
   let body: string | null = null;
   if (!hubOpen) add('hub', `projects/${slug}`, `projects/${slug}: closed on this Desk`);
@@ -161,6 +163,28 @@ export function hubStatus(workspace: string, slug: string, seatOption?: string):
       catch { letterReview.clear(); add('pointers','letters','Letter history is unreadable. Check the archive lookup.'); }
     }
     const ownRuns = runPointers(body);
+    // A TICKED RUN'S ATTEMPT (kickoffs/s288 row 2), read by the run-state reader every other view uses: its latest attempt
+    // interrupted, held or unreadable is no finished run, so it gets no advice to close the item that names it. The latest,
+    // not an older one's Handback: a retry after a Handback decides. No attempt page reads as posted.
+    const readAttempts = attemptReader(workspace);
+    const attemptOf = (hub: string, id: string, root: string): UnitState => {
+      try {
+        const next = (nextShownLines(toLines(root)) ?? []).map((line) => line.text);
+        const seat = registry.find((row) => row.project === hub)?.seat ?? '';
+        const states = readAttempts(hub, seat, hubNotesNames(workspace, hub).map((entry) => entry.name), next);
+        // One unit's attempts in order by date, then attempt number (`notes/<date>-<unit>-a<n>`), whatever journals exist.
+        const order = (row: UnitState) => /(\d{4}-\d\d-\d\d)-.*-a(\d+)$/.exec(row.page ?? '');
+        const mine = states.filter((row) => row.unit.toLowerCase() === id.toLowerCase());
+        return mine.reduce<UnitState | null>((latest, row) => {
+          if (latest === null) return row;
+          const [a, b] = [order(latest), order(row)];
+          if (a === null || b === null) return row;
+          return b[1]! > a[1]! || (b[1] === a[1] && Number(b[2]) > Number(a[2])) ? row : latest;
+        }, null) ?? { unit: id, page: null, state: 'posted', outcome: null, problem: null };
+      } catch (error) {
+        return { unit: id, page: null, state: 'unknown', outcome: null, problem: String((error as Error).message).split(/\r?\n/)[0]! };
+      }
+    };
     const otherRoots = new Map<string, string | null>();
     const kickoffPages = new Map<string, string[]>();
     // A Hub's `kickoffs/` page names, read once per Hub; a read that fails is one line in the group that asked.
@@ -208,11 +232,13 @@ export function hubStatus(workspace: string, slug: string, seatOption?: string):
           continue;
         }
         let runs = ownRuns;
+        let root = body;
         if (hub !== slug) {
           if (!otherRoots.has(hub)) { try { otherRoots.set(hub, readRoot(hub)); } catch { otherRoots.set(hub, null); } }
           const other = otherRoots.get(hub);
           if (other === null || other === undefined) { add('pointers', `projects/${hub}/_project`, `projects/${hub}/_project: unreadable`); continue; }
           runs = runPointers(other);
+          root = other;
         }
         const run = runs.find((row) => row.id.toLowerCase() === id.toLowerCase());
         let state = run === undefined ? 'no Run pointer' : run.pending ? 'pending' : 'ticked';
@@ -229,7 +255,16 @@ export function hubStatus(workspace: string, slug: string, seatOption?: string):
           }
           if (newer !== undefined) state += `; newer revision kickoffs/${newer} posted`;
         }
-        add('pointers', source, `${hub === slug ? '' : `projects/${hub} `}kickoffs/${id}: ${state}${closedNote(`kickoffs/${id}`, run !== undefined && !run.pending,
+        let finished = run !== undefined && !run.pending;
+        if (finished) {
+          const attempt = attemptOf(hub, run!.id, root);
+          if (attempt.state !== 'posted' && attempt.state !== 'handed back') {
+            finished = false;
+            const words = attempt.state === 'interrupted' ? 'interrupted' : attempt.state === 'held' ? 'held, may be running' : 'state unknown';
+            state += `; ${words}${attempt.page === null ? '' : ` (${attempt.page})`}`;
+          }
+        }
+        add('pointers', source, `${hub === slug ? '' : `projects/${hub} `}kickoffs/${id}: ${state}${closedNote(`kickoffs/${id}`, finished,
           text => [...text.matchAll(/(?:\[\[projects\/([a-z0-9]+(?:-[a-z0-9]+)*)\/)?kickoffs\/([A-Za-z0-9._-]+?)(?=\]\]|[\s|,.;)]|$)/g)]
             .some(named => (named[1] ?? slug) === hub && named[2] === id))}`);
       }

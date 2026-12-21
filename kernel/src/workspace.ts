@@ -561,10 +561,13 @@ export function forgetLibrary(options: {
     ? ` It is the default Library, so afterwards there is none: name one with ${COMMAND_NAME} library default <folder>.`
     : '';
   if (options.preflight) {
+    const folder = process.platform === 'win32'
+      ? "'" + root.replace(/['\u2018\u2019\u201a\u201b]/g, quote => quote + quote) + "'"
+      : "'" + root.replaceAll("'", "'\"'\"'") + "'";
     return {
       refusal: null,
       value: { ...plan, written: false } as PsJsonValue,
-      humanText: `Would remove ${root} (id ${id}) from the registry; the folder itself is not touched.${afterwards} Apply with --user-confirmed --plan-id ${planId}.`,
+      humanText: `Would remove ${root} (id ${id}) from the registry; the folder itself is not touched.${afterwards}\n${COMMAND_NAME} library forget ${folder} --user-confirmed --plan-id ${planId}`,
     };
   }
   if (!options.confirmed || (options.planId ?? '').trim() !== planId) {

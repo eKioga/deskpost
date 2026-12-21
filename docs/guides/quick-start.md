@@ -160,6 +160,10 @@ in another office names that office and says its run state there is unknown here
 connection's `needs-you` feature on, `deskpost needs-you --write` puts that view in
 `Librarian/needs-you.md`, leaving an unchanged page alone.
 
+From 1.7.12, a dated Decision can clear a tagged ask from this view. Write the ask with
+`(ask YYYY-MM-DD-a)` and include `answers ask YYYY-MM-DD-a` in the Decision, dated the same day
+or later. The original Hub item stays on the page.
+
 To remove the connection, preview `deskpost vault disconnect --preflight`, then approve it with
 `deskpost vault disconnect --user-confirmed --plan-id <id>`. This removes the connection record
 only; it touches no vault file. The connection and its page are optional.

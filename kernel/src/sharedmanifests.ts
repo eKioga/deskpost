@@ -47,6 +47,45 @@ function upkeepGrants(text: string, slug: string, ownId: string, namesById: Map<
 }
 
 const SLUG = /^[a-z0-9][a-z0-9-]*$/;
+type RosterEntry = { slug: string; unavailable?: string; unavailable_class?: string; pages_withheld?: { page: string; reason: string }[]; maintained_by?: SharedMaintainer[]; maintained_unreadable?: string };
+type Roster = { schema: 1; generated_utc: string; books: RosterEntry[]; upkeep_unreadable?: string };
+
+function rosterPath(workspace: string, collection: string): string {
+  return path.join(workspace, 'internal', 'book-manifests', collection, '_roster.json');
+}
+
+function enterSharedRosterLock(workspace: string) {
+  // The roster is a local cache outside the exported collection. Both writers
+  // use the cache's lock namespace while Book manifests keep their workspace locks.
+  const cache = path.join(workspace, 'internal', 'book-manifests', '.shared-roster');
+  return enterBookLock(cache, 'shared/_roster');
+}
+
+function readSharedRoster(workspace: string): Roster | null {
+  try {
+    const roster = JSON.parse(fs.readFileSync(rosterPath(workspace, 'shared'), 'utf8').replace(/^\uFEFF/, '')) as Roster;
+    return roster?.schema === 1 && Array.isArray(roster.books) ? roster : null;
+  } catch (error) {
+    if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+/** Record a completed creation without changing when the rest of the roster was last refreshed. */
+export function recordNewSharedBook(workspace: string, slug: string): void {
+  const lock = enterSharedRosterLock(workspace);
+  try {
+    const roster = readSharedRoster(workspace) ?? { schema: 1, generated_utc: '', books: [] };
+    if (roster.books.some(entry => entry.slug === slug)) return;
+    roster.books.push({ slug });
+    const file = rosterPath(workspace, 'shared');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    writeAtomicText(file, JSON.stringify(roster, null, 2) + '\n');
+  } finally {
+    exitBookLock(lock);
+  }
+}
+
 class SharedWalkStopped extends Error {}
 
 type Node = { type: string; file_path?: string; directory_path?: string; name?: string; permalink?: string };
@@ -106,10 +145,12 @@ export async function rebuildSharedManifests(workspace: string): Promise<Record<
   const session = new McpSession(connection.url, 'deskpost-shared-manifests');
   let active: Node[];
   let archive: Node[];
+  let rosterBefore: Set<string>;
   try {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(connection.collection_id)) throw new Error('The Basic Memory connection records no collection UUID; run deskpost basic-memory setup again.');
     await session.initialize();
     // Establish both complete rosters before retiring anything. A connection failure preserves old shared stores.
+    rosterBefore = new Set(readSharedRoster(workspace)?.books.map(entry => entry.slug));
     active = await sharedFolder(session, connection.collection_id, 'books');
     archive = await sharedFolder(session, connection.collection_id, 'archive');
   } catch (error) {
@@ -141,7 +182,7 @@ export async function rebuildSharedManifests(workspace: string): Promise<Record<
   }
   for (const [folder, collection, nodes] of [['books', 'shared', active], ['archive', 'shared-archive', archive]] as const) {
     const listed = nodes.filter(node => node.type === 'directory').map(node => String(node.directory_path).split('/').pop()!).filter(slug => SLUG.test(slug) && (collection !== 'shared-archive' || slug !== 'projects'));
-    const roster: { slug: string; unavailable?: string; unavailable_class?: string; pages_withheld?: { page: string; reason: string }[]; maintained_by?: SharedMaintainer[]; maintained_unreadable?: string }[] = [];
+    const roster: RosterEntry[] = [];
     for (const slug of listed) {
       const entry: typeof roster[number] = { slug };
       if (collection === 'shared') Object.assign(entry, grants.get(slug));
@@ -192,7 +233,18 @@ export async function rebuildSharedManifests(workspace: string): Promise<Record<
       const lock = enterBookLock(workspace, `${collection}/${entry.name}`);
       try { removeBookManifestStore(workspace, entry.name, collection); } finally { exitBookLock(lock); }
     }
-    writeAtomicText(path.join(store, '_roster.json'), JSON.stringify({ schema: 1, generated_utc: utcRoundTrip(), books: roster, ...(collection === 'shared' && upkeepUnreadable ? { upkeep_unreadable: upkeepUnreadable } : {}) }, null, 2) + '\n');
+    const rosterLock = collection === 'shared' ? enterSharedRosterLock(workspace) : null;
+    try {
+      if (collection === 'shared') {
+        // A creation may have finished after the server listing used by this rebuild.
+        for (const entry of readSharedRoster(workspace)?.books ?? []) {
+          if (!rosterBefore.has(entry.slug) && !listed.includes(entry.slug)) roster.push(entry);
+        }
+      }
+      writeAtomicText(rosterPath(workspace, collection), JSON.stringify({ schema: 1, generated_utc: utcRoundTrip(), books: roster, ...(collection === 'shared' && upkeepUnreadable ? { upkeep_unreadable: upkeepUnreadable } : {}) }, null, 2) + '\n');
+    } finally {
+      exitBookLock(rosterLock);
+    }
   }
   return { status: 'rebuilt', books, committed: books.length, pages: books.reduce((sum, book) => sum + Number(book['pages']), 0), books_unavailable: unavailable, pages_withheld: withheld, ...(upkeepErrors.length ? { upkeep_unreadable: upkeepErrors } : {}) };
 }

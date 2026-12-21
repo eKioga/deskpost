@@ -3422,6 +3422,32 @@ async function section1950(): Promise<void> {
     equal(odd.value.buckets.tests!.added, 1, '1950: non-ASCII path matched'); equal(odd.value.buckets.tools!.added, 2, '1950: tab and newline paths matched');
     check(odd.text.includes('tab\\tfile') && odd.text.includes('new\\nfile') && !odd.text.includes('tab\tfile'), '1950: text escapes control characters');
     check(odd.value.other.paths.some(f => f.path === 'outside/extra'), '1950: largest unmatched paths shown');
+
+    put('.deskpost/code-balance.json', '{"schema":1,"productFloor":20,"buckets":{"product":["product/**"],"10":["shared/**","product/**"],"2":["shared/**"],"tests":["tests/**"]}}');
+    git('add', '.deskpost/code-balance.json');
+    for (const file of ['product/tiny', 'shared/bucket', 'tests/new-ratio']) put(file, file === 'tests/new-ratio' ? 'support\n'.repeat(17) : 'one\n');
+    // Add only the ordinary new paths; the preceding literal paths live solely in the index.
+    git('add', '--', 'product/tiny', 'shared/bucket', 'tests/new-ratio');
+    if (process.platform === 'linux') {
+      const prefix = Buffer.from('100644 ' + blob + '\toutside/byte-');
+      const input = Buffer.concat([prefix, Buffer.from([0x80, 0]), prefix, Buffer.from([0x81, 0])]);
+      const staged = spawnSync('git', ['update-index', '-z', '--index-info'], {cwd: root, env: repositoryNeutralEnv(), input});
+      equal(staged.status, 0, '1950: Git accepts two different non-UTF-8 names');
+    }
+    git('commit', '-qm', 'Balance edges');
+    const edges = auditBalance({repo: root, base: tip, tip: 'HEAD'}).value;
+    equal(edges.buckets.product!.added, 1, '1950: product rule precedes numeric bucket');
+    equal(edges.buckets['10']!.added, 1, '1950: first written numeric bucket wins');
+    equal(edges.buckets['2']!.added, 0, '1950: second numeric bucket leaves the path in the first');
+    if (process.platform === 'linux') {
+      const names = edges.other.paths.map(row => row.path).filter(file => file.startsWith('outside/byte-'));
+      equal(names.length, 2, '1950: both Git names with non-UTF-8 bytes are reported');
+      equal(new Set(names).size, 2, '1950: distinct non-UTF-8 bytes do not collapse to the same name');
+    }
+    put('.deskpost/code-balance.json', JSON.stringify({...config, productFloor: 20}));
+    const small = auditBalance({repo: root, base: tip, tip: 'HEAD'}).value;
+    equal(small.ratio, 17, '1950: input to the floor test would otherwise be bloated');
+    equal(small.verdict, 'small', '1950: below-floor product change reports small');
   } finally { fs.rmSync(root, {recursive: true, force: true}); }
 }
 
@@ -3432,7 +3458,9 @@ async function section1951(): Promise<void> {
   equal(readBalanceConfig(PROGRAM_ROOT).schema, 1, '1951: shipped repository setting loads');
   const {spawnSync} = await import('node:child_process'), {repositoryNeutralEnv} = await import('../../src/gitenv.ts');
   const {childEnv} = await import('../gate-env.ts');
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'c172-cli-'));
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'c172-cli-'));
+  const root = path.join(parent, process.platform === 'linux' ? 'repository ' : 'repository');
+  fs.mkdirSync(root);
   const git = (...args: string[]) => {
     const r = spawnSync('git', args, {cwd: root, env: repositoryNeutralEnv(childEnv()), encoding: 'utf8'});
     if (r.status !== 0) throw Error(r.stderr || String(r.error)); return r.stdout.trim();
@@ -3449,7 +3477,7 @@ async function section1951(): Promise<void> {
     equal(bad.exit, 1, '1951: unknown flag exit'); const refusal = JSON.parse(bad.stdout);
     equal(refusal.status, 'refused', '1951: structured refusal'); equal(refusal.verb, 'audit', '1951: refusal verb'); equal(refusal.action, 'balance', '1951: refusal action');
     equal(git('status', '--porcelain'), '', '1951: command writes nothing');
-  } finally { fs.rmSync(root, {recursive: true, force: true}); }
+  } finally { fs.rmSync(parent, {recursive: true, force: true}); }
 }
 
 // --- 1952. The tools inventory checks the index in both directions on either gate tier.
@@ -7356,7 +7384,7 @@ async function section1993(): Promise<void> {
     const base = git('rev-parse', 'HEAD');
     const deleted = '   Deletes: \x60' + old + '\x60\n';
     const history = '   History: \x60' + archive + '\x60: Records a previous release.\n';
-    const owns = [old, 'docs/work/**'];
+    const owns = [old, 'docs/work/**', 'tools/INVENTORY.md'];
     const draft = (owned: string[], files: string[], extra = '') => kickoffSearchPage(base, owned,
       deleted + '   Files: ' + files.map(file => '\x60' + file + '\x60').join(', ') + '\n' + extra);
     const unsettledAdr = run(draft(owns, [old, live], history));
@@ -7388,17 +7416,33 @@ async function section1994(): Promise<void> {
   await withKickoffSearchFixture(({ put, git, run }) => {
     const old = 'tools/section-times.mts';
     const empty = 'tools/superseded.mts';
+    const inventory = 'tools/INVENTORY.md';
+    const laterTool = 'tools/c265-later.mts';
+    const workingTool = 'tools/c265-worktree.mts';
+    const mappedTool = 'tools/c265-base-mapped.mts';
+    const mainRunner = 'kernel/test/selftest.ts';
+    const laneRunner = 'kernel/test/lanes/hubs-and-letters.ts';
+    const runnerSection = (n: number) => 'async function section' + n + '() {\n}\nif (selected(' + n + ')) await section' + n + '();\n';
     put(old, '// ' + old + '\n');
     put(empty, 'export {};\n');
     put('attachment.bin', Buffer.from('\0' + old + '\n'));
+    put(mainRunner, runnerSection(555));
+    put(laneRunner, runnerSection(1481));
+    put('tools/check-map.json', JSON.stringify({ schema: 1, paths: [
+      { pattern: '^tools/c265-base-mapped[.]mts$', sections: [555], checks: [] },
+    ] }));
     git('add', '.');
     git('commit', '-qm', 'Fixture base');
     const base = git('rev-parse', 'HEAD');
     put('after-base.md', old + '\n');
+    put(laterTool, 'export {};\n');
+    put('tools/check-map.json', JSON.stringify({ schema: 1, paths: [] }));
+    put(laneRunner, runnerSection(1481) + runnerSection(1482));
     git('add', '.');
     git('commit', '-qm', 'Later commit');
     put('worktree-only.md', old + '\n');
-    const owns = [old, empty];
+    put(workingTool, 'export {};\n');
+    const owns = [old, empty, inventory];
     const files = '   Files: \x60' + old + '\x60, \x60' + empty + '\x60\n';
     const deletes = '   Deletes: \x60' + old + '\x60, \x60' + empty + '\x60\n';
     const page = kickoffSearchPage(base, owns, files + deletes);
@@ -7426,6 +7470,35 @@ async function section1994(): Promise<void> {
     equal(invalid.status, 1, '1994: a NUL in one of several paths refuses the page');
     check(invalid.stderr.includes('invalid Git path') && invalid.stderr.includes('superseded\\u0000.mts'),
       '1994: reports the invalid character without writing a NUL to the terminal');
+    const sections = '   Run \x60LIBRARY_SELFTEST_SECTIONS=555,1481,1482,1483 node kernel/test/selftest.ts\x60.\n';
+    for (const [revision, missingSections] of [[base, [1482, 1483]], [git('rev-parse', 'HEAD'), [1483]]] as const) {
+      const selected = run(kickoffSearchPage(revision, [empty], sections), undefined, false, 'tools');
+      equal(selected.status, 0, '1994: section warnings alone exit zero: ' + selected.stdout + selected.stderr);
+      same([...selected.stdout.matchAll(/Self-test selection names section (\d+), which is missing at the base/g)]
+        .map(match => Number(match[1])), missingSections, '1994: real wrapper checks all requested sections in the stated tree');
+    }
+    const skipped = run(kickoffSearchPage('0'.repeat(40), [empty], sections));
+    equal(skipped.status, 0, '1994: unavailable section facts keep the form verdict');
+    check(skipped.stderr.includes('self-test section existence check skipped'), '1994: unavailable section facts are reported');
+    for (const file of [laterTool, workingTool]) {
+      const added = run(kickoffSearchPage(base, [file], '   Files: \x60' + file + '\x60\n'), undefined, true);
+      equal(added.status, 1, '1994: file absent at base is an addition: ' + added.stdout + added.stderr);
+      check(added.stdout.includes('tool addition ' + file + ' requires ' + inventory)
+        && added.stdout.includes('unmapped tool addition ' + file + ' requires tools/check-map.json'),
+        '1994: new tool names the inventory and mapping ownership');
+    }
+    const mappedFiles = '   Files: \x60' + mappedTool + '\x60\n';
+    const mapped = run(kickoffSearchPage(base, [mappedTool, inventory], mappedFiles));
+    equal(mapped.status, 0, '1994: a new tool mapped at the selected base passes: ' + mapped.stdout + mapped.stderr);
+    const unmapped = run(kickoffSearchPage(git('rev-parse', 'HEAD'), [mappedTool, inventory], mappedFiles));
+    equal(unmapped.status, 1, '1994: a new tool unmapped at the selected base refuses');
+    check(unmapped.stdout.includes('unmapped tool addition ' + mappedTool + ' requires tools/check-map.json'),
+      '1994: refusal names the missing map ownership: ' + unmapped.stdout + unmapped.stderr);
+    const remove = run(kickoffSearchPage(base, [old, empty], files + deletes));
+    equal(remove.status, 1, '1994: tracked deletion without inventory ownership refuses');
+    check(remove.stdout.includes('tool deletion ' + old + ' requires ' + inventory), '1994: deletion names inventory ownership');
+    const edit = run(kickoffSearchPage(base, [old, empty], files));
+    equal(edit.status, 0, '1994: a tracked tool edit needs no inventory ownership: ' + edit.stdout + edit.stderr);
   });
 }
 
@@ -7437,7 +7510,7 @@ async function section1995(): Promise<void> {
     git('add', '.');
     git('commit', '-qm', 'Fixture base');
     const base = git('rev-parse', 'HEAD');
-    const page = kickoffSearchPage(base, [old], '   Deletes: \x60' + old + '\x60\n');
+    const page = kickoffSearchPage(base, [old, 'tools/INVENTORY.md'], '   Deletes: \x60' + old + '\x60\n');
     const fence = '\x60\x60\x60text\nTRAIN: quoted example\n\x60\x60\x60\n';
     const withExample = (text: string) => text.replace('Base as committed at ', fence + 'Base as committed at ');
     for (const u2Tip of [undefined, base]) {

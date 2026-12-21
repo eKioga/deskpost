@@ -636,6 +636,17 @@ function replacementItemLines(line: string, addition: string[]): string[] {
   return prefix === undefined ? addition : [prefix + addition[0]!, ...addition.slice(1)];
 }
 
+/** The text as whole words where it starts or ends in a letter or digit: `No` is not kept by `November`, while
+ * `Release v1.` is kept by `Release v1.3` (kickoffs/s293 row 3). */
+function wholeWords(text: string): RegExp {
+  const word = /[\p{L}\p{N}]/u;
+  // Whole code points, so a character outside the Basic Multilingual Plane is one letter (the self-review's F8).
+  const points = [...text];
+  const before = word.test(points[0] ?? '') ? '(?<![\\p{L}\\p{N}])' : '';
+  const after = word.test(points.at(-1) ?? '') ? '(?![\\p{L}\\p{N}])' : '';
+  return new RegExp(`${before}${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${after}`, 'u');
+}
+
 /** Compare the replacement with siblings of the selected block in its own section. */
 function assertDistinctReplacement(lines: string[], target: Block, replacement: string[]): void {
   const boundaries = headings(lines);
@@ -863,7 +874,10 @@ function newProjectBodyRaw(currentBody: string, mode: EditMode, section: string,
       result.push(...addition);
     }
   } else {
-    result.push(sectionLines[0]!, '', ...addition);
+    // LEADING BLANK LINES IN THE CONTENT ARE THE SEPARATOR ALREADY WRITTEN (kickoffs/s293 row 3): a section replaced by its
+    // own text with blank lines before it previews no change and keeps the page's hash, as trailing ones always did.
+    const start = addition.findIndex((line) => !isBlank(line));
+    result.push(sectionLines[0]!, '', ...addition.slice(start < 0 ? 0 : start));
   }
   if (after.length) result.push('', ...after);
   return joinLines(result);
@@ -1766,6 +1780,18 @@ async function hubEditUnwarned(argv: string[], workspace: string, loadedContent:
     shared_library_write: false,
   };
 
+  // TEXT A REPLACE-ITEM DROPS FROM OUTSIDE ITS MATCH (kickoffs/s293 row 3; Report 2026-12-09): the whole matched line goes,
+  // so the rest of a wrapped sentence on it would vanish without a word. Each piece the new text does not keep is named.
+  if (mode === 'ReplaceItem' && typeof itemBefore === 'string' && typeof itemAfter === 'string') {
+    const at = itemBefore.indexOf(matchText);
+    const pieces = at < 0 ? [] : [itemBefore.slice(0, at).replace(/^[ \t]*(?:(?:[-*+]|[0-9]+\.)[ \t]+(?:\[[ xX]\][ \t]*)?)?/, ''), itemBefore.slice(at + matchText.length)]
+      .map((piece) => piece.trim()).filter((piece) => piece && !wholeWords(piece).test(itemAfter));
+    if (pieces.length) {
+      plan['removed_outside_match'] = pieces;
+      plan['advice'] = `replace-item replaces the whole matched line, so it would also remove ${pieces.map((piece) => JSON.stringify(piece)).join(' and ')}, outside --match-text. Put that text in the content to keep it.`;
+    }
+  }
+
   if (plan['unchanged'] && mode === 'CheckItem') {
     plan['unchanged_reason'] = `${parsed.flags.has('uncheck') ? 'already unticked' : 'already ticked'}: ${blocks.length ? matches.join(', ') : String(itemBefore)}`;
   }
@@ -1803,6 +1829,8 @@ async function hubEditUnwarned(argv: string[], workspace: string, loadedContent:
           bytes,
           sha256: sha256OfText(value),
         };
+        // kickoffs/s293 row 3: a summary says how to see the text in full.
+        plan['sections_summarized'] = 'The section text is over 8 KiB, so it is summarized here; rerun this preflight with --show-sections to see it in full.';
       }
     }
     const headingAdvice = headingFilling ? `The heading '## ${section}' holds a placeholder: it is shown here as written and filled when the edit is applied, as the body's are.` : '';

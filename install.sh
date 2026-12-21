@@ -15,6 +15,10 @@
 #                          opt-in since S47, because `library init` registers a workspace's own guards
 #   DESKPOST_ROLLBACK      set to 1 to switch back to the previously installed version
 #
+# Exit status: 0 installed and doctor green; 3 installed and switched, but the closing `library doctor` was not green:
+# the new version is in place, and DESKPOST_ROLLBACK=1 switches back; 1 any other failure, which before the switch
+# changes nothing (a failure while switching can leave the new version partly in place).
+#
 # FIRST RUN ON LINUX 2026-09-23 (S42), in a clean WSL2 Ubuntu 24.04 distro logged in as root, with git,
 # curl and python3 and no unzip, node, bun or PowerShell: it verified, extracted (through python3, see
 # extract_zip), switched both links, refused a second 0.1.0 from a different archive, and doctor ran.
@@ -48,6 +52,9 @@ BIN_DIR="${DESKPOST_BIN_DIR:-$HOME/.local/bin}"
 VERSIONS="$INSTALL_ROOT/versions"
 
 fail() { printf 'install.sh: %s\n' "$1" >&2; exit 1; }
+# AFTER THE SWITCH (kickoffs/s293 row 8): a closing doctor failure has its own status, 3, so a caller can tell an install
+# that is in place but not accepted from one that changed nothing.
+fail_switched() { printf 'install.sh: %s\n' "$1" >&2; exit 3; }
 say() { printf '  %s\n' "$1"; }
 
 sh_quote() {
@@ -277,10 +284,10 @@ if [ -n "${DESKPOST_WORKSPACE:-}" ]; then
   PATH="$doctor_path" "$INSTALL_ROOT/current/bin/library" doctor --workspace "$DESKPOST_WORKSPACE"
 else
   PATH="$doctor_path" "$INSTALL_ROOT/current/bin/library" doctor
-fi || fail 'library doctor is not green, so this install is not accepted. It is in place; DESKPOST_ROLLBACK=1 switches back.'
+fi || fail_switched 'library doctor is not green, so this install is not accepted. It is in place; DESKPOST_ROLLBACK=1 switches back.'
 if [ -n "${now:-}" ]; then
   PATH="$doctor_path" "$INSTALL_ROOT/current/bin/library" doctor --served-by "$INSTALL_ROOT" ||
-    fail 'library doctor found a problem in the Libraries this install serves. It is in place; DESKPOST_ROLLBACK=1 switches back.'
+    fail_switched 'library doctor found a problem in the Libraries this install serves. It is in place; DESKPOST_ROLLBACK=1 switches back.'
 fi
 [ "$on_path" = 1 ] || say "$BIN_DIR is not on PATH; add it to your shell profile."
 # --- end of the closing check ---

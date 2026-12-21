@@ -11,8 +11,9 @@ and read `triager.state`. When this Library has the `report-triage` skill:
 
 - **`this-seat` or `other-seat`** (this Library is the configured triager):
   Deskpost Reports go to `report-triage`. They are triaged only in its round,
-  which the reader starts by typing `/report-triage` in the triager seat's
-  session. Tell the reader that, and use none of the steps below for those Reports.
+  which the reader starts by asking for it in the triager seat's session, with
+  `/report-triage` or in their own words. Tell the reader that, and
+  use none of the steps below for those Reports.
 - **`other-library`** (the configured triager is another Library): start no
   round here. This Library's Reports go to that Library: name
   `deskpost reports send-pending --preflight`, show the reader its preview, and

@@ -3010,6 +3010,7 @@
       "kernel/src/win32proc.ts"
     ],
     "144": [
+      "kernel/src/bootstrap.ts",
       "kernel/src/cli.ts",
       "kernel/src/install.ts",
       "kernel/src/prompt.ts",

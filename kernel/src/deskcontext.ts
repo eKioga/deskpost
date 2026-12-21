@@ -110,10 +110,15 @@ function contextDocument(text: string, sessionTitle?: string): string {
  * The record goes into `activity.json` beside the conversation it names, written only when it is not there yet. Every
  * failure answers "no name": a prompt must not wait on it, and the context it carries is the same either way.
  */
+const AUTOMATIC_TITLE = /(?:^You have \d+ orchestration messages?\b|^Deskpost: letters are waiting\b| \(Branch\)$)/;
 function seatSessionName(stateDirectory: string, seat: string, sessionId: string, call: unknown, proven: boolean): string {
   if (!proven || !isConversationId(sessionId)) return '';
   if ((process.env['DESKPOST_ASSISTANT'] ?? '') === 'codex') return '';
   const given = asText(field(call, 'session_title')).trim();
+  // AN AUTOMATIC TITLE IS NO NAME (kickoffs/s293 row 2; Reports 2026-12-14 and 2026-12-20): Claude Code titles a branched
+  // session after its first prompt and adds ` (Branch)`, and that prompt can be Orca's mail notice or the Deskpost
+  // letters prompt. Such a title is not the reader's choice, so the record keeps the name the seat answers to.
+  if (given && AUTOMATIC_TITLE.test(given)) return '';
   if (given) {
     const recorded = readSeatActivity(stateDirectory, seat);
     if (!recorded || recorded['message_name'] !== given || recorded['message_session_id'] !== sessionId) {
@@ -378,6 +383,16 @@ export function deskContext(options: DeskContextOptions, stdinText: string): str
       sessionTitle = seatSessionName(stateDirectory, seat, sessionId, call, proven);
     } catch {
       // swallowed: a name, and a prompt must not wait on it
+    }
+    // THE DESK'S LAST ACTIVITY ADVANCES ON EACH PROMPT (kickoffs/s293-r2 row 15): it was stamped only at entry, a Book or
+    // Hub open or close and a name change, so a working seat looked idle for hours. Only the agent proven to hold the
+    // seat stamps it, and the conversation, its stamp and the message name travel unchanged (keepConversation).
+    if (proven) {
+      try {
+        writeSeatActivity({ stateDirectory, seat, note: 'prompt', keepConversation: true });
+      } catch {
+        // swallowed: advice only, and a prompt must not wait on it
+      }
     }
     let roleLine = '';
     try {

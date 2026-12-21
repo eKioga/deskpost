@@ -23,7 +23,7 @@ import { parseArguments } from './argv.ts';
 import { verbTable } from './verbs.ts';
 import { rebuildAllCollectionManifests } from './collectionbooks.ts';
 import { rebuildSharedManifests } from './sharedmanifests.ts';
-import { configuredCollectionId, configuredMcpUrl, configuredSharedRoot, isLocalBackend } from './basicmemory.ts';
+import { configuredCollectionId, configuredMcpUrl, configuredSharedRoot, isLocalBackend, markerConnection } from './basicmemory.ts';
 
 const OWNERSHIP_SCHEMA = '1';
 const RECORD_PATTERN = /^(\d{4,})\.(claim|release)\.json$/;
@@ -545,6 +545,9 @@ export async function runCollectionVerb(argv: string[], workspace: string): Prom
 
     if (backend.state !== 'attached') {
       if (acquire || release) refuse(`The writable role cannot be ${acquire ? 'acquired' : 'released'}: ${backend.refusal}`);
+      // THE CONFIGURED BASIC MEMORY CONNECTION, NAMED (kickoffs/s293-r2 row 18): a local Library connected to a shared
+      // collection was told no endpoint was configured; status now names the connection and the shared routes.
+      const connection = backend.state === 'local' ? markerConnection(workspace) : null;
       return {
         refusal: null,
         value: {
@@ -558,7 +561,15 @@ export async function runCollectionVerb(argv: string[], workspace: string): Prom
           collection_root: backend.collection_root,
           harness_servers: harnessServers,
           role: 'unavailable',
-          refusal: backend.refusal,
+          ...(connection ? { basic_memory: { url: connection.url, collection_name: connection.collection_name || null, shared_writes: connection.shared_writes } } : {}),
+          refusal: connection
+            ? `This workspace is in local mode and reaches the shared collection${connection.collection_name ? ` '${connection.collection_name}'` : ''} through its ` +
+              `Basic Memory connection (${connection.url}), not through a shared root, so the writable role stays unavailable here. ` +
+              (connection.shared_writes
+                ? 'Shared Book changes go through that connection: deskpost shared add-page, replace-page and remove-page, each with --preflight.'
+                : 'The connection is for reading; deskpost basic-memory setup --shared-writes on lets it change shared Books through deskpost shared add-page and replace-page.') +
+              ' To change the connection, run deskpost basic-memory setup --url <url> --collection <name>.'
+            : backend.refusal,
         },
       };
     }

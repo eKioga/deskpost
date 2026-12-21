@@ -29,7 +29,7 @@ The next milestones are listed below.
 
 ## Next
 
-**1.7.11 is released.** Deskpost reports what a restart left behind, can free a proven older seat binding on Windows while keeping its conversation, and can archive eligible closed letters after approval. Closeout and shared Book edits show more clearly which actions landed and which still need checking. Next are seats working from Webtop and the remaining work for builders sharing the gate.
+**1.7.12 is released.** The main menu opens without a restart notice, full-text search shares its page budget across open Books, and Hub item replacement previews explain what would be removed. Next are seats working from Webtop and the remaining work for builders sharing the gate.
 
 ### Libraries on more than one computer (plan signed off 2026-10-08)
 
@@ -132,6 +132,15 @@ Set aside on purpose, not planned, until real use calls for them again:
   may see your material.
 
 ## Released
+
+### 1.7.12: Quieter Restarts and Clearer Library Feedback (released 2026-12-21)
+
+- The main menu opens without a restart notice. Use `deskpost doctor` to see the recovery report for this boot while it is still current. Checkpoint requests no longer appear as restart findings.
+- A full-text search shares its page budget across open Books and identifies Books it could only partly search or could not reach. New shared Books appear in local discovery when their Book list is updated successfully.
+- Hub item replacement previews name text outside the match that would be removed. For large sections, use `--show-sections` with the preview to see the full text. Closeout points to the repair when duplicate Closed items lines block closing a Hub item.
+- When a Shelf Book is open at another seat, the deletion refusal tells you how to close it at that seat.
+- The Desk tells you to open Letters if it is closed. When listing letters, the Postbox check labels its filing count for the whole Library, across all seats.
+- On Linux, installer exit status 3 means the new version is in place and a closing doctor check found a problem.
 
 ### 1.7.11: Restart Recovery and Letter Archives (released 2026-12-20)
 

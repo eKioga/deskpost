@@ -577,7 +577,7 @@ function main(argv: string[]): number {
   const changes = files.length ? files.map(file => ({ status: 'M', paths: [file] })) : stagedChanges(root);
   const reason = notDocsOnly(changes);
   if (reason !== null) {
-    process.stdout.write(`docs gate: not a docs-only commit (${reason}); the full runner checks it.\n`);
+    process.stdout.write(`docs gate: not a docs-only commit (${reason}). After checking that the working tree matches the index, the hook runs \`node tools/gate.ts --tier commit\`.\n`);
     return EXIT_NOT_DOCS;
   }
   const documents = changes.map((change) => change.paths[0]!);
@@ -642,7 +642,7 @@ try {
   code = main(process.argv.slice(2));
 } catch (error) {
   // An error is never a pass and never a refusal: the hook falls back to the commit tier.
-  process.stderr.write(`docs gate: could not decide (${error instanceof Error ? error.message : String(error)}); the full runner checks this commit.\n`);
+  process.stderr.write(`docs gate: could not decide (${error instanceof Error ? error.message : String(error)}). After checking that the working tree matches the index, the hook runs \`node tools/gate.ts --tier commit\`.\n`);
   code = 1;
 }
 process.exit(code);

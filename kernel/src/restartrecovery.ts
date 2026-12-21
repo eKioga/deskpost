@@ -12,8 +12,9 @@
  *     finishes once on the next command;
  *   - lists, and never changes, what it found and leaves for a person: locks and recovery guards from before the boot
  *     that still block (described only, never with removal advice), dirty manifests, unfinished journals, undo and
- *     maintenance records, unsent outbox entries and checkpoints left asked;
- *   - prints one restart notice on standard error, and keeps it for the menu and `deskpost doctor`.
+ *     maintenance records and unsent outbox entries (never a checkpoint request: kickoffs/s287-r2 row 1);
+ *   - prints one restart notice on standard error, except in the main menu, which shows only the menu (kickoffs/s287-r2
+ *     row 1), and keeps the report for `deskpost doctor`.
  *
  * WHERE ITS RECORDS LIVE (RR-30, RR-32, RR-34, RR-35, RR-38, RR-39, RR-41, RR-42): outside the Library, under the
  * account's own profile folder as the operating system's account record names it (`os.userInfo().homedir`, which reads
@@ -83,11 +84,14 @@ export function setRestartRecoveryProbeForSelfTest(next: RestartRecoveryProbe | 
 let enabled = false;
 const decided = new Map<string, RecoveryOutcome>();
 
-/** Called once by `cli.ts` when it is the entry point: from then on, a Library's resolution runs the pass first. */
-export function enableRestartRecovery(): void {
+/**
+ * Called once by `cli.ts` when it is the entry point: from then on, a Library's resolution runs the pass first. The main
+ * menu passes `notice: false`: the pass still runs before its seat read, and writes nothing to either stream.
+ */
+export function enableRestartRecovery(options: { notice: boolean } = { notice: true }): void {
   enabled = true;
   setLibraryResolvedHook((workspace) => {
-    recoverAfterBoot(workspace, { notice: true });
+    recoverAfterBoot(workspace, { notice: options.notice });
   });
 }
 
@@ -101,10 +105,12 @@ export interface RecoveryOutcome {
   reason?: string;
   report?: RestartReport | null;
   notice?: string[];
+  /** The records folder a `skipped` pass could not write (kickoffs/s293 row 2), for doctor to name. */
+  records_denied?: string;
 }
 
 export interface ReportItem {
-  /** `seat-binding`, `lock`, `guard`, `manifest`, `journal`, `undo`, `maintenance`, `outbox`, `checkpoint`, `postbox-check`. */
+  /** `seat-binding`, `lock`, `guard`, `manifest`, `journal`, `undo`, `maintenance`, `outbox`, `postbox-check`. */
   kind: string;
   name: string;
   detail: string;
@@ -412,6 +418,12 @@ function runCoordinator(realLibrary: string, platform: NodeJS.Platform, showNoti
   if (retryWaits(state)) return { result: 'waiting', reason: 'the last attempt was less than a minute ago and nothing it reported has changed' };
   const barrier = barrierMessage(realLibrary);
   if (barrier !== null) return refusedForBarrier(barrier);
+  // A RECORDS FOLDER THIS COMMAND MAY NOT WRITE (a sandboxed assistant's command; Report 2026-12-20), checked after the
+  // barrier, which leaves no records at all. No pass can record anything, so it is left to a command run outside the
+  // sandbox, silently, and doctor names the folder. A lock another command holds is not this: the folder takes a write,
+  // and the pass waits for the lock as before.
+  const denied = recordsDenied(places);
+  if (denied !== null) return { result: 'skipped', reason: `the restart recovery records folder ${places.libraryFolder} cannot be written here (${denied})`, records_denied: places.libraryFolder };
   const boot = readBoot(platform);
   if (typeof boot === 'string') {
     // EVERY STATE WRITE UNDER THE PASS LOCK, from a fresh read, so a completion another command just wrote stays.
@@ -493,6 +505,25 @@ function statOf(file: string): { size: number | null; mtimeMs: number | null } {
   } catch {
     return { size: null, mtimeMs: null };
   }
+}
+
+/** The access refusal a write into the records folder meets, or null when it takes one (any other failure: null). */
+function recordsDenied(places: Places): string | null {
+  const probeFile = path.join(places.libraryFolder, `write-check-${process.pid}-${crypto.randomBytes(4).toString('hex')}.tmp`);
+  try {
+    fs.mkdirSync(places.libraryFolder, { recursive: true });
+    fs.writeFileSync(probeFile, '', { flag: 'wx' });
+    fs.rmSync(probeFile, { force: true });
+    return null;
+  } catch (error) {
+    const code = String((error as NodeJS.ErrnoException).code ?? '');
+    return ['EACCES', 'EPERM', 'EROFS'].includes(code) ? code : null;
+  }
+}
+
+/** This command's decision for the Library, once its resolution ran the coordinator; null before that or elsewhere. */
+export function restartRecoveryDecision(workspace: string): RecoveryOutcome | null {
+  try { return decided.get(fs.realpathSync.native(workspace)) ?? null; } catch { return null; }
 }
 
 /** The process-lifetime exclusion: share-nothing on Windows, released by the system on exit or reboot (RR-04). */
@@ -1233,25 +1264,6 @@ export function reportOnly(realLibrary: string, boot: Boot): { items: ReportItem
       items.push({ kind: 'outbox', name: entry.delivery_id, detail: `a letter to ${entry.recipient_library_card || entry.recipient_library_id} (${entry.title}) was not sent before the restart.`, remedy: 'deskpost postbox send' });
     }
   } catch { /* the outbox is reported by its own verb */ }
-  // CHECKPOINTS LEFT ASKED BEFORE THE BOOT.
-  const checkpoints = path.join(realLibrary, 'internal', 'checkpoints');
-  let seatNames = new Map<string, string>();
-  try {
-    seatNames = new Map(readSeatRegistry(path.join(realLibrary, '.claude')).map((entry) => [entry.seatId, entry.seat]));
-  } catch { /* named by id */ }
-  for (const seatId of (() => { try { return fs.readdirSync(checkpoints); } catch { return []; } })().sort()) {
-    if (!/^[0-9a-f]{32}$/.test(seatId)) continue;
-    for (const name of (() => { try { return fs.readdirSync(path.join(checkpoints, seatId)); } catch { return []; } })().filter((item) => item.endsWith('.json')).sort()) {
-      const file = path.join(checkpoints, seatId, name);
-      try {
-        const state = JSON.parse(fs.readFileSync(file, 'utf8')) as { saveState?: string; closeout?: string; request?: { at?: number; kind?: string } | null };
-        if (state.saveState !== 'asked' && state.closeout !== 'asked') continue;
-        if (!tracked(typeof state.request?.at === 'number' ? state.request.at : NaN, file)) continue;
-        const who = seatNames.get(seatId) ?? `seat_id ${seatId}`;
-        items.push({ kind: 'checkpoint', name: `${who}, conversation ${name.replace(/\.json$/, '')}`, path: file, detail: `a ${state.request?.kind ?? 'checkpoint'} request was left asked before the restart.`, remedy: `check or cancel it from seat ${who}` });
-      } catch { continue; }
-    }
-  }
   return { items, blockers };
 }
 
@@ -1391,12 +1403,12 @@ export function noticeLines(report: RestartReport): string[] {
 function kindWords(kind: string): string {
   return ({
     'seat-binding': 'Seat', lock: 'Lock', guard: 'Recovery guard', manifest: 'Dirty manifest of', journal: 'Unfinished journal', undo: 'Unfinished undo',
-    maintenance: 'Unfinished', outbox: 'Unsent letter', checkpoint: 'Checkpoint for', 'postbox-check': 'Postbox check for',
+    maintenance: 'Unfinished', outbox: 'Unsent letter', 'postbox-check': 'Postbox check for',
   } as Record<string, string>)[kind] ?? kind;
 }
 
 /**
- * THE CACHED NOTICE, for the menu and `deskpost doctor` (A6): the last pass's report for this Library, only while it is
+ * THE CACHED NOTICE, for `deskpost doctor` (A6): the last pass's report for this Library, only while it is
  * this boot's and less than 24 hours old. No scan and no write; a Library with nothing recorded answers null.
  */
 export function cachedRestartReport(workspace: string): { report: RestartReport | null; lines: string[] } | null {
@@ -1443,5 +1455,7 @@ export function cachedRestartReport(workspace: string): { report: RestartReport 
   }
   const written = at ?? Date.parse(report.written_utc);
   if (!Number.isFinite(written) || Date.now() - written >= day) return null;
+  // A REPORT WRITTEN BEFORE 1.7.12 CAN LIST CHECKPOINT REQUESTS; they are no recovery finding (kickoffs/s287-r2 row 1).
+  if (Array.isArray(report.left)) report = { ...report, left: report.left.filter((item) => item.kind !== 'checkpoint') };
   return { report, lines: noticeLines(report) };
 }

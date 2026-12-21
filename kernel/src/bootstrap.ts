@@ -91,7 +91,7 @@ export function extraCertificates(): string | undefined {
  * Download `url` to `to` with this runtime's `fetch`, handing Bun the extra roots as `tls.ca`. A signal ends it early:
  * the menu's update check aborts its read when the menu returns (PLAN-one-step-upgrade.md D2).
  */
-export async function fetchToFile(url: string, to: string, signal?: AbortSignal): Promise<void> {
+export async function fetchToFile(url: string, to: string, signal?: AbortSignal, missingArchive = false): Promise<void> {
   const ca = extraCertificates();
   const init: Record<string, unknown> = signal ? { signal } : {};
   if (ca !== undefined && typeof (globalThis as { Bun?: unknown }).Bun === 'object') init['tls'] = { ca };
@@ -102,14 +102,17 @@ export async function fetchToFile(url: string, to: string, signal?: AbortSignal)
     const cause = (error as { cause?: { message?: string } }).cause?.message;
     throw new Error(`${url} could not be downloaded: ${(error as Error).message}${cause ? ` (${cause})` : ''}. Nothing was installed.`);
   }
-  if (!response.ok) throw new Error(`${url} answered ${response.status} ${response.statusText}. Nothing was installed.`);
+  if (!response.ok) {
+    const publishing = response.status === 404 && missingArchive ? ' The release may still be publishing. Try again shortly.' : '';
+    throw new Error(`${url} answered ${response.status} ${response.statusText}.${publishing} Nothing was installed.`);
+  }
   fs.writeFileSync(to, Buffer.from(await response.arrayBuffer()));
 }
 
 /** A release file into `temp`: copied from a local release folder, or downloaded from a release URL. */
 export async function readReleaseFile(release: string, name: string, temp: string, signal?: AbortSignal): Promise<string> {
   const to = path.join(temp, name);
-  if (isReleaseUrl(release)) await fetchToFile(release.replace(/\/+$/, '') + '/' + name, to, signal);
+  if (isReleaseUrl(release)) await fetchToFile(release.replace(/\/+$/, '') + '/' + name, to, signal, name.endsWith('.zip'));
   else {
     const from = path.join(release, name);
     if (!fs.existsSync(from)) throw new Error(`${release} holds no ${name}, so it is not a release folder. Nothing was installed.`);

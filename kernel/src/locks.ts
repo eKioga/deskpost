@@ -23,8 +23,10 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
+import { utcTimestampMs } from './boot.ts';
 import { ensureDirectory } from './fsx.ts';
 import { agentProcessIdentity, testSeatAgentAlive, UNREADABLE_IDENTITY } from './procstart.ts';
+import { openShareNothing } from './seatclaim.ts';
 import { nativeProcessCalls } from './win32proc.ts';
 
 /** Matches `$script:StaleLockMinutes`. A lock older than this was left by a crashed process. */
@@ -257,7 +259,7 @@ function stillJudged(file: string, text: string, mtimeMs: number): boolean {
   }
 }
 
-/** A guard whose owner names no start time is stale after this long; recovery holds one for a read and a delete. */
+/** Recovery holds a guard for one read and delete. Give its record time to settle before taking it over. */
 const RECOVER_GUARD_STALE_MS = 10_000;
 
 /** Read only: a guard's owner is confirmed gone only from both pid and start; age alone never proves death. */
@@ -304,16 +306,53 @@ export function listStaleRecoveryGuards(workspace: string) {
   }
 }
 
-/** The recovery guard is never stolen: an existing file requires an explicit manual recovery. */
+/** Serialize stale-guard removal using a handle on Windows and crash-reapable tickets on POSIX. */
+function reapRecoveryGuard(guardPath: string): boolean {
+  let release: (() => void) | undefined;
+  try {
+    const text = fs.readFileSync(guardPath, 'utf8');
+    const { mtimeMs } = fs.statSync(guardPath);
+    if (Date.now() - mtimeMs <= RECOVER_GUARD_STALE_MS) return false;
+    const record = /^pid=([1-9]\d*)\nstart=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z)\nacquired=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z)\nguard=[a-f0-9]{12}\n$/.exec(text);
+    if (!record) return false;
+    const pid = Number(record[1]);
+    const acquired = utcTimestampMs(record[3]!);
+    if (!Number.isSafeInteger(pid) || pid > 0x7fffffff || !Number.isFinite(utcTimestampMs(record[2]!)) ||
+        !Number.isFinite(acquired) || Date.now() - acquired <= RECOVER_GUARD_STALE_MS ||
+        testSeatAgentAlive(pid, record[2]!, { fresh: true })) return false;
+
+    const directory = path.join(path.dirname(guardPath), '.recovery-reaping');
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    if (process.platform === 'win32') {
+      const handle = openShareNothing(path.join(directory, 'holder'));
+      release = () => handle.close();
+    } else {
+      const ticket = writerTicket(directory);
+      release = ticket.close;
+      if (ticket.ahead()) return false;
+    }
+    // A recoverer can replace the guard between our initial read and admission, so check again under exclusion.
+    if (!stillJudged(guardPath, text, mtimeMs)) return false;
+    fs.unlinkSync(guardPath);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    try { release?.(); } catch { /* the next contender will check the recorded owner */ }
+  }
+}
+
 function enterRecoverGuard(lockPath: string): { path: string; record: string } | null {
   const guardPath = `${lockPath}.recover`;
-  const start = cheapOwnStart();
+  const identity = agentProcessIdentity(process.pid);
+  const start = identity !== UNREADABLE_IDENTITY ? identity : null;
   const record = `pid=${process.pid}\n${start ? `start=${start}\n` : ''}acquired=${new Date().toISOString()}\nguard=${randomBytes(6).toString('hex')}\n`;
   let handle: number;
   try {
     handle = fs.openSync(guardPath, 'wx');
-  } catch {
-    return null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || !reapRecoveryGuard(guardPath)) return null;
+    try { handle = fs.openSync(guardPath, 'wx'); } catch { return null; }
   }
   try {
     fs.writeSync(handle, record);

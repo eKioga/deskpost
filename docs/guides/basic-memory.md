@@ -43,11 +43,11 @@ From 1.7.3, Deskpost opens shared Books through its own reader on Windows and Li
 ```
 Basic Memory  <server URL>   reachable
   Collection  my-collection   12 Books · 5 Projects · 4 archived
-  Access      the Postbox creates its project and writes its entry and letters (bm_project, bm_write, bm_move; write_note and move_note on an older server); import only reads the storage folder; the shared-collection writers refuse on a Basic Memory 1.0 server, or when its tool list cannot be read
+  Access      the Postbox creates its project and writes its entry and letters (bm_project, bm_write, bm_move; write_note and move_note on an older server); import only reads the storage folder; the retired attached writers refuse on a Basic Memory 1.0 server, or when its tool list cannot be read
   Compared    3 Books only there · 1 only here · 2 differ · last import 2026-09-27 10:14
 ```
 
-The Access line describes the older shared-collection writers, which retired on Basic Memory 1.0. For current commands and connection setup, see [Writing shared Books](#writing-shared-books).
+The Access line describes the attached Library writers, which retired on Basic Memory 1.0. For current commands and connection setup, see [Writing shared Books](#writing-shared-books).
 
 Status writes nothing, anywhere. **"Differ" says which side changed**, measured against the record of your
 last import: `there` (the server changed it), `here` (you did), `both`, or `unrecorded` for a Book in both
@@ -255,3 +255,8 @@ To bring back an archived Book of this Library's own collection, preview
 One previewed yes to `deskpost shared upkeep <book> --seats <seat>` lets named seats keep that Book current without another yes for each write. Removing a page, source list or Catalog line, making or promoting a Book, and granting upkeep still need your yes. Turn upkeep off with `deskpost shared upkeep <book> --off --preflight`, then apply its plan. Books made before the recorded shared writers have no making record and cannot be granted upkeep.
 
 Shared writes require the Basic Memory 1.0 tool surface. Include `--shared-writes on` when setting up the connection. The shared writer tests exercise the write contract against a stand-in server. Discovery and full-text search cover open shared Books, and the Desk and Discovery show who maintains them.
+
+From 1.7.12, making a shared Book also updates the local discovery list. If that update fails,
+Deskpost says the Book was made and points to `deskpost collection rebuild`. Full-text search
+shares its page budget across open Books. Check which Books it only partly searched or could
+not reach before treating an empty result as complete.

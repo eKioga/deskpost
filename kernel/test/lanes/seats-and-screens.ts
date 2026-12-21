@@ -4765,6 +4765,40 @@ async function section1090(): Promise<void> {
       if (cancel) { equal(reply.exitCode, 130, '1090: question Escape cancels'); equal(checks, 0, '1090: question cancellation never checks engine'); equal(fs.readFileSync(registry, 'utf8'), before, '1090: cancelled registry unchanged'); check(!fs.existsSync(destination), '1090: cancelled destination absent'); }
       else { equal(reply.refusal, null, '1090: chosen move succeeds'); check(transcript.includes('Moved.'), '1090: command reaches receipt'); check(checks >= 3, '1090: check, confirmation and apply use resolved source'); check(fs.existsSync(join(destination, 'payload')), '1090: chosen bytes reach destination'); if (fs.existsSync(join(destination, 'payload'))) equal(fs.readFileSync(join(destination, 'payload'), 'utf8'), second, '1090: moved bytes belong to chosen Library'); check(!fs.existsSync(second), '1090: chosen source moved'); }
     }
+    // BOTH CHECKS SHOW THEY ARE WORKING (kickoffs/s290 row 2): the first check and the one after Move it now are each held
+    // back on purpose, and the screen changes while each still runs; then the copy progress and the receipt follow.
+    {
+      const { MoveSession, drawMoveScreen } = await import('../../src/librarymovescreen.ts');
+      const folder = join(root, 'delayed'), workspace = join(folder, 'source'), destination = join(folder, 'target'), registryRoot = join(folder, 'registry');
+      fs.mkdirSync(join(workspace, '.library'), { recursive: true }); fs.mkdirSync(join(workspace, 'internal')); fs.mkdirSync(registryRoot);
+      fs.writeFileSync(join(workspace, '.library/workspace.json'), JSON.stringify({ id: 'delayed' })); fs.writeFileSync(join(workspace, 'payload'), 'delayed bytes');
+      fs.writeFileSync(join(registryRoot, 'workspaces.json'), JSON.stringify({ workspaces: [{ id: 'delayed', path: workspace }] }));
+      const options = { workspace, destination, registryRoot, destinationRule: 'any' as const, processTable: () => [] };
+      const input = new EventEmitter() as any, output = new EventEmitter() as any;
+      input.isTTY = output.isTTY = true; input.isRaw = false; input.setRawMode = (raw: boolean) => { input.isRaw = raw; }; input.resume = () => {}; input.pause = () => {};
+      output.columns = 80; output.rows = 24; const frames: string[] = [];
+      output.write = (text: string) => { frames.push(text); if (text.includes('Ready.') || text.includes('Moved.')) setImmediate(() => input.emit('data', '\r')); };
+      const held: { frames: string[]; after: number }[] = [];
+      const slow = async () => { const from = frames.length; await new Promise(resolve => setTimeout(resolve, 400)); held.push({ frames: frames.slice(from), after: frames.length }); return move.moveLibrary({ ...options, preflight: true }, true); };
+      const reply = await new MoveSession({ check: slow, apply: (planId, control) => move.moveLibrary({ ...options, preflight: false, userConfirmed: true, planId, control }, true) },
+        { terminal: { input, output }, refreshMilliseconds: 20, prepareOnProgress: true }).run();
+      equal(held.length, 2, '1090: the first check and the check after Move it now were both held back');
+      for (const [index, words] of ['Checking the Library', 'Checking again before moving.'].entries()) {
+        const during = held[index]?.frames ?? [], lines = new Set(during.map(frame => /Still checking[^\r\n]*/.exec(frame)?.[0]).filter(Boolean));
+        check(during.length >= 2 && during.every(frame => frame.includes(words) && !frame.includes('Ready.')), '1090: the screen says ' + words + ' while that check runs: ' + during.length + ' frames');
+        check(lines.size >= 2, '1090: the activity line changes while the check runs (' + words + '): ' + [...lines].join(' | '));
+      }
+      const afterwards = frames.slice(held[1]?.after ?? 0).join('');
+      check(afterwards.includes('Moving the Library') && /\d+ of \d+ files/.test(afterwards), '1090: the copy progress follows the held check');
+      check(afterwards.includes('Moved.'), '1090: the held move reaches its receipt');
+      equal(reply.refusal, null, '1090: the held move succeeds');
+      check(fs.existsSync(join(destination, 'payload')) && !fs.existsSync(workspace), '1090: the held move moved the Library');
+      check(!input.isRaw && input.listenerCount('data') === 0, '1090: the held move restores the terminal');
+      // ON THE SMALLEST INTERACTIVE TERMINAL, LONG PATHS NEVER CLIP THE ACTIVITY LINE.
+      const long = 'C:/' + 'a-very-long-folder-name/'.repeat(10) + 'Library';
+      const small = drawMoveScreen({ phase: 'checking', value: { workspace: long, destination: long + '-moved' }, notice: 'Checking again before moving.', activity: { tick: 1, seconds: 3 } }, 60, 14);
+      check(small.some(line => line.includes('Still checking.. 3 seconds so far')), '1090: the activity line shows on a 60 by 14 terminal with long paths: ' + small.join(' / '));
+    }
   } finally { process.chdir(previous); for (const [key, value] of saved) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } fs.rmSync(root, { recursive: true, force: true }); }
 }
 
@@ -5506,6 +5540,41 @@ async function section1101(): Promise<void> {
     const after = f.run(['seat', 'status', '--json']);
     check(after.exit === 0 && f.stateOf()?.completed?.key?.endsWith('r5002'), '1101: after a killed holder the next command takes the lock and completes: ' + after.stderr);
     }
+    // A RECORDS FOLDER THIS COMMAND MAY NOT WRITE (kickoffs/s293 row 2; Report 2026-12-20, a sandboxed assistant's
+    // commands): two ordinary commands print nothing and write no state, doctor names the folder, and once the folder takes
+    // writes again the next command completes the pass. The busy lock above still waits. The denial is real: an access
+    // rule denying new files and folders on Windows (the sandbox's own refusal; the folder still resolves), a read-only folder elsewhere (a user that writes past one, such as root, is named and not judged).
+    {
+      f.boot(5003, Date.now() + 20_000);
+      const folder = f.recordsFolder();
+      const user = os.userInfo().username;
+      const writable = () => { const file = join(folder, 'probe-1101.tmp'); try { fs.writeFileSync(file, ''); fs.rmSync(file); return true; } catch { return false; } };
+      const allow = () => { if (process.platform === 'win32') spawnSync('icacls', [folder, '/remove:d', user], { windowsHide: true }); else fs.chmodSync(folder, 0o755); };
+      try {
+        // No lock file left from the earlier passes: the sandbox could not create one either.
+        fs.rmSync(join(folder, 'pass.lock'), { force: true });
+        if (process.platform === 'win32') equal(spawnSync('icacls', [folder, '/deny', user + ':(OI)(CI)(WD,AD)'], { encoding: 'utf8', windowsHide: true }).status, 0, '1101 s293: the fixture denied writes to the records folder');
+        else fs.chmodSync(folder, 0o555);
+        if (writable()) {
+          check(process.platform !== 'win32', '1101 s293: the records folder still took a write after the denial');
+          process.stdout.write('1101: this user writes past a read-only folder, so the unwritable records case is not judged here\n');
+        } else {
+          const before = JSON.stringify(f.stateOf());
+          const started = Date.now();
+          const first = f.run(['seat', 'status', '--json']), second = f.run(['seat', 'status', '--json']);
+          check(Date.now() - started < 15_000, `1101 s293: two commands waited on a lock they could never take (${Date.now() - started} ms)`);
+          check(first.exit === 0 && second.exit === 0 && first.stderr === '' && second.stderr === '', '1101 s293: an unwritable records folder printed something: ' + first.stderr + second.stderr);
+          equal(JSON.stringify(f.stateOf()), before, '1101 s293: an unwritable records folder had its state written');
+          const doctor = f.run(['doctor', '--json']);
+          let row: { status?: string; detail?: string } = {};
+          try { row = (JSON.parse(doctor.stdout) as { library_checks: { check: string; status: string; detail: string }[] }).library_checks.find((item) => item.check === 'restart.recovery') ?? {}; } catch (error) { row = { detail: 'unparsed: ' + (error as Error).message }; }
+          const detail = String(row.detail ?? '');
+          check(row.status === 'warn' && detail.includes(folder), '1101 s293: doctor did not name the records folder it cannot write: ' + detail + ' ' + doctor.exit + ' ' + doctor.stdout.slice(0, 300) + ' ' + doctor.stderr.slice(0, 300));
+        }
+      } finally { allow(); }
+      const writableAgain = f.run(['seat', 'status', '--json']);
+      check(writableAgain.exit === 0 && f.stateOf()?.completed?.key?.endsWith('r5003'), '1101 s293: once the folder takes writes the next command completes the pass: ' + writableAgain.stderr);
+    }
     // A REPLACEMENT LIBRARY AT THE SAME PATH IN THE SAME BOOT runs its own pass and never replays its predecessor's actions.
     const g = rrFixture('s281-1101b-');
     try {
@@ -5547,7 +5616,23 @@ async function section1101(): Promise<void> {
       check(!preview.stdout.includes('restart-recovery') && blockers.every((blocker) => blocker.kind === 'process'), '1101: the move preview finds no file of the pass and no file blocker: ' + JSON.stringify(blockers.filter((blocker) => blocker.kind !== 'process')));
       if (preview.exit === 0) {
         const applied = f.run(['library', 'move', destination, '--user-confirmed', '--plan-id', String(plan.plan_id ?? ''), '--json']);
-        equal(applied.exit, 0, '1101: the first move after a pass passes its source verification: ' + applied.stderr.slice(0, 400));
+        // A PROGRAM THAT STARTS BETWEEN PREVIEW AND APPLY (kickoffs/s293-r2 row 2; lander run 793 on pull request 288, apply
+        // exit 3 after a preview with no blockers on the parallel Linux runner): an apply held only for running programs,
+        // with nothing written, is accepted as the preview's else-branch accepts it; any other refusal, a source
+        // verification failure included, still fails.
+        // Two forms: the interactive hold (`state: held`, its blockers) and the --json apply's refusal, whose every line is
+        // one running program's line from moveBlockerText (librarymove.ts: "<name> (process <pid>): <fix>"), followed by the
+        // move's own resume and rollback commands (lander run 796 on pull request 290).
+        let held: { state?: string; written?: boolean; blockers?: { kind: string }[]; refusal?: string } = {};
+        try { held = JSON.parse(applied.stdout); } catch { /* not JSON */ }
+        const programLine = /^.+ \(process \d+\): (?:close it, then run the command again|closes when Codex closes)$/;
+        const moveLine = /^deskpost library move --(?:resume \S+ --user-confirmed|rollback \S+ --preflight)$/;
+        const refusalLines = String(held.refusal ?? applied.stderr).split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+          .filter((line) => !moveLine.test(line));
+        const heldForPrograms = applied.exit !== 0 && (
+          (held.state === 'held' && held.written === false && (held.blockers ?? []).length > 0 && (held.blockers ?? []).every((blocker) => blocker.kind === 'process')) ||
+          (!held.state && refusalLines.length > 0 && refusalLines.every((line) => programLine.test(line))));
+        check(applied.exit === 0 || heldForPrograms, '1101: the first move after a pass passes its source verification: ' + applied.exit + ' ' + applied.stdout.slice(0, 300) + applied.stderr.slice(0, 400));
       } else {
         // A MACHINE WITH ITS OWN PROGRAMS RUNNING (Orca, an assistant, an installed Deskpost) holds every move: the apply
         // is proved where nothing holds it, as on the pull request's Linux check.
@@ -5758,10 +5843,11 @@ async function section1103(): Promise<void> {
     try {
       f.boundSeat('first', 'alpha');
       f.boot(8201);
-      // The non-interactive menu reads seats through menuRows without runMenu: recovery runs before that read too.
+      // The non-interactive menu reads seats through menuRows without runMenu: recovery runs before that read too, and the
+      // menu shows only the menu (kickoffs/s287-r2 row 1): no recovery text on either stream.
       const lines = f.run(['menu']);
       const line = lines.stdout.split('\n').find((text) => text.includes('first')) ?? '';
-      check(notice(lines.stderr) && line !== '' && !/stale|not running|orphan/i.test(line), '1103: the plain menu recovers before its seat lines: ' + line + ' | ' + lines.stderr.slice(0, 300));
+      check(!/restart recovery|Recovery/.test(lines.stderr + lines.stdout) && f.stateOf()?.completed?.key?.endsWith('r8201') === true && line !== '' && !/stale|not running|orphan|in another window/i.test(line), '1103: the plain menu recovers quietly before its seat lines: ' + line + ' | ' + lines.stderr.slice(0, 300));
       quietAfter(f, 'plain menu', ['menu']);
     } finally { f.dispose(); }
   }
@@ -5774,8 +5860,24 @@ async function section1103(): Promise<void> {
       fs.writeFileSync(script, 'q\n');
       const menu = f.run(['menu', '--script', script, '--width', '200']);
       const line = menu.stdout.split('\n').find((text) => /\bfirst\b/.test(text) && /^\s*1\./.test(text)) ?? '';
-      check(notice(menu.stderr) && line !== '' && !/stale|not running|orphan/i.test(line), '1103: the menu recovers after its Library selection and before its rows: ' + line + ' | ' + menu.stderr.slice(0, 300));
+      check(!/restart recovery|Recovery/.test(menu.stderr + menu.stdout) && f.stateOf()?.completed?.key?.endsWith('r8301') === true && line !== '' && !/stale|not running|orphan|in another window/i.test(line), '1103: the menu recovers quietly after its Library selection and before its rows: ' + line + ' | ' + menu.stderr.slice(0, 300));
+      const after = menu.stdout.split('\n').filter((text) => text.trim() !== '');
+      check(after[0]?.startsWith('Library ') === true && after[1] === 'Deskpost seats', '1103: the first line after the Library is the seat list: ' + after.slice(0, 3).join(' | '));
       quietAfter(f, 'menu', ['menu', '--script', script, '--width', '200']);
+    } finally { f.dispose(); }
+  }
+  {
+    // THE INSTALL'S WELCOME LEADS INTO THE MENU (kickoffs/s287-r2 row 1): the first command after the restart, quiet too.
+    const f = rrFixture('s287-1103-welcome-');
+    try {
+      f.boundSeat('first', 'alpha');
+      f.boot(8351);
+      const script = join(f.root, 'answers.txt');
+      fs.writeFileSync(script, 'm\nq\n');
+      const welcome = f.run(['setup', '--welcome', '--workspace', f.workspace, '--assistant', 'claude', '--script', script]);
+      const line = welcome.stdout.split('\n').find((text) => /\bfirst\b/.test(text) && /^\s*1\./.test(text)) ?? '';
+      check(welcome.exit === 0 && !/restart recovery|Recovery/.test(welcome.stderr + welcome.stdout) && f.stateOf()?.completed?.key?.endsWith('r8351') === true
+        && line !== '' && !/stale|not running|orphan|in another window/i.test(line), '1103: the welcome recovers quietly before the menu it leads into: ' + line + ' | ' + welcome.stdout.slice(0, 400) + welcome.stderr.slice(0, 300));
     } finally { f.dispose(); }
   }
   {
@@ -6153,7 +6255,9 @@ async function section1105(): Promise<void> {
   // conversation still offered.
   for (const [point, retryWith] of [['after-staging', 'status'], ['after-publish', 'status'], ['after-archive', 'menu'], ['after-unlink', 'status']] as const) {
     await killedCase(point, [{ seat: 'one' }], point, retryWith, () => {}, (f, retry, sessions) => {
-      check(retry.stderr.includes('Seat one:') && archivesOf(f, 'one').length === 1 && noStaging(f), `1105: killed ${point}, the retry archives the binding once: ${retry.stderr.slice(0, 500)} ${JSON.stringify(f.archives())}`);
+      // The menu retries quietly (kickoffs/s287-r2 row 1); seat status names the seat it archived.
+      const said = retryWith === 'menu' ? !/restart recovery|Seat one:/i.test(retry.stderr + retry.stdout) : retry.stderr.includes('Seat one:');
+      check(said && archivesOf(f, 'one').length === 1 && noStaging(f), `1105: killed ${point}, the retry archives the binding once: ${retry.stderr.slice(0, 500)} ${JSON.stringify(f.archives())}`);
       equal(claimOf(f, 'one'), 'free', `1105: killed ${point}, the seat reads free`);
       equal(offered(f, 'one'), sessions[0], `1105: killed ${point}, its conversation is still offered`);
     });
@@ -6484,6 +6588,16 @@ async function section1107(): Promise<void> {
 }
 
 async function section1108(): Promise<void> {
+  // THE MENU SHOWS ONLY THE MENU (kickoffs/s287-r2 row 1): any recovery word on either stream breaks it.
+  const quietMenuBroken = (run: { stdout: string; stderr: string }) => /restart recovery|Recovery is not finished|could not be established/i.test(run.stdout + run.stderr);
+  const cachedDetail = (fixture: { run: (args: string[]) => { stdout: string } }) => {
+    let detail: string | undefined;
+    try {
+      detail = (((JSON.parse(fixture.run(['doctor', '--json']).stdout).library_checks ?? []) as { check: string; detail: string }[]).find((item) => item.check === 'restart.recovery')?.detail);
+    } catch { /* checked below */ }
+    check(typeof detail === 'string' && detail !== '', '1108: doctor --json reads and reports restart.recovery');
+    return detail ?? '';
+  };
   const { setBookManifestDirty } = await import('../../src/manifeststore.ts');
   const { migrationJournalPath } = await import('../../src/notebooklayout.ts');
   const f = rrFixture('s281-1108-');
@@ -6561,8 +6675,9 @@ async function section1108(): Promise<void> {
       ['the unfinished Library move', /Library move move-abc123-def456:.*library move --rollback move-abc123-def456 --preflight/],
       ['the move that died after promotion, with resume', /Library move move-abc123-aaa111: the move stopped \(aside\)\..*library move --resume move-abc123-aaa111 --user-confirmed/],
       ['the failed move whose destination is in place, with resume and the rollback preview', /Library move move-abc123-fff000: the move stopped \(phase-b-failed\)\..*library move --resume move-abc123-fff000 --user-confirmed.*library move --rollback move-abc123-fff000 --preflight/], ['the unsent letter', /Unsent letter d-fixture:.*Next step: deskpost postbox send/],
-      ['the checkpoint left asked', /Checkpoint for first, conversation .*Next step: check or cancel it from seat first/],
     ] as const) check(pattern.test(notice), `1108: the notice names ${what}: ${notice.slice(0, 2500)}`);
+    // A CHECKPOINT REQUEST IS NO RECOVERY FINDING (kickoffs/s287-r2 row 1): the fresh notice names none.
+    check(!/Checkpoint|checkpoint|conversation 3d4e5f60/.test(notice), '1108: the fresh report omits the checkpoint left asked: ' + notice.slice(0, 2500));
     same(planted.map((file) => (fs.existsSync(file) ? createHash('sha256').update(fs.readFileSync(file)).digest('hex') : 'absent')), before, '1108: nothing reported was repaired, sent, resumed or rewritten');
     check(f.stateOf()?.completed?.key?.endsWith('r9501') === true, '1108: a malformed move journal does not stop the pass from completing');
     const doctor = f.run(['doctor', '--json']);
@@ -6570,16 +6685,25 @@ async function section1108(): Promise<void> {
     try { doctorJson = JSON.parse(doctor.stdout); } catch { /* checked below */ }
     const row = ((doctorJson['library_checks'] ?? []) as { check: string; status: string; detail: string }[]).find((item) => item.check === 'restart.recovery');
     check(Object.keys(doctorJson).length > 0 && !doctor.stderr.includes('Deskpost restart recovery'), '1108: doctor --json stays parseable, and a later command is quiet');
-    check(row?.status === 'warn' && row.detail.includes('deskpost shelf rebuild handbook') && row.detail.includes('Seat first: archived'), '1108: doctor reports the same content in restart.recovery: ' + JSON.stringify(row));
+    check(row?.status === 'warn' && row.detail.includes('deskpost shelf rebuild handbook') && row.detail.includes('Seat first: archived') && !/checkpoint/i.test(row.detail), '1108: doctor reports the same content in restart.recovery, with no checkpoint: ' + JSON.stringify(row));
+    // A CACHED REPORT FROM BEFORE 1.7.12 that lists a checkpoint request: doctor reads it without that item.
+    const reportFile = join(f.instanceFolders()[0]!, fs.readdirSync(f.instanceFolders()[0]!).find((name) => fs.existsSync(join(f.instanceFolders()[0]!, name, 'report.json')))!, 'report.json');
+    const older = JSON.parse(fs.readFileSync(reportFile, 'utf8')) as { left: Record<string, unknown>[] };
+    check(older.left.length > 0 && !older.left.some((item) => item['kind'] === 'checkpoint'), '1108: the fresh report file holds no checkpoint item: ' + JSON.stringify(older.left).slice(0, 600));
+    older.left.push({ kind: 'checkpoint', name: 'first, conversation 3d4e5f60-7182-4a93-9b04-1c2d3e4f5061', detail: 'a save request was left asked before the restart.', remedy: 'check or cancel it from seat first' });
+    fs.writeFileSync(reportFile, JSON.stringify(older));
+    const cachedRow = ((JSON.parse(f.run(['doctor', '--json']).stdout || '{}').library_checks ?? []) as { check: string; detail: string }[]).find((item) => item.check === 'restart.recovery');
+    check(cachedRow !== undefined && cachedRow.detail.includes('deskpost shelf rebuild handbook') && !/checkpoint/i.test(cachedRow.detail), '1108: a cached report omits its checkpoint items and keeps the rest: ' + JSON.stringify(cachedRow));
     const noLibrary = f.run(['doctor', '--json'], { LIBRARY_WORKSPACE: '' }, null);
     const skipped = (((JSON.parse(noLibrary.stdout || '{}').program_checks ?? []) as { check: string; status: string }[]).concat((JSON.parse(noLibrary.stdout || '{}').library_checks ?? []) as { check: string; status: string }[])).find((item) => item.check === 'restart.recovery');
     check(skipped === undefined || skipped.status === 'skipped', '1108: a doctor without a Library invents no recovery result: ' + JSON.stringify(skipped));
-    // THE MENU KEEPS IT: plain lines and the scripted menu.
+    // THE MENU SHOWS ONLY THE MENU (kickoffs/s287-r2 row 1), with this populated report cached: plain lines and the scripted menu.
     const plainMenu = f.run(['menu']);
-    check(plainMenu.stdout.includes('Deskpost restart recovery') && plainMenu.stdout.includes('deskpost shelf rebuild handbook'), '1108: the plain menu shows the notice: ' + plainMenu.stdout.slice(0, 500));
+    check(!quietMenuBroken(plainMenu) && plainMenu.stdout.includes('Deskpost seats'), '1108: the plain menu stays quiet with a cached report: ' + plainMenu.stdout.slice(0, 500) + plainMenu.stderr.slice(0, 300));
     const script = join(f.root, 'answers.txt');
     fs.writeFileSync(script, 'q\n');
-    check(f.run(['menu', '--script', script, '--width', '200']).stdout.includes('Deskpost restart recovery'), '1108: the menu shows the notice');
+    const scripted = f.run(['menu', '--script', script, '--width', '200']);
+    check(!quietMenuBroken(scripted), '1108: the scripted menu stays quiet with a cached report: ' + scripted.stdout.slice(0, 500));
   } finally { f.dispose(); }
   // AN EMPTY ROSTER, EXPIRY AT THE NEXT BOOT OR 24 HOURS, AND THE SIGNED CLOCK-RESET EXCEPTION.
   const g = rrFixture('s281-1108b-');
@@ -6589,17 +6713,19 @@ async function section1108(): Promise<void> {
     const B = g.boot(9601);
     const script = join(g.root, 'answers.txt');
     fs.writeFileSync(script, 'q\n');
+    // THE FIRST COMMAND AFTER THE RESTART IS THE MENU: recovery completes, and neither stream carries a word of it.
     const first = g.run(['menu', '--script', script, '--width', '200']);
-    check(first.stdout.includes('Deskpost restart recovery') && first.stdout.includes('has no seats yet'), '1108: the empty roster shows the notice: ' + first.stdout.slice(0, 600));
+    check(!quietMenuBroken(first) && first.stdout.includes('has no seats yet') && g.stateOf()?.completed?.key?.endsWith('r9601') === true, '1108: the empty roster recovers quietly: ' + first.stdout.slice(0, 600) + first.stderr.slice(0, 300));
+    check(cachedDetail(g).includes('Dirty manifest'), '1108: the quiet pass still left its report for doctor: ' + cachedDetail(g));
     const plainLines = g.run(['menu']);
-    check(plainLines.stdout.includes('Deskpost restart recovery'), '1108: the plain empty roster shows it too');
+    check(!quietMenuBroken(plainLines), '1108: the plain empty roster stays quiet with a cached report');
     const statePath = join(g.instanceFolders()[0]!, 'state.json');
     const completed = JSON.parse(fs.readFileSync(statePath, 'utf8')).completed as { at: number; estimate: number };
     // The signed exception: a reboot whose clock lands within 30 seconds of the previous boot's start and before that
     // boot's completion is not noticed, and the old notice shows on.
     g.boot(9602, completed.estimate - 10_000);
     const missed = g.run(['menu']);
-    check(missed.stdout.includes('Deskpost restart recovery') && JSON.parse(fs.readFileSync(statePath, 'utf8')).completed.key.endsWith('r9601'), '1108: the signed exception keeps the previous notice');
+    check(!quietMenuBroken(missed) && cachedDetail(g).includes('Dirty manifest') && JSON.parse(fs.readFileSync(statePath, 'utf8')).completed.key.endsWith('r9601'), '1108: the signed exception keeps the previous report');
     // Even there it expires 24 hours after its pass completed.
     const aged = JSON.parse(fs.readFileSync(statePath, 'utf8'));
     aged.completed.at -= 24 * 3600_000 + 1000;
@@ -6608,14 +6734,14 @@ async function section1108(): Promise<void> {
     g.config.events = null;
     g.save();
     const expired = g.run(['menu']);
-    check(!expired.stdout.includes('Dirty manifest'), '1108: after 24 hours the old notice is gone: ' + expired.stdout.slice(0, 400));
+    check(!quietMenuBroken(expired) && !cachedDetail(g).includes('Dirty manifest'), '1108: after 24 hours the old report is gone: ' + cachedDetail(g));
     // The next boot with nothing to report: the old notice expires, and nothing new is shown.
     fs.rmSync(marker, { force: true });
     g.ageObserved();
     g.boot(9603, B + 600_000);
     g.run(['seat', 'status', '--json']);
     const next = g.run(['menu']);
-    check(!next.stdout.includes('Deskpost restart recovery') && JSON.parse(fs.readFileSync(statePath, 'utf8')).completed.key.endsWith('r9603'), '1108: the next boot ends the old notice: ' + next.stdout.slice(0, 300));
+    check(!quietMenuBroken(next) && !cachedDetail(g).includes('Dirty manifest') && JSON.parse(fs.readFileSync(statePath, 'utf8')).completed.key.endsWith('r9603'), '1108: the next boot ends the old report: ' + cachedDetail(g));
     // A boot that cannot be proven, and a barrier, each say why recovery did not complete.
     g.config.events = null;
     g.boot(9604, B + 1_200_000);
@@ -6625,7 +6751,7 @@ async function section1108(): Promise<void> {
     g.ageObserved();
     equal(g.run(['seat', 'status', '--json']).stderr, '', '1108: the ordinary retry is quiet');
     const silentMenu = g.run(['menu']);
-    check(silentMenu.stdout.includes('could not be established') && silentMenu.stdout.includes('keeps checking'), '1108: the menu still explains a silent boot-proof failure');
+    check(!quietMenuBroken(silentMenu), '1108: the menu stays quiet about a boot-proof failure: ' + silentMenu.stdout.slice(0, 400));
     const silentDoctor = g.run(['doctor', '--json']);
     const cachedFailure = ((JSON.parse(silentDoctor.stdout || '{}').library_checks ?? []) as { check: string; detail: string }[])
       .find(item => item.check === 'restart.recovery');
@@ -6746,6 +6872,16 @@ async function checkAttempts(section: number): Promise<void> {
           ':00:00Z\nreview: pending\nfrom_seat: b-one\n---\n\n# ' + title + '\n');
       };
       note('reports', 'late report', 15);
+      // A GENUINELY INTERRUPTED ATTEMPT (kickoffs/s287-r2 row 2): needs-you, kickoff status and the dashboard each name it
+      // with its restart explanation.
+      {
+        const needs = read(['needs-you']).stdout;
+        const status = JSON.stringify(JSON.parse(read([...commands[1]!, '--json']).stdout));
+        const dashboard = JSON.stringify(JSON.parse(read([...commands[2]!, '--json']).stdout).report.builders);
+        for (const [name, text] of [['needs-you', needs], ['kickoff status', status], ['dashboard', dashboard]] as const) {
+          check(text.includes(page) && text.includes('interrupted by the restart at ' + boot), '1110: ' + name + ' names the interrupted attempt and its restart: ' + text.slice(0, 500));
+        }
+      }
       const results: string[] = [];
       for (const unit of ['k1', 'k2']) {
         const done = unit === 'k1' ? second : 'notes/2026-11-30-k2-a1';
@@ -6758,16 +6894,29 @@ async function checkAttempts(section: number): Promise<void> {
           const status = JSON.parse(read([...commands[1]!, '--json']).stdout);
           const dashboard = JSON.parse(read([...commands[2]!, '--json']).stdout).report;
           const request = JSON.parse(read(['meanwhile', 'prepare', '--seat', 'viewer', '--json']).stdout).request;
-          const checks = [needs.includes(unit + ', handed back (Outcome: pushed)') === pending, needs.includes(page) && needs.includes('interrupted')
-            && !needs.includes(closed) && (!pending || needs.includes('1 more queued')),
+          // THE LATER YES REPLACED k1-a1, on k1 itself and on k2, another Kickoff (kickoffs/s287-r2 row 2): no view says it
+          // was interrupted or names a restart for it.
+          const checks = [needs.includes(unit + ', handed back (Outcome: pushed)') === pending, !needs.includes(page) && !needs.includes('interrupted')
+            && !needs.includes('by the restart') && !needs.includes(closed) && (!pending || needs.includes('1 more queued')),
             ...[status, dashboard.builders].map(rows => {
               const row = rows.find((r: { seat: string }) => r.seat === 'b-one');
-              return row.state === 'handed back' && row.attempt_page === done && row.details.length === 1 &&
-                row.details[0].page === page && row.details[0].superseded && !row.details[0].guidance;
+              const text = JSON.stringify(row);
+              return row.state === 'handed back' && row.attempt_page === done && row.details.length === 0 &&
+                !text.includes(page) && !text.includes('interrupted') && !text.includes('restart');
             }), request.includes('Review b-one\u2019s handback'), request.includes('Reports filed after the handback letter: late report')];
           if (!checks.every(Boolean)) results.push(unit + ' pending=' + pending + ' ' + checks.join(','));
         }
         if (unit === 'k2') {
+          // k1 STILL PENDING, ITS ONLY ATTEMPT REPLACED BY k2's (kickoffs/s287-r2 row 2): kickoff status and the dashboard read
+          // k1 as posted, and neither the JSON nor the dashboard's text says interrupted.
+          f.section('one', 'Next', '- [ ] Run k1: posted');
+          for (const [name, rows] of [['kickoff status', JSON.parse(read([...commands[1]!, '--json']).stdout)], ['dashboard', JSON.parse(read([...commands[2]!, '--json']).stdout).report.builders]] as const) {
+            const row = rows.find((r: { seat: string }) => r.seat === 'b-one');
+            const text = JSON.stringify(row);
+            check(row.current === 'k1' && row.state === 'posted' && !text.includes('interrupted') && !text.includes(page), '1110: ' + name + ' reads replaced k1 as posted: ' + text.slice(0, 500));
+          }
+          const shown = read(commands[2]!).stdout;
+          check(!shown.includes('interrupted') && !shown.includes('by the restart'), '1110: the dashboard text says no interruption for replaced k1: ' + shown.slice(0, 500));
           f.section('one', 'Next', '');
           f.write('desk', 'notes/2026-12-02-k2-review', '# Review');
           const reviewed = JSON.parse(read(['meanwhile', 'prepare', '--seat', 'viewer', '--json']).stdout);
@@ -6784,6 +6933,51 @@ async function checkAttempts(section: number): Promise<void> {
       }
       equal(results.join(' | '), '', '1110: successor, interruption, status, dashboard, review, late Report');
       f.section('one', 'Next', '');
+      // AN ASK A LATER DECISION ANSWERED (kickoffs/s290 row 1). Copied from projects/deskpost-desk's root at 2026-12-20: its
+      // ## Now ask 2026-12-12-a and ## Next ask 2026-12-12-c word for word, and a ## Decisions entry in that root's form
+      // (`**Decision <date>: ...** (Eric: "...")` and its [[...]] record), naming the tag as rule-upkeep rule 7 writes it.
+      {
+        const root = f.hubFile('desk', '_project');
+        if (!/^## Decisions$/m.test(fs.readFileSync(root, 'utf8'))) fs.appendFileSync(root, '\n## Decisions\n\n');
+        const merge = '- [ ] Eric: should \x60master\x60\'s merge rule let only \x60deskpost-lander\x60 merge (stage 3b; the lander and its autobuild have run since 2026-11-18)? (ask 2026-12-12-a) Full text: [[projects/deskpost-desk/notes/2026-11-18-h5-sort]], Now.';
+        const w2 = '- [ ] Eric: run w2, the recreate test (about an hour of yours), or drop it? (ask 2026-12-12-c) Full text: [[projects/deskpost-desk/notes/2026-11-18-h5-sort]], Next.';
+        const decision = (day: string) => '- **Decision ' + day + ': only \x60deskpost-lander\x60 merges to \x60master\x60 (stage 3b); answers ask 2026-12-12-a** (Eric: "yes"). [[projects/deskpost-desk/notes/' + day + '-decision-only-the-lander-merges]]';
+        f.section('desk', 'Now', merge);
+        f.section('desk', 'Next', w2);
+        const shown = () => {
+          const text = read(['needs-you']).stdout;
+          const answers = (JSON.parse(read(['needs-you', '--json']).stdout).sections as { key: string; items: { text: string }[] }[]).find(s => s.key === 'answers')!.items.map(item => item.text).join('\n');
+          const count = JSON.parse(read([...commands[2]!, '--json']).stdout).report.needs_you.count as number;
+          return { merge: text.includes('merge rule let only') && answers.includes('merge rule let only'), w2: text.includes('run w2, the recreate test') && answers.includes('run w2, the recreate test'),
+            hidden: !text.includes('merge rule let only') && !answers.includes('merge rule let only'), count };
+        };
+        f.section('desk', 'Decisions', '');
+        const open = shown();
+        check(open.merge && open.w2, '1110: both asks wait on Eric with no Decision: ' + JSON.stringify(open));
+        f.section('desk', 'Decisions', decision('2026-12-20'));
+        const answered = shown();
+        check(answered.hidden && answered.w2, '1110: the answered ask leaves Eric\'s list, the unanswered one stays: ' + JSON.stringify(answered));
+        equal(answered.count, open.count - 1, '1110: the answered ask leaves Eric\'s count, the unanswered one stays counted');
+        f.section('desk', 'Decisions', decision('2026-12-08'));
+        const earlier = shown();
+        check(earlier.merge && earlier.w2, '1110: a Decision older than the ask leaves it waiting on Eric: ' + JSON.stringify(earlier));
+        equal(earlier.count, open.count, '1110: a Decision older than the ask leaves it counted');
+        // NO DATE OF ITS OWN, OR A LONGER TAG, ANSWERS NOTHING: the tag's date is not the entry's, and a tag is matched whole.
+        for (const [entry, why] of [['- Merge rule settled; answers ask 2026-12-12-a. [[projects/deskpost-desk/notes/merge-rule]]', 'an undated Decision'],
+          ['- **Decision 2026-12-20: merge rule** answers ask 2026-12-12-a-extra. [[projects/deskpost-desk/notes/2026-12-20-merge-rule]]', 'a Decision naming a longer tag'],
+          ['- **Decision 2026-12-20: merge rule** answers ask 2026-12-12-a.extra [[projects/deskpost-desk/notes/2026-12-20-merge-rule]]', 'a Decision naming a tag run on past a full stop'],
+          ['- **Decision 2026-12-20: merge rule** answers ask 2026-12-12-a.-extra [[projects/deskpost-desk/notes/2026-12-20-merge-rule]]', 'a Decision naming a tag run on past a full stop and a hyphen'],
+          ['- Merge rule: answers ask 2026-12-12-c-2026-12-20 and answers ask 2026-12-12-a. [[projects/deskpost-desk/notes/merge-rule]]', 'an undated Decision whose other tag holds a date']] as const) {
+          f.section('desk', 'Decisions', entry);
+          const kept = shown();
+          check(kept.merge && kept.w2 && kept.count === open.count, '1110: ' + why + ' leaves the ask waiting on Eric and counted: ' + JSON.stringify(kept));
+        }
+        // A TAG ENDING ITS SENTENCE, RIGHT BEFORE THE DATED RECORD, STILL ANSWERS: the record's date is the entry's own.
+        f.section('desk', 'Decisions', '- Merge rule settled (answers ask 2026-12-12-a).[[projects/deskpost-desk/notes/2026-12-20-merge-rule]]');
+        const linked = shown();
+        check(linked.hidden && linked.w2 && linked.count === open.count - 1, '1110: a tag ending its sentence before the dated record answers the ask: ' + JSON.stringify(linked));
+        f.section('desk', 'Now', ''); f.section('desk', 'Next', ''); f.section('desk', 'Decisions', '');
+      }
     }
     if (section === 1109 || section === 1111) {
       f.section('one', 'Next', '');
@@ -6827,8 +7021,46 @@ async function checkAttempts(section: number): Promise<void> {
       for (const word of ['pushed', 'published', 'parked', 'stopped', 'done', '', 'invalid', '???', 'missing']) {
         f.write('one', page, started + '\n## Handback\n' + (word === 'missing' ? '' : 'Outcome: ' + word));
         const result = items();
-        check(['', 'invalid', '???', 'missing'].includes(word) ? result.includes(page) && result.includes('malformed Handback') && !result.includes('Run k1')
+        check(['', 'invalid', '???'].includes(word) ? result.includes(page) && result.includes('malformed Handback') && !result.includes('Run k1')
+          : word === 'missing' ? result.includes(page) && result.includes('an empty Handback') && !result.includes('Run k1')
           : result.includes('handed back (Outcome: ' + word + ')'), '1109: outcome ' + word + ': ' + result);
+      }
+      // THE OUTCOMES OLDER HANDBACKS USED (kickoffs/s287-r2 row 2), each Handback's opening copied from its real page on
+      // 1.7.11 (deskpost-codex-dev and deskpost-dev notes, 2026-10-11 to 2026-12-11), and what each reads as.
+      const legacy: [string, string, string][] = [
+        ['c24-a1', 'Outcome: built\nRan: kickoffs/c24 r1, sha256 4e06a8b3214ce22b120402d7a196b998f6571b87589a9424d9e8427be6346d79; attempt notes/2026-10-15-c24-a1\n\n### Result and preservation', 'built'],
+        ['c30-a1', 'Outcome: measured\nRan: kickoffs/c30, sha256 a950fd26e7d0bb5f396bf50eff16704d6f405bffe7deb634066fc34bfc2e5f6f; attempt notes/2026-10-16-c30-a1\n\ndrop\n\nState: completed. 6 gate measurements recorded; no source edit, generated-file edit, commit, merge or push.', 'measured'],
+        ['c39-a1', 'Outcome: stopped\nRan: kickoffs/c39 r1, sha256 539f245c13b187f2e6f5c549bb2e4cbdc6011a0a83c17dc3b77db7b6f50a2d34; attempt notes/2026-10-18-c39-a1\n\n### State and proof', 'stopped'],
+        ['c39-a2', 'Outcome: committed\nRan: kickoffs/c39-r2 r2, sha256 9425405f3c7528082102c6046bcc233c6ac065794db23383664a841d0995e0ff; attempt notes/2026-10-18-c39-a2\n\n### State and proof', 'committed'],
+        ['c3-a1', '- State: completed; source unit and proofs complete, disposable-fixture cleanup parked by automatic approval review.\n- Role: builder only. No merge, push, rebase, tag, release or protected-branch change.\n- Branch: \x60codex/c3\x60.', 'completed'],
+        ['k2-a1', '- State: completed.\n- Branch: \x60codex/k2\x60; base \x60c289a2cb1a8dcd576fb136a4261e9c8f41647bbd\x60; tip \x6005c653d5b2c326bb7ce3e4542b4503aea65171e7\x60.', 'completed'],
+        ['s120-a1', 'Outcome: pushed\nRan: kickoffs/s120 r1, sha256 92ae23b00aa309b58f3cdbf421c8843b41c7109bde74f74b7c5daff88f612826; attempt notes/2026-10-15-s120-a1\n\nState: completed. All eleven rows (0-10) shipped and **pushed**.', 'pushed'],
+        ['c202-a1', 'Outcome: pull request open.\nProof verdict: matched.', 'pull request open'],
+        ['c251-a1', 'Outcome: pull request open\nRan: kickoffs/c251 r1, sha256 297b870c28a103a7a7fa6ae544ea3abc157b5c13b062260fbda68fb2b5fcad28; attempt notes/2026-12-11-c251-a1', 'pull request open'],
+        ['s205-r5-a1', 'Outcome: landed\nRan: kickoffs/s205-r5 r5, sha256 \x60b22df9eac546a66941f96d5a0c349dbfc76bb1ec2fbf0e8f54553bf27fd576f9\x60; attempt [[projects/deskpost-dev/notes/2026-11-11-s205-r5-a1]]', 'landed'],
+        ['s201-a1', 'Outcome: **parked at \x6015fe978\x60** (2026-11-09 7:01 AM PST), on deskpost-lead\'s letter. Resumes as s201-r2.', 'parked'],
+        ['s199-r2-a1', 'Outcome: **pushed \x60cab9e00\x60** (2026-11-08 1:05 PM PST). Range \x600f7f2d2..cab9e00\x60 (two commits over c129).', 'pushed'],
+        ['w1-int-a1', '- Outcome: **published**, \x60master\x60 = \x601f4277b7ba9dff9cbfd52f78d98327b8488776d1\x60, written 2026-11-08 9:31 AM PST.\n- One commit, \x60w1-r2 row 1: note the first cross-office unit\x60.', 'published'],
+        ['c2-a1', 'Implementation delivered; acceptance has one parked defect. Branch codex/c2 is ready for deskpost-dev review, not a claim of an entirely green quick-gate tip proof.\n\nBase: 699aae97311f38c6e952ac5fe736c9926aa1b1aa. Tip: c9ccdb3dbd474ce7462e19d3b58b8048247f8ced.', 'written in prose'],
+      ];
+      for (const [real, body, reads] of legacy) {
+        f.write('one', page, started + '\n## Handback\n\n' + body + '\n');
+        const result = items();
+        check(result.includes('handed back (Outcome: ' + reads + ')') && !result.includes('malformed') && !result.includes('interrupted'), '1109: ' + real + ' reads handed back (' + reads + '): ' + result);
+      }
+      // A State that is not a completion, and an Outcome word no Handback used, stay unknown.
+      for (const body of ['- State: started.', 'Outcome: **maybe**', '- Outcome: soon', 'Ran: kickoffs/k1 r1, sha256 ' + 'a'.repeat(64) + '; attempt ' + page]) {
+        f.write('one', page, started + '\n## Handback\n\n' + body + '\n');
+        const result = items();
+        check(result.includes(page) && result.includes('malformed Handback') && !result.includes('handed back'), '1109: ' + body + ' stays unknown: ' + result);
+      }
+      // HEADINGS ARE NO HANDBACK (kickoffs/s287-r3 row 1, library-auditor's second read of pull request 281 at 6e86fbb7): a
+      // Handback holding only a lower heading is empty, and a top-level heading ends the section, so an Outcome under it
+      // is never credited to the empty Handback before it.
+      for (const [name, rest] of [['only ### Needs you', '### Needs you\n'], ['empty, then # Next with Outcome: pushed', '\n# Next\n\nOutcome: pushed\n']]) {
+        f.write('one', page, started + '\n## Handback\n' + rest);
+        const result = items();
+        check(result.includes(page) && result.includes('an empty Handback') && !result.includes('handed back') && !result.includes('Run k1'), '1109: a Handback ' + name + ' reads empty: ' + result);
       }
       const held = enterSeatClaim(join(f.workspace, '.claude'), 'b-one');
       try {
@@ -6836,11 +7068,14 @@ async function checkAttempts(section: number): Promise<void> {
         for (const [body, supersedes] of [[later, true], [run('2026-12-01T12:00Z'), false], [run('bad'), false],
           [run('2026-12-02T12:00Z', 'other'), false], ['## Rows\n' + later.split('## Run')[1], false], ['## Run\n', false]] as const) {
           f.write('one', second, body);
-          equal(items().split('\n').some(line => line.includes(page) && line.includes('interrupted')), supersedes, '1109: only a strictly later yes on this seat supersedes');
+          // A REPLACED ATTEMPT IS NOT LISTED (kickoffs/s287-r2 row 2); one no later yes replaced may be running.
+          equal(items().split('\n').some(line => line.includes(page)), !supersedes, '1109: only a strictly later yes on this seat supersedes');
         }
         f.write('one', second, '# Draft');
         f.write('one', 'notes/2026-11-29-k2-a1', run('2026-12-01T13:30Z', 'b-one', 'k2'));
-        check(items().includes('interrupted') && items().includes('may be running'), '1109: another unit on this seat');
+        // k1's pointer is still pending and its only attempt was replaced: k1 reads as posted, never interrupted or restarted.
+        check(items().includes('k1, waiting for you to start the seat and say yes') && !items().includes(page) && !items().includes('interrupted')
+          && !items().includes('restart') && items().includes('may be running'), '1109: a later yes on another unit on this seat replaces the attempt: ' + items());
         f.write('one', 'notes/2026-11-29-k2-a1', '# Draft');
       } finally { exitSeatClaim(held); }
       let at: number | null = Date.parse(boot);
@@ -6878,9 +7113,9 @@ async function checkAttempts(section: number): Promise<void> {
       claim('held');
       views([page, 'may be running'], [...none, second]);
       f.write('one', second, later);
-      views([page, second, restart, 'may be running'], none);
+      views([second, 'may be running'], [...none, page, restart]);
       f.section('one', 'Next', queued);
-      views([page, second, restart, 'may be running'], none);
+      views([second, 'may be running'], [...none, page, restart]);
       f.open('viewer', ['desk']);
       for (const args of commands.slice(1)) {
         const result = read([...args, '--json']);
@@ -6896,10 +7131,11 @@ async function checkAttempts(section: number): Promise<void> {
     probe.save();
     fs.writeFileSync(binding, JSON.stringify({ state: 'committed', agent_pid: 4242, agent_start_utc: boot }));
     claim('orphaned');
-    views([page, 'unknown', 'earlier terminal is still open'], [...none, 'interrupted']);
+    // The later attempt carries the seat's state; the one it replaced is not listed (kickoffs/s287-r2 row 2).
+    views([second, 'unknown', 'earlier terminal is still open'], [...none, 'interrupted', page]);
     fs.writeFileSync(binding, '{}');
     claim('unknown');
-    views([page, 'unknown', 'earlier terminal is still open', 'binding.json'], [...none, 'interrupted']);
+    views([second, 'unknown', 'earlier terminal is still open', 'binding.json'], [...none, 'interrupted', page]);
     check(read(['desk', '--seat', 'b-one']).exit !== 0, 'own Desk refuses malformed binding');
     fs.unlinkSync(binding);
     f.write('one', second, '# Draft');

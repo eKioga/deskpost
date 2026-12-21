@@ -657,8 +657,7 @@ async function main(argv: string[]): Promise<number> {
         const openId = parsed.options.get('open');
         if (openId !== undefined) {
           if (file || !openId.trim()) {
-            process.stderr.write(`usage: ${VERBS.kickoff!.usage.split('; ')[1]}\n`);
-            return 2;
+            refuse(`usage: ${VERBS.kickoff!.usage.split('; ')[1]}`, 2);
           }
           let verdict: ReturnType<typeof openVerdict> & { hub: string };
           try {
@@ -1189,8 +1188,12 @@ if (invokedDirectly) {
   // before the write ledger, the first thing that can resolve a Library.
   {
     const typed = process.argv.slice(2);
-    if ((typed[0] === '--workspace' ? typed[2] : typed[0]) === 'hook') process.env[HOOK_ORIGIN_VARIABLE] = '1';
-    enableRestartRecovery();
+    const verb = typed[0] === '--workspace' ? typed[2] : typed[0];
+    if (verb === 'hook') process.env[HOOK_ORIGIN_VARIABLE] = '1';
+    // THE MAIN MENU SHOWS ONLY THE MENU (kickoffs/s287-r2 row 1): the pass runs there too, and prints nothing. The menu is
+    // bare `deskpost`, `deskpost menu`, and the install's welcome (`setup --welcome`), which leads into it.
+    const menu = verb === undefined || verb === 'menu' || (verb === 'setup' && typed.includes('--welcome'));
+    enableRestartRecovery({ notice: !menu });
   }
   // A CUT COMMAND LINE STARTS NO LEDGER ENTRY: `main` refuses it before anything else (kickoffs/s246-r2 row 1).
   writeLedger = inlineCutWriteRefusal(process.argv.slice(2)) === null ? startWriteLedger(process.argv.slice(2)) : null;

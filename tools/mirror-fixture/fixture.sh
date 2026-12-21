@@ -60,7 +60,14 @@ PY
   git push -q "$D/src.git" "$c:refs/releases/$1"
 }
 tag_commit() {     # $1 tag -- a new commit on main, tagged
-  echo "$1" > VERSION; git add VERSION; git commit -q -m "version $1"
+  version="${1#v}"
+  mkdir -p docs
+  {
+    printf '## Released\n\n### %s-extra: another version\n\nThis is a different version.\n\n' "$version"
+    printf '### %s: Fixture release\n\n- Keeps **formatting** and "quotes".\n  An indented line.  \n\n' "$version"
+    printf '#### Detail\n\nNested heading and text.\n\n### 0.0.1: Earlier release\n\nEarlier notes stay out.\n'
+  } > docs/roadmap.md
+  echo "$1" > VERSION; git add VERSION docs/roadmap.md; git commit -q -m "version $1"
   git tag -a "$1" -m "$1"; git push -q "$D/src.git" main "refs/tags/$1"
   git rev-parse "$1^{commit}"
 }
@@ -81,11 +88,29 @@ check '[ "$slug" = eKioga/deskpost ]' "https://github.com/eKioga/deskpost.git ->
 
 echo "1. a clean release is published as a GitHub release, and its ref is not forwarded"
 T1="$(tag_commit v0.2.0)"; make_release v0.2.0 "$T1" 0 ''
+printf '### 0.2.0: Untagged notes\n\nThis main-branch text must stay out.\n' > docs/roadmap.md
+git add docs/roadmap.md; git commit -q -m 'change roadmap after the tag'; git push -q "$D/src.git" main
 run_job new; e=$?
 check '[ $e -eq 0 ]' "the job passed (exit $e)"
 check 'dst_refs | grep -qx refs/tags/v0.2.0 && dst_refs | grep -qx refs/heads/main' 'main and the tag reached the public side'
 check '! dst_refs | grep -q refs/releases/' 'no refs/releases ref reached the public side'
 check 'grep -q "\"draft\": false" "$D/stub/requests.log" && grep -q "\"prerelease\": false" "$D/stub/requests.log" && grep -q "\"tag_name\": \"v0.2.0\"" "$D/stub/requests.log"' 'release v0.2.0 was created, not draft, not prerelease'
+if python3 - "$D/stub/requests.log" <<'PY'
+import json, sys
+
+with open(sys.argv[1], encoding='utf-8') as log:
+    created = [json.loads(line.removeprefix('CREATED ')) for line in log if line.startswith('CREATED ')]
+release, = (entry for entry in created if entry['tag_name'] == 'v0.2.0')
+guidance, section = release['body'].split('\n\n', 1)
+assert 'Check an archive against SHA256SUMS; install.ps1 does.' in guidance, guidance
+assert section == ('### 0.2.0: Fixture release\n\n- Keeps **formatting** and "quotes".\n'
+                   '  An indented line.  \n\n#### Detail\n\nNested heading and text.\n\n'), repr(section)
+PY
+then
+  ok 'release body keeps the exact tagged roadmap section and checksum guidance'
+else
+  bad 'release body lost the tagged roadmap section or checksum guidance'
+fi
 same=1; for f in "$D/rel-v0.2.0"/*; do cmp -s "$f" "$D/stub/uploads/v0.2.0__$(basename "$f")" || same=0; done
 check '[ $same -eq 1 ] && [ "$(ls "$D/stub/uploads" | wc -l)" -eq 4 ]' 'all four assets uploaded byte for byte'
 

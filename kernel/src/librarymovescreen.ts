@@ -8,7 +8,7 @@ import { cleanupPlanId, moveBlockerText } from './librarymove.ts';
 export interface MoveReply { refusal: string | null; value: any; humanText?: string; exitCode?: number; uninspectable?: number }
 export interface MoveEngine { check(selected?: string[]): Promise<MoveReply>; apply(planId: string, control: MoveControl, selected?: string[]): Promise<MoveReply> }
 export type MovePhase = 'checking' | 'waiting' | 'ready' | 'moving' | 'done' | 'refused';
-export interface MoveView { phase: MovePhase; value?: any; refusal?: string | null; progress?: { phase: string; file?: string; bytes?: number }; notice?: string; cleared?: string[] }
+export interface MoveView { phase: MovePhase; value?: any; refusal?: string | null; progress?: { phase: string; file?: string; bytes?: number }; notice?: string; cleared?: string[]; activity?: { tick: number; seconds: number } }
 
 const wrapMove = (text: string, width = 56): string[] => text.split('\n').flatMap(line => {
   const rows: string[] = [];
@@ -59,7 +59,10 @@ export function moveScreenModel(view: MoveView): ScreenModel {
       after: value.aside || value.retained ? [...wrapMove('The old copy is kept at ' + (value.aside ?? value.retained)), 'Once all is well:', 'deskpost library move --clean-up'] : [], esc: 'quit' };
   }
   if (view.phase === 'refused') return { title: 'The Library could not be moved.', before: [...before, ...wrapMove(moveWords(view.refusal ?? 'Check the listed paths and run the preview again.'))], items: [], esc: 'quit' };
-  return { title: 'Checking the Library', before, items: [], esc: 'quit' };
+  // A CHECK STILL RUNNING SAYS SO (kickoffs/s290 row 2): the line changes on every refresh while it waits, and comes first,
+  // so long paths on a short terminal never clip it.
+  const activity = view.activity ? ['Still checking' + '.'.repeat(view.activity.tick % 3 + 1) + (view.activity.seconds ? ` ${view.activity.seconds} ${view.activity.seconds === 1 ? 'second' : 'seconds'} so far` : '')] : [];
+  return { title: 'Checking the Library', before: [...activity, ...(view.notice ? wrapMove(view.notice) : []), ...before], items: [], esc: 'quit' };
 }
 function moveDrawing(view: MoveView, state: ScreenState, colour: boolean): string[] {
   const lines = drawScreen(state, colour).lines.map(line => {
@@ -111,7 +114,8 @@ export class MoveSession {
     if (plainRequired(width, height) || (!this.options.terminal && (!process.stdin.isTTY || !process.stdout.isTTY || typeof terminal.input.setRawMode !== 'function'))) return this.engine.check();
     const restoreConsoleModes = this.options.terminal ? undefined : preserveConsoleModes();
     const originalRaw = terminal.input.isRaw ?? false, decode = screenDecoder(), utf8 = new StringDecoder('utf8');
-    let view: MoveView = { phase: 'checking' }, state: ScreenState = screenState(moveScreenModel(view), width, height);
+    let checkingSince = Date.now();
+    let view: MoveView = { phase: 'checking', activity: { tick: 0, seconds: 0 } }, state: ScreenState = screenState(moveScreenModel(view), width, height);
     let busy = false, settled = false, cancelled = false, promoted = false, restored = false;
     let receiptReply: MoveReply | undefined;
     const selectedCopies = new Set<string>(); let typedDelete = false;
@@ -160,6 +164,8 @@ export class MoveSession {
       busy = true;
       try {
         const confirmed = view.value?.plan_id;
+        checkingSince = Date.now();
+        view = { phase: 'checking', value: view.value, notice: view.value?.cleanup ? 'Checking each copy again before deleting it.' : 'Checking again before moving.', activity: { tick: 0, seconds: 0 } }; paint();
         const latest = await this.engine.check([...selectedCopies]);
         if (cancelled) { finish({ refusal: null, value: { state: 'cancelled', written: false }, exitCode: 130 }); return; }
         if (latest.refusal || !latest.value?.ready || latest.value.plan_id !== confirmed) {
@@ -230,7 +236,10 @@ export class MoveSession {
       terminal.input.setRawMode(true); terminal.input.resume(); terminal.output.write(terminalStart);
       return await new Promise<MoveReply>((resolve, reject) => {
         resolveRun = resolve; rejectRun = reject;
-        refreshTimer = setInterval(() => { if (view.phase === 'waiting') void refresh().catch(rejectRun); }, this.options.refreshMilliseconds ?? 1000);
+        refreshTimer = setInterval(() => {
+          if (view.phase === 'waiting') void refresh().catch(rejectRun);
+          else if (view.phase === 'checking' && view.activity) { view.activity = { tick: view.activity.tick + 1, seconds: Math.floor((Date.now() - checkingSince) / 1000) }; paint(); }
+        }, this.options.refreshMilliseconds ?? 1000);
         paint(); void refresh().catch(rejectRun);
       });
     } finally { restore(); }

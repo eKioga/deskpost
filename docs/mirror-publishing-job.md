@@ -109,8 +109,8 @@ Each run:
    the maintainer can see exactly what was caught. That issue is private and may name anything.
 8. **Publishes a sanitised attestation**, and nothing else, to the public side.
 
-The GitHub release body should carry the matching version section from `docs/roadmap.md`.
-The job currently publishes a fixed message about the scanned tag and checksums.
+The GitHub release body keeps the scanned-tag message and checksum guidance. When the tagged
+`docs/roadmap.md` has a section for that exact version, the job appends the section verbatim.
 
 ## The attestation, and why the failure case says so little
 
@@ -524,7 +524,22 @@ publish_release() {
   tag="$1"; files="$WORK/rel/$tag/files"
   code="$(gh_api -o "$WORK/release.json" -w '%{http_code}' "$GITHUB_API/repos/$SLUG/releases/tags/$tag")" || code=000
   if [ "$code" = 404 ]; then
-    body="$(python3 -c 'import json,sys; t=sys.argv[1]; print(json.dumps({"tag_name": t, "name": "Deskpost " + t, "body": "Built from the tag " + t + " and published by the mirror job after the scan that published the tag. Check an archive against SHA256SUMS; install.ps1 does.", "draft": False, "prerelease": "-" in t}))' "$tag")"
+    body="$(python3 - "$tag" <<'PY'
+import json, re, subprocess, sys
+
+tag = sys.argv[1]
+ref = 'refs/tags/' + tag
+body = ('Built from the tag ' + tag + ' and published by the mirror job after the scan that published the tag. '
+        'Check an archive against SHA256SUMS; install.ps1 does.')
+if subprocess.check_output(['git', 'ls-tree', '--name-only', ref, '--', 'docs/roadmap.md']):
+    roadmap = subprocess.check_output(['git', 'show', ref + ':docs/roadmap.md']).decode('utf-8')
+    heading = r'^### ' + re.escape(tag[1:]) + r'(?=[: \t\r\n]|$)'
+    section = re.search(heading + r'.*?(?=^#{1,3}(?:[ \t]|$)|\Z)', roadmap, re.M | re.S)
+    if section:
+        body += '\n\n' + section[0]
+print(json.dumps({'tag_name': tag, 'name': 'Deskpost ' + tag, 'body': body, 'draft': False, 'prerelease': '-' in tag}))
+PY
+    )" || return 1
     code="$(gh_api -o "$WORK/release.json" -w '%{http_code}' -X POST -d "$body" "$GITHUB_API/repos/$SLUG/releases")" || code=000
     [ "$code" = 201 ] || { echo "FATAL: creating release $tag answered $code: $(head -c 300 "$WORK/release.json" 2>/dev/null)"; return 1; }
   elif [ "$code" != 200 ]; then

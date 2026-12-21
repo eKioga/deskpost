@@ -111,18 +111,19 @@ async function main(argv: string[]): Promise<number> {
     try { train = { record: JSON.parse(fs.readFileSync(trainFile, 'utf8')) }; }
     catch (error) { unreadable = `cannot read train register '${trainFile}': ${(error as Error).message}`; }
   }
-  // Only this source tool passes the section claims (kickoffs/s194 spare S1): the installed check's verdict is unchanged.
+  // The source checker supplies checkout facts. The installed check can still check the form without them.
   let covers: Record<string, string[]> | undefined;
   let newPathMapped: ((file: string) => boolean) | undefined;
+  let select: typeof import('./section-select.mts') | undefined;
   // With each lane's claim file (kickoffs/s210 row 3), merged as the commit check merges them.
   try {
-    const select = await import(pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), 'section-select.mts')).href) as typeof import('./section-select.mts');
+    const selector = select = await import(pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), 'section-select.mts')).href) as typeof import('./section-select.mts');
     const repo = path.join(adrFolder, '..', '..');
     const {spawnSync} = await import('node:child_process');
     const mergeBase = spawnSync('git', ['-C', repo, 'merge-base', 'HEAD', 'origin/master'], {encoding: 'utf8', windowsHide: true});
     const head = spawnSync('git', ['-C', repo, 'rev-parse', 'HEAD'], {encoding: 'utf8', windowsHide: true});
     const base = mergeBase.status === 0 && head.status === 0 && mergeBase.stdout.trim() !== head.stdout.trim() ? mergeBase.stdout.trim() : null;
-    covers = select.mergeCovers(select.coversFiles(name => {
+    covers = selector.mergeCovers(selector.coversFiles(name => {
       if (base !== null) {
         const shown = spawnSync('git', ['-C', repo, 'show', `${base}:${name}`], {encoding: 'utf8', windowsHide: true});
         return shown.status === 0 ? shown.stdout : null;
@@ -130,9 +131,9 @@ async function main(argv: string[]): Promise<number> {
       return fs.existsSync(path.join(repo, name)) ? fs.readFileSync(path.join(repo, name), 'utf8') : null;
     })).sections;
     newPathMapped = file => {
-      if (fs.existsSync(path.join(repo, file)) || select.pathChecks([file]).length) return true;
+      if (fs.existsSync(path.join(repo, file)) || selector.pathChecks([file]).length) return true;
       // Mapped documents and section-only rules can have no named checks. The selector distinguishes them from absence.
-      try { select.selectSections({ changed: [file], selftestHunks: [], selftestText: '', covers: { schema: 1, about: '', sections: covers ?? {} } }); return true; }
+      try { selector.selectSections({ changed: [file], selftestHunks: [], selftestText: '', covers: { schema: 1, about: '', sections: covers ?? {} } }); return true; }
       catch (error) { if ((error as Error).message.startsWith('unmapped changed path ')) return false; throw error; }
     };
   } catch (error) {
@@ -199,7 +200,51 @@ async function main(argv: string[]): Promise<number> {
       return 1;
     }
   }
-  const verdict = kc.kickoffVerdict(text, { adrFiles, train, covers, areas, numbering, newPathMapped, trackedDeletionMentions });
+  const { spawnSync } = await import('node:child_process');
+  const { repositoryNeutralEnv } = await import('../kernel/src/gitenv.ts');
+  const env = repositoryNeutralEnv();
+  const readAtBase = (...args: string[]): string => {
+    const result = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', windowsHide: true, env, maxBuffer: 64 * 1024 * 1024 });
+    if (result.error || result.status !== 0) throw new Error(result.error?.message || result.stderr.trim() || `git exited ${result.status}`);
+    return result.stdout;
+  };
+  let trackedPaths: Set<string> | undefined;
+  let treeProblem = 'the header has no full base SHA';
+  if (base) {
+    try { trackedPaths = new Set(readAtBase('ls-tree', '--full-tree', '-r', '-z', '--name-only', base).split('\0').filter(Boolean)); }
+    catch (error) { treeProblem = (error as Error).message; }
+  }
+  const selector = select;
+  let mappedAtBase: ((file: string) => boolean) | undefined;
+  if (selector && trackedPaths) {
+    try {
+      const baseMapping: Parameters<typeof selector.unmappedPaths>[2] = trackedPaths.has(selector.CHECK_MAP_PATH)
+        ? JSON.parse(readAtBase('show', `${base}:${selector.CHECK_MAP_PATH}`))
+        : { schema: 1, paths: [] };
+      if (baseMapping?.schema !== 1 || !Array.isArray(baseMapping.paths)) throw new Error('invalid mapping');
+      mappedAtBase = file => selector.unmappedPaths([file], { schema: 1, about: '', sections: {} }, baseMapping).length === 0;
+    } catch (error) {
+      process.stderr.write(`kickoff-check: cannot read ${selector.CHECK_MAP_PATH} at base ${base}: ${(error as Error).message}\n`);
+      return 1;
+    }
+  }
+  const toolBase = trackedPaths && {
+    trackedPaths,
+    mapped: mappedAtBase,
+  };
+  let existingSections: Set<number> | undefined;
+  if (kc.explicitSectionNumbers(text).size) {
+    try {
+      if (!trackedPaths) throw new Error(treeProblem);
+      if (!selector) throw new Error('the section selector could not be loaded');
+      const sources = selector.sectionSources(name => trackedPaths.has(name) ? readAtBase('show', `${base}:${name}`) : null);
+      existingSections = new Set(sources.flatMap(source => selector.sectionRanges(source.text).map(range => range.section)));
+    } catch (error) {
+      const message = (error as Error).message.replace(/\s*\r?\n\s*/g, ' ');
+      process.stderr.write(`kickoff-check: warning: self-test section existence check skipped (${message})\n`);
+    }
+  }
+  const verdict = kc.kickoffVerdict(text, { adrFiles, train, covers, areas, numbering, newPathMapped, trackedDeletionMentions, toolBase, existingSections });
   const { kickoffTitleUnit, branchUnit } = await import('./owns.mts');
   const unit = kickoffTitleUnit(text);
   const branches = [...new Set(Array.from(head.matchAll(/\bint\/[\w/-]+(?:\.[\w/-]+)*/g), match => match[0]))];
@@ -251,7 +296,6 @@ async function main(argv: string[]): Promise<number> {
       verdict.problems.push(`BASE: header holds ${held ? JSON.stringify(held) : 'nothing'} after "as committed at"; name the base in full: a full 40-character lowercase SHA is needed.`);
     }
     else {
-      const { spawnSync } = await import('node:child_process');
       const git = spawnSync('git', ['-C', root, 'merge-base', '--is-ancestor', slots.u2Tip, base], { encoding: 'utf8', windowsHide: true });
       if (git.status === 1) verdict.problems.push(`BASE: ${base} is before recorded U2 ${slots.u2Tip}; a Kickoff on code before U2 would not see the gate slots; rebase the unit's base, or --set-slots off first.`);
       else if (git.status !== 0) {

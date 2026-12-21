@@ -964,7 +964,10 @@ export function planCloseItem(workspace: string, options: CloseOptions, now: Dat
 
   // THE ROOT POINTER, in the item's section: at most one plain `Closed items:` paragraph (HR-05), set as `closedRoot` says.
   const closed = closedRoot(lines, item.start, item.end, pointer)!;
-  if (closed.pointers > 1) refuse(`## ${item.section} holds ${closed.pointers} Closed items lines; it holds one. Edit them to one by hand first. Nothing was written.`);
+  // THE REPAIR IS NAMED (kickoffs/s288 row 1): the section's body, kept whole but for one Closed items line, replaces it.
+  if (closed.pointers > 1) {
+    refuse(`## ${item.section} holds ${closed.pointers} Closed items lines; it holds one. Put the section's content with one Closed items line in a file and replace the section with it: deskpost hub edit ${options.slug} --mode replace-section --section ${item.section} --content-path <file> --preflight. Nothing was written.`);
+  }
   const pointerChange: ClosePlan['pointerChange'] = closed.change;
   const replacedPointer = closed.replaced;
   const proposed = closed.lines;

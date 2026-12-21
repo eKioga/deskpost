@@ -99,9 +99,9 @@ function evidence(workspace: string, hub: string, attempt: AttemptPage, owner: s
       }
     }
     if (handback !== undefined) {
-      const outcome = handbackOutcome(text);
-      if (outcome && /^(pushed|published|parked|stopped|done)$/.test(outcome) && /^Outcome:[ \t]*\S/m.test(handback)) result.outcome = outcome;
-      else result.problem = `projects/${hub}/${page} has a malformed Handback`;
+      const read = handbackOutcome(text);
+      if (read !== null && 'outcome' in read) result.outcome = read.outcome;
+      else result.problem = `projects/${hub}/${page} has ${read?.problem === 'empty' ? 'an empty' : 'a malformed'} Handback`;
     }
   } catch (error) {
     const reason = String((error as Error).message ?? error).split(/\r?\n/)[0]!.replace(/[\x00-\x1f\x7f-\x9f]/g, '');
@@ -115,20 +115,25 @@ function classifyAttempt(page: Evidence, seatState: Claim, newerAttempts: Eviden
   const base = { unit, page: page.page, outcome, problem, branch, changed };
   if (outcome) return { ...base, state: 'handed back' };
   if (problem) return { ...base, state: 'unknown' };
+  // A LATER YES ON THIS SEAT, on this Kickoff or another, REPLACED THIS ATTEMPT (kickoffs/s287-r2 row 2): the later one
+  // carries the seat's state, so this one says nothing of an interruption or a restart, and is no unfinished work.
+  if (newerAttempts.some(other => other.started && other.seat === page.seat && other.yes > page.yes)) {
+    return { ...base, state: 'interrupted', superseded: true, reason: 'replaced by a later attempt on this seat' };
+  }
   if (seatState.state !== 'held' && seatState.state !== 'free') {
     return { ...base, state: 'unknown', problem: seatState.problem ?? 'the seat is orphaned',
       reason: 'Check whether the earlier terminal is still open.' };
   }
-  const superseded = newerAttempts.some(other => other.started && other.seat === page.seat && other.yes > page.yes);
-  if (!superseded && seatState.state === 'held') return { ...base, state: 'held', reason: 'may be running' };
+  if (seatState.state === 'held') return { ...base, state: 'held', reason: 'may be running' };
   const at = boot();
   const cause = at !== null && page.yes < at ? ' by the restart at ' + new Date(at).toISOString()
     : at !== null && bootPlatform() === 'linux' && page.yes > at && changed !== undefined && changed < at ? ' after a restart' : '';
-  return { ...base, state: 'interrupted', superseded, reason: 'interrupted' + cause + (superseded ? ' (a later attempt has a newer yes)' : '') };
+  return { ...base, state: 'interrupted', superseded: false, reason: 'interrupted' + cause };
 }
 
+/** Work a person still has to settle: not handed back, not only posted, and not replaced by a later attempt. */
 export function unfinished(row: UnitState): boolean {
-  return row.state !== 'handed back' && row.state !== 'posted';
+  return row.state !== 'handed back' && row.state !== 'posted' && !row.superseded;
 }
 
 export function attemptWords(row: UnitState, hub: string): string {
@@ -145,7 +150,9 @@ export function primaryAttempt(states: UnitState[], pending?: UnitState): UnitSt
 
 export function unitState(states: UnitState[], unit: string): UnitState {
   const matching = states.filter(row => row.unit.toLowerCase() === unit.toLowerCase());
-  return primaryAttempt(matching) ?? matching.at(-1) ?? { unit, state: 'posted', page: null, outcome: null, problem: null };
+  // AN ATTEMPT A LATER YES REPLACED IS NO STATE OF ITS UNIT (kickoffs/s287-r2 row 2): with only such attempts, the pending
+  // pointer reads as posted, never interrupted.
+  return primaryAttempt(matching) ?? { unit, state: 'posted', page: null, outcome: null, problem: null };
 }
 
 /** One command, one snapshot per Hub, shared by Needs you and Builders. */

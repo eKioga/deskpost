@@ -206,6 +206,9 @@
     "1259": ["kernel/src/sharedwrite.ts", "kernel/src/collectionreplace.ts", "kernel/src/verbs.ts", "kernel/src/reader.ts"],
     "1270": ["kernel/src/sharedwrite.ts"],
     "1271": ["kernel/src/sharedmanifests.ts"],
+    "1272": ["kernel/src/fulltext.ts"],
+    "1273": ["kernel/src/basicmemory.ts", "kernel/src/bmstatus.ts", "kernel/src/postbox.ts"],
+    "1274": ["kernel/src/basicmemory.ts", "kernel/src/postbox.ts"],
     "1397": [
       "kernel/src/basicmemory.ts",
       "kernel/src/bmconnection.ts",

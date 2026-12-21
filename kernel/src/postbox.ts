@@ -923,7 +923,7 @@ export function sendAfterCapture(workspace: string, deliveryId: string): Record<
  * offer the tools the Postbox needs is REFUSED, never recorded as unreachable (kickoffs/s175 row 3(c)); with `recordTools`
  * (`check`), what it offered and lacked is kept in the cache first, for doctor.
  */
-async function openPostbox(workspace: string, state: { url: string }, recordTools = false): Promise<McpSession | string> {
+async function openPostbox(workspace: string, state: { url: string }, options: { recordTools?: boolean; retryConnectionReset?: boolean } = {}): Promise<McpSession | string> {
   // One CLI command and its synchronous carriers share only a failed observation, never a live session.
   try {
     const seen = JSON.parse(process.env['LIBRARY_POSTBOX_UNREACHABLE'] ?? 'null') as {workspace:string;url:string;detail:string}|null;
@@ -932,13 +932,13 @@ async function openPostbox(workspace: string, state: { url: string }, recordTool
   rememberProject(state as unknown as Record<string, unknown>);
   const session = new McpSession(state.url, 'deskpost-postbox');
   try {
-    await session.initialize();
+    await session.initialize({ retryConnectionReset: options.retryConnectionReset });
   } catch (error) {
     const detail = (error as Error).message;
     process.env['LIBRARY_POSTBOX_UNREACHABLE'] = JSON.stringify({workspace,url:state.url,detail});
     return detail;
   }
-  if (recordTools) {
+  if (options.recordTools) {
     const offered = session.tools ?? [];
     updateState(workspace, { server_tools: offered, server_tools_missing: postboxTools(session.tools).filter((name) => !offered.includes(name)), server_tools_utc: utcSeconds(), server_tools_fingerprint: session.toolsFingerprint });
   }
@@ -1161,7 +1161,7 @@ async function send(argv: string[], workspace: string, recovered = false): Promi
   });
   };
   if (!queued.length) return value([], true);
-  const session = await openPostbox(workspace, state);
+  const session = await openPostbox(workspace, state, { retryConnectionReset: true });
   // DISCOVERY BEFORE ANY REPORT GOES (kickoffs/s143 row 4; criterion 2), in `send`, `send --only` and `check --send-first`
   // alike: from the entries now, or from the ones last seen when the server does not answer. Letters alone need none.
   const mayGo = queued.some((entry) => entry.book === 'reports') ? await discoverAndHold(workspace, typeof session === 'string' ? null : session, queued) : () => true;
@@ -1564,7 +1564,7 @@ async function check(argv: string[], workspace: string): Promise<Record<string, 
       value['send_detail'] = (error as Error).message.substring(0, 300);
     }
   }
-  const session = await openPostbox(workspace, state, true);
+  const session = await openPostbox(workspace, state, { recordTools: true });
   if (typeof session === 'string') {
     const since = recordUnreachable(workspace, session);
     recordCheck(workspace, {}, 0, 0, session.substring(0, 300));

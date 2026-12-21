@@ -302,7 +302,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
       cancel: { valued: ['conversation', 'seat'], positionals: 0 },
     },
     details: {
-      '*': ['observe reads one tool-result JSON object on stdin; check reads the answer on stdin.', 'request returns the request text in prompt and its request_id; check and status return verdict state and gaps as JSON.', 'No hooks are installed by this verb.'],
+      '*': ['observe reads one tool-result JSON object on standard input; check reads the answer on standard input.', 'request returns the request text in prompt and its request_id; check and status return verdict state and gaps as JSON.', 'No hooks are installed by this verb.'],
     },
     ported: true,
     row: 'c21',
@@ -417,7 +417,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
     usage:
       'library hub new <slug> --title <t> [--purpose <p>] [--next-action <a>] [--dev] [--preflight] [--json]; ' +
       'library hub edit <slug> --mode <add-section|append-section|remove-section|remove-page|replace-section|replace-body|check-item|close-item|replace-item|remove-item|replace-cell|insert-item|new-page> [--title <t>] ' +
-      '[--section <s>] [--subsection <t>] [--match-text <t>] [--occurrence <n>] [--supersedes <t>] [--after <t>] [--before <heading>] [--column <header>] [--content <c> | --content-path <f>] [--page <p>] [--preflight-receipt <file>] [--uncheck] [--preflight | [--user-confirmed] --plan-id <id>]; ' +
+      '[--section <s>] [--subsection <t>] [--match-text <t>] [--occurrence <n>] [--supersedes <t>] [--after <t>] [--before <heading>] [--column <header>] [--content <c> | --content-path <f>] [--page <p>] [--preflight-receipt <file>] [--uncheck] [--preflight [--show-sections] | [--user-confirmed] --plan-id <id>]; ' +
       'library hub history <slug> <page> [--json]; ' +
       'library hub status <slug> [--json]; ' +
       'library hub notes <slug> [--prefix <text>] [--match <text>] [--json]; ' +
@@ -478,6 +478,7 @@ export const VERBS: Record<string, VerbDeclaration> = {
         'replace-item on a paragraph line replaces that line only; on a list item it replaces the item with its nested sub-items.',
         "replace-item keeps the replaced item's own marker (its bullet and any checkbox) when the content starts without one.",
         "Gated means --preflight first, then --user-confirmed --plan-id <id> after reading the preflight; deskpost undo <journal-id> restores it.",
+        '--preflight gives a section text over 8 KiB as its line count, size and sha256; add --show-sections to see it in full.',
         'remove-item, remove-section, replace-section and replace-body need --user-confirmed and the exact plan id. replace-item and replace-cell need both when they drop an existing line.',
         'add-section, append-section, check-item and close-item given a --plan-id apply only when it is the one their --preflight gives now.',
         'Basic Memory attached route: retired on 1.0 servers.',

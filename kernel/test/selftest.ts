@@ -141,8 +141,15 @@ function equal(actual: unknown, expected: unknown, label: string): void {
  * A LAUNCHED FIXTURE SEAT NEVER RETITLES THE READER'S TAB (Report 2026-09-29): `seat start` renames the tab its
  * ORCA_TERMINAL_HANDLE names, and a child that spreads this process's environment inherits the real one. Every spawner
  * below blanks it before a section's own environment, so only a section that names a handle gets a rename.
+ *
+ * A FIXTURE START LAUNCHES AS FROM A TERMINAL (kickoffs/s293 row 1): an applied `seat start` whose standard input is
+ * not a terminal launches nothing, and a fixture child never has one. Every spawner spreads this object, so each child
+ * gets LIBRARY_SEAT_START_TERMINAL=1 here, in one place; only a section proving the piped start sets it back to ''.
  */
-const QUIET_TAB = { ORCA_TERMINAL_HANDLE: '' };
+const QUIET_TAB = { ORCA_TERMINAL_HANDLE: '', LIBRARY_SEAT_START_TERMINAL: '1' };
+// The same default for launches made IN THIS PROCESS (the menu run in process, section 225) and for the lane files'
+// spawners, which spread this process's environment: one place for both.
+process.env['LIBRARY_SEAT_START_TERMINAL'] = '1';
 
 function runCli(args: string[], options: { cwd?: string; env?: Record<string, string>; input?: string } = {}) {
   const [file, ...prefix] = KERNEL_COMMAND.length ? KERNEL_COMMAND : [process.execPath, CLI];
@@ -1969,6 +1976,49 @@ async function section24(): Promise<void> {
     check(nested.exit !== 0 && nested.stderr.includes('already has a live session'), `a second start at a held seat was not refused: ${nested.exit} ${nested.stderr.trim()}`);
     const rebound = cli(['seat', 'start', 'reader', '--project', 'other', '--no-launch', '--workspace', workspace]);
     check(rebound.exit !== 0 && rebound.stderr.includes("is already bound to project 'demo'"), `a start rebinding the seat to another Project was not refused: ${rebound.stderr.trim()}`);
+
+    // A PIPED START LAUNCHES NOTHING (kickoffs/s293 row 1). An agent's shell runs `seat start` with no terminal to
+    // hand the assistant. With LIBRARY_SEAT_START_TERMINAL unset, an applied start writes the seat, prints its JSON,
+    // starts no assistant, records no conversation, keeps the one recorded and releases its claim. A preview's plan
+    // id still applies; with the switch set (a terminal) the same start launches.
+    const { readSeatActivity } = await import('../src/seatclaim.ts');
+    const { seatConversationsPath } = await import('../src/seat.ts');
+    const bin = path.join(root, 'fakebin');
+    fs.mkdirSync(bin);
+    const agentLog = path.join(root, 'agents.log');
+    fakeAssistant(bin, 'claude', agentLog);
+    const withAgents = { ...env, PATH: bin + path.delimiter + (process.env['PATH'] ?? '') };
+    const piped = { ...withAgents, LIBRARY_SEAT_START_TERMINAL: '' };
+    const terminal = { ...withAgents, LIBRARY_SEAT_START_TERMINAL: '1' };
+    const launched = () => (fs.existsSync(agentLog) ? fs.readFileSync(agentLog, 'utf8').split(/\r?\n/).filter((line) => /^claude /.test(line)).length : 0);
+    const history = (seat: string) => { const file = seatConversationsPath(path.join(workspace, '.claude'), seat); return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''; };
+    const parsed = (stdout: string): Record<string, unknown> | null => { try { return JSON.parse(stdout.substring(0, stdout.indexOf('\n}') + 2)) as Record<string, unknown>; } catch { return null; } };
+    const recorded = '7e57c0de-0000-4000-8000-000000000293';
+    const byTerminal = runCli(['seat', 'start', 'reader', '--workspace', workspace, '--command', 'claude', '--session-id', recorded], { cwd: workspace, env: terminal });
+    check(byTerminal.exit === 0 && launched() === 1, `293: a start from a terminal did not launch its assistant: ${byTerminal.exit} ${byTerminal.stderr.trim().slice(0, 300)}`);
+    equal(readSeatActivity(path.join(workspace, '.claude'), 'reader')?.['session_id'], recorded, '293: a launch from a terminal did not record its conversation');
+    const historyBefore = history('reader');
+    const pipedStart = runCli(['seat', 'start', 'reader', '--workspace', workspace, '--command', 'claude'], { cwd: workspace, env: piped });
+    const pipedResult = parsed(pipedStart.stdout);
+    check(pipedStart.exit === 0 && pipedResult !== null, `293: a piped start did not succeed with parseable JSON: ${pipedStart.exit} ${pipedStart.stdout.slice(0, 300)} ${pipedStart.stderr.trim().slice(0, 300)}`);
+    equal(launched(), 1, '293: a piped start launched an assistant');
+    equal(pipedResult?.['claim_held'], false, '293: a piped start reported its claim held');
+    equal(pipedResult?.['claim_note'], 'released when this command ended; nothing was launched', '293: a piped start did not say nothing was launched');
+    check(pipedResult?.['conversation_recorded'] === false && pipedResult !== null && !('conversation' in pipedResult), `293: a piped start recorded a conversation: ${JSON.stringify(pipedResult)}`);
+    equal(readSeatActivity(path.join(workspace, '.claude'), 'reader')?.['session_id'], recorded, '293: a piped start dropped the conversation already recorded');
+    equal(history('reader'), historyBefore, '293: a piped start changed the conversation history');
+    equal(status().find((row) => row['seat'] === 'reader')?.['claim'], 'free', '293: a piped start left its claim held');
+    equal(cli(['hub', 'new', 'second', '--title', 'Second', '--purpose', 'A second Project for the piped start.', '--workspace', workspace]).exit, 0, '293: the second Hub was not made');
+    const preview = cli(['seat', 'start', 'writer', '--project', 'second', '--preflight', '--workspace', workspace, '--json', '--command', 'claude']);
+    const planId = String((parsed(preview.stdout) ?? {})['plan_id'] ?? '');
+    check(preview.exit === 0 && planId !== '' && !fs.existsSync(path.join(workspace, '.claude', 'seats', 'writer')), `293: a preview wrote the seat or gave no plan id: ${preview.stdout.slice(0, 300)}`);
+    const created = runCli(['seat', 'start', 'writer', '--project', 'second', '--plan-id', planId, '--workspace', workspace, '--command', 'claude'], { cwd: workspace, env: piped });
+    const createdResult = parsed(created.stdout);
+    check(created.exit === 0 && createdResult?.['claim_held'] === false && fs.existsSync(path.join(workspace, '.claude', 'seats', 'writer')), `293: a piped start did not create the seat its preview planned: ${created.exit} ${created.stderr.trim().slice(0, 300)}`);
+    equal(launched(), 1, '293: a piped start of a new seat launched an assistant');
+    equal(status().find((row) => row['seat'] === 'writer')?.['claim'], 'free', '293: a piped new seat was left held');
+    const pipedNoLaunch = runCli(['seat', 'start', 'writer', '--no-launch', '--workspace', workspace, '--json'], { cwd: workspace, env: terminal });
+    check(pipedNoLaunch.exit === 0 && parsed(pipedNoLaunch.stdout)?.['claim_held'] === false && launched() === 1, `293: --no-launch from a terminal launched: ${pipedNoLaunch.stderr.trim().slice(0, 300)}`);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -3483,6 +3533,9 @@ if (selected(37) && prerequisite(37, () => process.platform === 'win32', 'requir
     const started = runCli(['seat', 'start', 'reader', '--workspace', workspace, '--command', name, '--', ...kernel.slice(1), '--version'], { cwd: workspace, env });
     check(started.exit === 0 && started.stdout.includes('"binary_version"'), `an agent in ~\\.local\\bin and off PATH was not started: ${started.exit} ${started.stderr.trim().slice(0, 300)}`);
     check(started.stderr.includes('which is not on PATH'), `starting an agent from ~\\.local\\bin did not say so: ${started.stderr.trim().slice(0, 300)}`);
+    // kickoffs/s293 row 1: the same start from a piped shell writes the seat and starts no agent.
+    const piped = runCli(['seat', 'start', 'reader', '--workspace', workspace, '--command', name, '--', ...kernel.slice(1), '--version'], { cwd: workspace, env: { ...env, LIBRARY_SEAT_START_TERMINAL: '' } });
+    check(piped.exit === 0 && !piped.stdout.includes('"binary_version"') && piped.stdout.includes('"claim_held":  false'), `293: a piped start ran the agent from ~\\.local\\bin: ${piped.exit} ${piped.stdout.slice(0, 300)} ${piped.stderr.trim().slice(0, 300)}`);
   } catch (error) {
     failures.push(`section stopped early: ${(error as Error).message}`);
   } finally {
@@ -3632,8 +3685,11 @@ if (selected(39) && prerequisite(39, () => process.platform === 'win32', 'requir
 
       const codexPrefix = `& '${program.replace(/'/g, "''")}/bin/library' hook `;
       const checkpointEvents = ['UserPromptSubmit', 'PostToolUse', 'Stop', 'Interrupt'];
-      check(codex.length === ported.filter(([, event]) => event !== 'ConfigChange').length + checkpointEvents.length && codex.every((row) => row.entry.commandWindows?.startsWith(codexPrefix) && (row.entry.commandWindows === row.entry.command || row.entry.command.endsWith(' hook checkpoint'))), `a compiled init's Codex hooks differ from the kernel inventory: ${codex.map((row) => row.entry.command).join(' | ')}`);
+      // THE CODEX COMPUTER-USE GUARD COUNTS TOO (kickoffs/s293 row 7): one PreToolUse registration, in the exact count,
+      // as the source assertion in section 21 has it.
+      check(codex.length === ported.filter(([, event]) => event !== 'ConfigChange').length + checkpointEvents.length + 1 && codex.every((row) => row.entry.commandWindows?.startsWith(codexPrefix) && (row.entry.commandWindows === row.entry.command || row.entry.command.endsWith(' hook checkpoint') || row.entry.command.endsWith(' hook computer-use'))), `a compiled init's Codex hooks differ from the kernel inventory: ${codex.map((row) => row.entry.command).join(' | ')}`);
       for (const event of checkpointEvents) equal(codex.filter(row => row.event === event && row.entry.commandWindows === codexPrefix + 'checkpoint').length, 1, `compiled Codex checkpoint inventory for ${event}`);
+      equal(codex.filter(row => row.event === 'PreToolUse' && row.entry.commandWindows === codexPrefix + 'computer-use').length, 1, 'compiled Codex computer-use inventory');
       check(codex.filter((row) => row.entry.command.endsWith(' --reader-tool-prefix mcp__validated_book_reader__')).length === 4, "a compiled init's Codex hooks do not hand four of them Codex's reader prefix");
       for (const [verb, event] of [['compact-clear', 'SessionStart'], ['compact-clear', 'PostCompact'], ['seat-start', 'SessionStart'], ['search-hit', 'PostToolUse']]) {
         check(codex.some((row) => row.event === event && row.entry.command.includes(` hook ${verb}`)), `a compiled init registered no Codex ${event} '${verb}'`);
@@ -9720,6 +9776,33 @@ async function section102(): Promise<void> {
     // A RENAME BACK TO THE SEAT'S OWN NAME restores it.
     withheld(prompt(payload(session(1), 'first')), 'the prompt renamed back');
     equal(status(), 'first', 'a rename back to the seat\'s name was not recorded');
+    // AN AUTOMATIC TITLE IS NO RENAME (kickoffs/s293 row 2; Reports 2026-12-14 and 2026-12-20): Claude Code titles a
+    // branched session after its first prompt and adds ` (Branch)`, and that prompt can be Orca's mail notice or the
+    // Deskpost letters prompt. The record keeps the name the seat answers to; an explicit rename still moves it.
+    for (const automatic of ['You have 1 orchestration message. Run `orca orchestration check --terminal term_f574f1fa-2b87-4148-b (Branch)',
+      'Deskpost: letters are waiting for this seat. Read each one through your Desk. Do work a letter asks (Branch)',
+      'You have 2 orchestration messages. Run `orca orchestration check`', 'Deskpost: letters are waiting for this seat.', 'Planning the cutover (Branch)']) {
+      withheld(prompt(payload(session(1), automatic)), '293: an automatic title');
+      equal(recorded(), `first @ ${session(1)}`, `293: an automatic title replaced the message name: ${automatic}`);
+    }
+    withheld(prompt(payload(session(1), 'Branch work')), '293: the explicit rename');
+    equal(status(), 'Branch work', '293: an explicit rename after an automatic title was not recorded');
+    withheld(prompt(payload(session(1), 'first')), '293: the rename back');
+    equal(status(), 'first', '293: the rename back to the seat\'s name was not recorded');
+    // THE DESK'S LAST ACTIVITY ADVANCES ON EACH PROMPT (kickoffs/s293-r2 row 15), keeping the conversation and the name.
+    const raw = () => JSON.parse(fs.readFileSync(activityFile, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
+    const old = '2026-01-01T00:00:00.0000000Z';
+    writeSeatActivity({ stateDirectory, seat: 'first', note: 'fixture old', keepConversation: true, lastSeenUtc: old });
+    const before = raw();
+    equal(before['last_seen_utc'], old, '293 row 15: the fixture could not age the record');
+    withheld(prompt(payload(session(1), 'first')), '293 row 15: the stamping prompt');
+    const after = raw();
+    check(String(after['last_seen_utc']) > old, `293 row 15: a prompt did not advance the last activity: ${String(after['last_seen_utc'])}`);
+    equal(after['session_id'], before['session_id'], '293 row 15: a prompt changed the recorded conversation');
+    equal(after['conversation_recorded_utc'], before['conversation_recorded_utc'], '293 row 15: a prompt re-stamped the conversation');
+    equal(recorded(), `first @ ${session(1)}`, '293 row 15: a prompt changed the message name');
+    const desk = JSON.parse(w.as(agent, ['desk', '--json', '--workspace', w.workspace]).stdout) as { this_seat?: Record<string, unknown> };
+    equal(desk.this_seat?.['last_activity_advisory'], after['last_seen_utc'], '293 row 15: the Desk does not show the advanced last activity');
     // A NEW CONVERSATION, RENAMED BEFORE IT EVER NAMED ITSELF, while the record names the earlier one: its first prompt,
     // which sends the block, records its own name.
     const fresh = output(prompt(payload(session(2), 'mine')));
@@ -9734,7 +9817,9 @@ async function section102(): Promise<void> {
     check(!('sessionTitle' in codex), `a Codex session was named: ${JSON.stringify(codex)}`);
     equal(recorded(), `mine @ ${session(2)}`, 'a Codex prompt recorded a name');
     // AN UNPROVEN SEAT RECORDS NOTHING: named by --seat, with no agent behind it.
+    writeSeatActivity({ stateDirectory, seat: 'first', note: 'fixture old', keepConversation: true, lastSeenUtc: old });
     const unproven = output(prompt(payload(session(3), 'stray'), { CLAUDE_PID: '' }, ['--seat', 'first', '--agent-pid', '0']));
+    equal(raw()['last_seen_utc'], old, '293 row 15: an unproven prompt advanced the last activity');
     check(String(unproven['additionalContext'] ?? '').includes('named explicitly and not bound'), `the unproven prompt was not said as one: ${JSON.stringify(unproven)}`);
     check(!('sessionTitle' in unproven), `an unproven session was named: ${JSON.stringify(unproven)}`);
     equal(recorded(), `mine @ ${session(2)}`, 'an unproven seat recorded a name');
@@ -13879,6 +13964,39 @@ async function section144(): Promise<void> {
       const checkedJson = lastJson(run(current, ['upgrade', '--check', '--json', '--release', releaseB.folder]).stdout);
       check(checkedJson['latest'] === next && checkedJson['newer'] === true && checkedJson['installed'] === releaseA.version && checkedJson['error'] === null, `upgrade --check --json is not the record: ${JSON.stringify(checkedJson)}`);
 
+      const { createServer } = await import('node:http');
+      const { execFile } = await import('node:child_process');
+      const sums = fs.readFileSync(path.join(releaseB.folder, 'SHA256SUMS'));
+      const archiveName = sums.toString('utf8').trim().split(/\s+/)[1]!;
+      const requested: string[] = [];
+      const server = createServer((request, response) => {
+        requested.push(request.url ?? '');
+        if (request.url === '/publishing/SHA256SUMS') response.end(sums);
+        else response.writeHead(404).end();
+      });
+      const port = await listenFetchable(server);
+      const url = `http://127.0.0.1:${port}`;
+      const runHttpUpgrade = (release: string) => new Promise<{ exit: number | string; said: string }>((resolve) => {
+        execFile(current, ['upgrade', '--yes', '--release', release], { cwd: fixture, env, timeout: 300000, windowsHide: true },
+          (error, stdout, stderr) => resolve({ exit: error ? error.code ?? -1 : 0, said: stdout + stderr }));
+      });
+      const currentRecord = path.join(prog, 'current.json');
+      const before = fs.readFileSync(currentRecord);
+      const publishingHint = 'The release may still be publishing. Try again shortly.';
+      try {
+        const archiveMissing = await runHttpUpgrade(`${url}/publishing`);
+        check(archiveMissing.exit !== 0 && archiveMissing.said.includes(publishingHint), `upgrade archive 404 did not explain the publish window: ${archiveMissing.said}`);
+        check(requested.includes(`/publishing/${archiveName}`), `upgrade did not request the archive named by SHA256SUMS: ${requested.join(', ')}`);
+        check(before.equals(fs.readFileSync(currentRecord)), 'archive 404 changed current.json');
+        const sumsMissing = await runHttpUpgrade(`${url}/missing`);
+        check(sumsMissing.exit !== 0 && sumsMissing.said.trim().endsWith(`Could not tell whether a newer Deskpost is ready: ${url}/missing/SHA256SUMS answered 404 Not Found.. Nothing was changed.`) &&
+          !sumsMissing.said.includes(publishingHint), `upgrade checksums 404 changed its diagnostic: ${sumsMissing.said}`);
+        check(before.equals(fs.readFileSync(currentRecord)), 'checksums 404 changed current.json');
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+
       // ONE OPENING LINE ON EVERY ROUTE (kickoffs/s110 ruling 3): a dry run, and a refusal before setup runs.
       const openings = (text: string) => (text.match(/Upgrading Deskpost /g) ?? []).length;
       const plainDry = spawnSync(current, ['upgrade', '--dry-run', '--release', releaseB.folder], { cwd: fixture, env, encoding: 'utf8', timeout: 300000, input: '' });
@@ -14293,7 +14411,7 @@ if (selected(149) && prerequisite(149, () => spawnSync('sh', ['-c', 'echo ok'], 
     );
     const close = (onPath: boolean, planted: boolean) => {
       const script =
-        `set -eu\nsay() { printf '  %s\\n' "$1"; }\nfail() { printf 'install.sh: %s\\n' "$1" >&2; exit 1; }\n` +
+        `set -eu\nsay() { printf '  %s\\n' "$1"; }\nfail() { printf 'install.sh: %s\\n' "$1" >&2; exit 1; }\nfail_switched() { printf 'install.sh: %s\\n' "$1" >&2; exit 3; }\n` +
         `INSTALL_ROOT='${posix(path.join(shRoot, 'prog'))}'\nBIN_DIR='${posix(bin)}'\n` +
         `PATH='${onPath ? `${posix(bin)}:` : ''}/usr/bin:/bin'\nunset DESKPOST_WORKSPACE\n${planted ? 'export PLANTED_FAIL=1\n' : 'unset PLANTED_FAIL\n'}${block}`;
       const ran = spawnSync('sh', ['-c', script], { encoding: 'utf8' });
@@ -14304,7 +14422,7 @@ if (selected(149) && prerequisite(149, () => spawnSync('sh', ['-c', 'echo ok'], 
     check(off.exit === 0 && off.said.includes('Nothing failed.'), `an install with $BIN_DIR off PATH was not accepted: ${JSON.stringify(off)}`);
     equal(off.last.trim(), `${posix(bin)} is not on PATH; add it to your shell profile.`, 'the PATH step is not the last line of an install with $BIN_DIR off PATH');
     const planted = close(false, true);
-    check(planted.exit === 1 && planted.said.includes('library doctor is not green') && planted.said.includes('FAIL planted'), `a planted doctor failure did not fail the install: ${JSON.stringify(planted)}`);
+    check(planted.exit === 3 && planted.said.includes('library doctor is not green') && planted.said.includes('FAIL planted'), `a planted doctor failure did not fail the install: ${JSON.stringify(planted)}`);
     const on = close(true, false);
     check(on.exit === 0 && !on.said.includes('is not on PATH'), `an install with $BIN_DIR on PATH said a PATH step or failed: ${JSON.stringify(on)}`);
   } catch (error) {
@@ -16694,7 +16812,8 @@ async function section173(): Promise<void> {
     equal(forLead['count'], 8, 'letters_for_this_seat.count changed its meaning');
     equal(forLead['oldest_pending'], day(12), 'the oldest pending letter is not the aged one');
     equal(forLead['stuck'], 2, `stuck did not count the old department letter (2-day Book) and the aged one (9-day Book) only: ${JSON.stringify(forLead)}`);
-    equal(forLead['route'], 'deskpost letters list', 'the route does not name where the letters are listed');
+    // ITS LETTERS BOOK IS CLOSED, SO THE ROUTE OPENS IT FIRST (kickoffs/s290 row 4): `letters list` refuses a closed Book.
+    equal(forLead['route'], 'deskpost desk open book letters --location shelf', 'the route does not open the closed letters Book first');
     const leadDirectory = lead['directory'] as Record<string, unknown>;
     equal(Object.keys(leadDirectory).at(-1), 'stuck_letters', 'stuck_letters is not the last key of the directory');
     // old (letters), aged (notices) and the one routed to qa; not the legacy (no date), malformed or marketing ones.
@@ -23366,7 +23485,41 @@ async function section240(): Promise<void> {
     check(pushVerdict.problems.some((line: string) => line.includes('lands through `node tools/land.mts --open int/<unit>`') && line.includes('Run `node tools/gate.ts --tier push`')), `240: a row ordering the push tier was not refused: ${JSON.stringify(pushVerdict.problems)}`);
     equal(JSON.stringify(kc.builderPushLines(pushRow('Run no `gate.ts --tier push`; the lander checks it.'))), '[]', '240: a prohibition naming the gate script was refused');
     equal(JSON.stringify(kc.builderPushLines(pushRow('change a.', { 'NOT CHARTERED': 'the push tier (`node tools/gate.ts --tier push`).' }))), '[]', '240: the push tier under NOT CHARTERED was refused');
-    equal(JSON.stringify(kc.builderPushLines(pushTier.replace('TRAIN: filled', 'TRAIN: release-1-2-0'))), '[]', '240: a release TRAIN running the push tier was refused');
+    // kickoffs/s293-r4 row 1 (library-auditor's M1 on pull request 290): only release work is exempt, by releaseKickoff; a
+    // release-prefixed TRAIN id alone, on a documentation-only draft, is checked like any builder Kickoff.
+    const docsOnly = pushRow('**Reword the release guide.** Files: `docs/releasing.md`. Run `node tools/gate.ts --tier cut` before the close.',
+      { 'OWNS PATHS': '\n- `docs/releasing.md`' }).replace('TRAIN: filled', 'TRAIN: release-1-2-0');
+    check(docsOnly.includes('TRAIN: release-1-2-0') && docsOnly.includes('- `docs/releasing.md`') && !docsOnly.includes('`a.ts`') && !kc.releaseKickoff(docsOnly),
+      '240 s293-r4: the documentation-only fixture is not what it claims');
+    equal(kc.builderPushLines(docsOnly).length, 1, '240 s293-r4: a release-prefixed documentation-only draft ran the cut tier unchecked');
+    const releaseWork = pushRow('**The 1.2.0 bump commit.** Run `node tools/gate.ts --tier push` before the close.').replace('TRAIN: filled', 'TRAIN: release-1-2-0');
+    check(kc.releaseKickoff(releaseWork), '240 s293-r4: the release-work fixture is not release work');
+    equal(JSON.stringify(kc.builderPushLines(releaseWork)), '[]', '240: a release Kickoff running the push tier was refused');
+    // s293-r2 row 17: every tier that takes every slot is refused, directly or through a proof driver given the tier;
+    // the commit tier is not.
+    for (const order of ['Run `node tools/gate.ts --tier cut`.', 'Run `node tools/gate.ts --tier=release --commit abc`.',
+      'Prove it with `node tools/gate-no-powershell-proof.ts --tier cut --evidence D:/x`.', 'Run `node tools/wsl-run.mts -- node tools/gate.ts --tier push`.',
+      'Run `npm --prefix kernel run gate -- --tier cut`.', 'Run node tools/gate.ts --tier cut before the close.', 'Then npm --prefix kernel run gate -- --tier=push; record it.',
+      'Run `node kernel/test/gate-lock.ts --tier push -- node tools/gate.ts --tier push`.']) {
+      equal(kc.builderPushLines(pushRow(order)).length, 1, '240 s293-r2: an exclusive tier run was not refused: ' + order);
+    }
+    for (const order of ['Run `node tools/gate.ts --tier commit`.', 'Prove it with `node tools/gate-no-powershell-proof.ts --tier commit --evidence D:/x`.',
+      'Run `node tools/owns.mts start --kickoff k.md`.', 'Run `npm --prefix kernel run gate -- --tier commit`.',
+      'Read `npm --prefix kernel run gate -- --help --tier cut`.', 'Run `npm run lint -- --tier cut`.',
+      'Never run node tools/gate.ts --tier cut in this unit.', 'Run node tools/gate.ts --tier commit, then commit.',
+      'Document why node tools/gate.ts --tier cut is reserved for release work.', 'Do not run this command: node tools/gate.ts --tier cut.',
+      'Run `node tools/other.ts --tier cut`.']) {
+      equal(JSON.stringify(kc.builderPushLines(pushRow(order))), '[]', '240 s293-r2: a commit-tier or ordinary row was refused: ' + order);
+    }
+    // The reader's F13: only release work exempts a builder Kickoff (a release TRAIN, or `publish <version>` granted);
+    // a CHARTER that only names the publishing guide does not.
+    const guide = pushRow('Push with `git push origin HEAD:master`.', { CHARTER: 'Effective on the yes. Update the publishing guide for 1.7.4.' });
+    check(guide.includes('publishing guide'), '240 s293-r2: the guide CHARTER fixture did not change the CHARTER');
+    equal(kc.builderPushLines(guide).length, 1, '240 s293-r2: a CHARTER naming the publishing guide exempted a push to master');
+    const published = pushRow('Run `node tools/gate.ts --tier release --commit abc`.', { CHARTER: 'Effective on the yes. Publishes 1.2.0 on Eric\'s reply.' });
+    equal(JSON.stringify(kc.builderPushLines(published)), '[]', '240 s293-r2: a Kickoff publishing 1.2.0 was refused its release tier');
+    const cutVerdict = kc.kickoffVerdict(pushRow('Run `node tools/gate.ts --tier cut` before the close.'), { adrFiles: [] });
+    check(cutVerdict.problems.some((line: string) => line.includes('cut, push or release tier run') && line.includes('--tier cut')), `240 s293-r2: the cut tier's refusal does not say why: ${JSON.stringify(cutVerdict.problems)}`);
     const toMaster = kc.builderPushLines(pushRow('Push with `git push origin int/c137:master`.'));
     check(toMaster.length === 1 && toMaster[0]!.text.includes('int/c137:master'), `240: a push of int/c137 to master was not refused: ${JSON.stringify(toMaster)}`);
 
@@ -23572,6 +23725,7 @@ async function section245(): Promise<void> {
   check(run(answer.replace('reports: none: no failures\n', '')).gaps.some(g => g.includes('no reports line')), 'missing Reports passed');
   check(run(answer.replace('reports: none: no failures', 'reports: filed "defect"')).gaps.some(g => g.includes('no Report')), 'unobserved Report passed');
   check(run(answer.replace('book reports: nothing new: no defects\n', '')).gaps.some(g => g.includes('no verdict')), 'missing item passed');
+  check(run(answer.replace('hub alpha:', 'hub alpha (shelf):')).gaps.some(g => g.includes('Hub alpha: no verdict')), 'Book location accepted on a Hub verdict');
   check(run(answer.replace('nothing new: no project work', 'needs update')).gaps.some(g => g.includes('still needs')), 'unfinished update passed');
   check(run(answer.replace('nothing new: no project work', 'updated _project')).gaps.some(g => g.includes('no successful write')), 'unsupported updated passed');
   check(run(answer, tracked, request, open.slice(0, 1)).gaps.some(g => g.includes('changed')), 'changed Desk passed');
@@ -23606,6 +23760,17 @@ async function section245(): Promise<void> {
   check(run(answer, tracked, multi, multi.open).gaps.some(g => g.includes('ambiguous')), 'same slug locations collapsed');
   const qualified = answer.replace('book reports:', 'book reports@shelf:').replace('\n```', '\nbook reports@collection: nothing new: no work\n```');
   equal(run(qualified, tracked, multi, multi.open).gaps.length, 0, 'qualified locations refused');
+  const archived = { ...request, open: [...open, {kind:'book' as const,name:'reports',where:'collection, archived'}] };
+  const bookLabels = checkpointPrompt(archived).split('\n').filter(line => line.startsWith('- Book ')).map(line => line.slice(2));
+  equal(bookLabels.join('|'), 'Book reports@shelf (shelf)|Book reports@collection, archived (collection, archived)', 'prompt did not name both copies');
+  const promptAnswer = answer.replace('book reports: nothing new: no defects\n', '').replace('\n```', '\n' +
+    bookLabels.map(label => label + ': nothing new: no changes').join('\n') + '\n```');
+  const parenthesized = promptAnswer.replace('@shelf (', ' (').replace('@collection, archived (', ' (');
+  const legacy = promptAnswer.replace(' (shelf):', ':').replace(' (collection, archived):', ':');
+  for (const text of [promptAnswer, parenthesized, legacy])
+    equal(run(text, tracked, archived, archived.open).gaps.length, 0, 'archived copy location refused');
+  const duplicate = parenthesized.replace('\n```', '\nbook reports@collection, archived: nothing new: duplicate\n```');
+  check(run(duplicate, tracked, archived, archived.open).gaps.some(g => g.includes('duplicate')), 'location spellings bypassed duplicate detection');
   const reportState = observeCheckpoint(wrote, [{kind:'report',name:'reports',page:'notes/defect',at:110}, {kind:'book',name:'reports',page:'notes/defect',where:'shelf',at:110}]);
   const filedAnswer = updated.replace('reports: none: no failures', 'reports: filed "defect"').replace('book reports: nothing new: no defects', 'book reports: updated notes/defect');
   equal(run(filedAnswer, reportState).gaps.length, 0, 'Report capture not credited twice');
@@ -23758,6 +23923,11 @@ async function section247(): Promise<void> {
     const help=runCli(['checkpoint','--help'],{cwd:w.root,env});
     equal(help.exit,0,'checkpoint help failed');
     for(const action of ['request','observe','check','status','cancel']) check(help.stdout.includes(action),'help omitted '+action);
+    check(help.stdout.includes('observe reads one tool-result JSON object on standard input'), 'observe help omitted standard input');
+    for (const input of ['', ' \t\r\n']) {
+      const observed = cli(['observe'], input);
+      check(observed.exit !== 0 && observed.stderr.includes('reads one tool-result object as JSON on stdin'), 'observe did not explain the empty input: ' + observed.stderr);
+    }
     const seatless=cli(['status'],undefined,{LIBRARY_SEAT:'',LIBRARY_SEAT_CLAIM:'',CLAUDE_PID:''});
     check(seatless.exit!==0 && /seat/i.test(seatless.stderr),'seatless checkpoint did not refuse naming seat');
     const missing=runCli(['checkpoint','status','--workspace',w.workspace],{cwd:w.root,env});
@@ -28646,8 +28816,14 @@ async function section316(): Promise<void> {
     const desk = json(w.as(alphaAgent, ['desk', '--seat', 'alpha', '--workspace', ws, '--json']));
     const forAlpha = (desk['letters_for_this_seat'] ?? {}) as Record<string, unknown>;
     equal(forAlpha['count'], 2, `the Desk did not count alpha's two letters: ${JSON.stringify(forAlpha)}`);
-    // The Desk's route is `deskpost letters list` since kickoffs/s159 row 4 (section 449); --for-seat is judged here directly.
-    equal(forAlpha['route'], 'deskpost letters list', 'the Desk\'s route does not name the letters list');
+    // A CLOSED LETTERS BOOK IS OPENED FIRST (kickoffs/s290 row 4): `deskpost letters list` refuses while it is closed. Once
+    // it is open the route is the list (kickoffs/s159 row 4; section 449); --for-seat is judged here directly.
+    equal(forAlpha['route'], 'deskpost desk open book letters --location shelf', 'the Desk\'s route does not open the closed letters Book first');
+    const opened = w.as(alphaAgent, ['desk', 'open', 'book', 'letters', '--location', 'shelf', '--seat', 'alpha', '--workspace', ws]);
+    equal(opened.exit, 0, `the route's command did not open the letters Book: ${opened.stderr.trim()}`);
+    const forOpen = (json(w.as(alphaAgent, ['desk', '--seat', 'alpha', '--workspace', ws, '--json']))['letters_for_this_seat'] ?? {}) as Record<string, unknown>;
+    equal(forOpen['route'], 'deskpost letters list', 'the Desk\'s route does not name the letters list once the Book is open');
+    equal(forOpen['count'], 2, `opening the letters Book changed alpha's count: ${JSON.stringify(forOpen)}`);
     const routed = w.as(alphaAgent, ['triage', 'inventory', '--pending', '--for-seat', 'alpha', '--workspace', ws, '--json']);
     const listed = json(routed);
     const titles = ((listed['holding_notes'] ?? []) as { title: string; for_seat: string | null }[]).map((note) => note.title).sort();
@@ -36692,17 +36868,21 @@ async function section507(): Promise<void> {
     check(!fs.existsSync(path.join(signals, 'B.renamed')), '507: B moved a lock it had not judged');
     check(!fs.existsSync(lockFile) && !fs.existsSync(`${lockFile}.recover`), `507: a lock or guard was left: ${fs.readdirSync(lockDir).join(', ')}`);
 
-    // Both crashed and fresh recovery guards are honoured; neither can safely be stolen.
+    // A malformed record or a live owner protects the lock even with an old timestamp.
     const enter = (book: string, seconds: number): { lock?: import('../src/locks.ts').BookLock; error: string } => {
       try { return { lock: locks.enterBookLock(workspace, `books/${book}`, seconds), error: '' }; } catch (error) { return { error: (error as Error).message }; }
     };
-    for (const [book, guardAge] of [['crashed', 60_000], ['guarded', 0]] as const) {
+    const { agentProcessIdentity } = await import('../src/procstart.ts');
+    const identity = agentProcessIdentity(process.pid, { fresh: true });
+    check(Boolean(identity && identity !== 'unreadable'), '507: the fixture can identify its live guard owner');
+    const live = `pid=${process.pid}\nstart=${identity}\nacquired=${old.toISOString()}\nguard=0123456789ab\n`;
+    const malformed = `pid=${process.pid}\nstart=invalid\nacquired=${old.toISOString()}\nguard=0123456789ab\n`;
+    for (const [book, record] of [['malformed', malformed], ['guarded', live]] as const) {
       const file = path.join(lockDir, `books-${book}.lock`);
       fs.writeFileSync(file, deadRecord.replace('books/demo', `books/${book}`));
       fs.utimesSync(file, old, old);
-      fs.writeFileSync(`${file}.recover`, 'not a record\n');
-      const when = new Date(Date.now() - guardAge);
-      fs.utimesSync(`${file}.recover`, when, when);
+      fs.writeFileSync(`${file}.recover`, record);
+      fs.utimesSync(`${file}.recover`, old, old);
       const tried = enter(book, 2);
       check(tried.lock === undefined && fs.readFileSync(file, 'utf8').includes(`books/${book}`), `507: a stale lock behind a recovery guard was taken: ${tried.error}`);
       check(fs.existsSync(`${file}.recover`), '507: a recovery guard was removed');
@@ -37997,7 +38177,7 @@ async function section541(): Promise<void> {
       Object.assign(expected.find((i: any) => i.id === 'plain'), { lane: 'kernel', group: 'planning', note: 'Keep this visible' });
       equal(JSON.stringify(after.items), JSON.stringify(expected), '541 w17 row1: set preserves title/place/status/order');
       check(train([]).stdout.includes('Plain work; Keep this visible'), '541 w17 row1: open note visible');
-      equal(train(['set', 'first', '--note', 'Closed annotation']).exit, 0, '541 w17 row1: set closed item');
+      equal(train(['set', 'first', '--note', 'Built; closed annotation']).exit, 0, '541 w17 row1: set closed item');
       const rows = fs.readFileSync(history, 'utf8').trim().split('\n').map(s => JSON.parse(s));
       const entry = rows.at(-2);
       check(entry.action === 'set' && entry.from.note === '' && entry.to.lane === 'kernel' && entry.to.group === 'planning' && entry.to.note === 'Keep this visible', '541 w17 row1: one set history line with fields');
@@ -38142,9 +38322,9 @@ async function section541(): Promise<void> {
         check(item().title === 'Text from a file' && item().note === 'A note from a file', '541 S1: file text strips one trailing newline');
         fs.writeFileSync(title, 'Retitled from file');
         equal(train(['retitle', 'path-item', '--title-path', title]).exit, 0, '541 S1: retitle path');
-        fs.writeFileSync(note, 'Set from file');
+        fs.writeFileSync(note, 'A note from a file; set from file');
         equal(train(['set', 'path-item', '--note-path', note]).exit, 0, '541 S1: set path');
-        check(item().title === 'Retitled from file' && item().note === 'Set from file', '541 S1: path changes stored');
+        check(item().title === 'Retitled from file' && item().note === 'A note from a file; set from file', '541 S1: path changes stored');
         equal(train(['close', 'path-item', '--done', '--note-path', note]).exit, 0, '541 S1: close path');
         for (const content of ['two\nlines\n', 'tab\there', 'control\u0085here', 'separator\u2028here', '', '\n', 'a\n\n']) {
           fs.writeFileSync(note, content);
@@ -38161,6 +38341,39 @@ async function section541(): Promise<void> {
       } finally { fs.writeFileSync(file, saved); fs.writeFileSync(history, log); }
     }
     await textPaths();
+    // A STORED NOTE IS NEVER REPLACED BLIND (kickoffs/s293 row 4): through --note and --note-path a rewrite refuses and
+    // writes nothing; an initial note, the same note, an appended sentence, a manifest-block change and lane- or
+    // group-only edits pass; and of two writers starting from the same empty note, the second cannot replace the first's.
+    {
+      const saved = fs.readFileSync(file), log = fs.readFileSync(history);
+      const notePath = path.join(root, 'kept-note.txt');
+      const stored = () => (JSON.parse(fs.readFileSync(file, 'utf8')).items.find((i: any) => i.id === 'kept') ?? {}).note;
+      const unchanged = (args: string[], label: string) => {
+        const bytes = fs.readFileSync(file), hist = fs.readFileSync(history);
+        const ran = train(args);
+        check(ran.exit !== 0 && ran.stderr.includes('does not keep it'), `541 s293: ${label} was not refused: ${ran.exit} ${ran.stderr.trim()}`);
+        check(bytes.equals(fs.readFileSync(file)) && hist.equals(fs.readFileSync(history)), `541 s293: ${label} wrote`);
+      };
+      try {
+        equal(train(['add', 'kept', '--title', 'Kept note', '--place', 'foundation']).exit, 0, '541 s293: add');
+        equal(train(['set', 'kept', '--note', 'First writer']).exit, 0, '541 s293: an initial note');
+        unchanged(['set', 'kept', '--note', 'Second writer'], 'a second writer over the first');
+        equal(stored(), 'First writer', '541 s293: the first writer\'s note was replaced');
+        fs.writeFileSync(notePath, 'Rewritten from a file\n');
+        unchanged(['set', 'kept', '--note-path', notePath], 'a rewrite through --note-path');
+        unchanged(['set', 'kept', '--note', 'First'], 'a note that drops stored text');
+        equal(train(['set', 'kept', '--note', 'First writer']).exit, 0, '541 s293: the same note');
+        equal(train(['set', 'kept', '--note', 'First writer. Then more.']).exit, 0, '541 s293: an appended sentence');
+        const block = (done: string) => ' || m1 ' + JSON.stringify({ kind: 'work', done });
+        fs.writeFileSync(notePath, 'First writer. Then more.' + block('one') + '\n');
+        equal(train(['set', 'kept', '--note-path', notePath]).exit, 0, '541 s293: a block added through --note-path');
+        equal(train(['set', 'kept', '--note', 'First writer. Then more.' + block('two')]).exit, 0, '541 s293: a block-only change');
+        equal(stored(), 'First writer. Then more.' + block('two'), '541 s293: the changed block was not stored');
+        unchanged(['set', 'kept', '--note', 'Other prose.' + block('two')], 'a block kept with its prose rewritten');
+        equal(train(['set', 'kept', '--lane', 'hubs', '--group', 'train']).exit, 0, '541 s293: lane and group only');
+        equal(stored(), 'First writer. Then more.' + block('two'), '541 s293: a lane edit changed the note');
+      } finally { fs.writeFileSync(file, saved); fs.writeFileSync(history, log); }
+    }
     fs.writeFileSync(file, '{broken');
     check(train(['add', 'third', '--title', 'Bad', '--place', 'foundation']).exit !== 0, '541: corrupt record refused');
     equal(fs.readFileSync(file, 'utf8'), '{broken', '541: corrupt record preserved');
@@ -38628,19 +38841,49 @@ async function section555(): Promise<void> {
     // Dynamic access keeps the missing export at the BASE a behavioural failure, not a type error.
     const audit = (kc as unknown as {auditProblems: (text: string) => string[]}).auditProblems;
     check(typeof audit === 'function', '555: auditProblems export is missing');
-    const fixture = (train: string, why: string) => `TRAIN: ${train}\nWHY NOW:\n${why}\nSIZE: small`;
-    const release = (why: string) => fixture('release-1-5-2 (foundation)', why);
+    const fixture = (train: string, why: string, rest = '') => `TRAIN: ${train}\nWHY NOW:\n${why}\nSIZE: small${rest}`;
+    // A release KICKOFF is known by what it does (kickoffs/s293-r2 row 16): here, a version bump row.
+    const bump = '\nROWS:\n1. **The 1.5.2 bump commit.**\n   Done when: committed.';
+    const release = (why: string) => fixture('release-1-5-2 (foundation)', why, bump);
     check(audit(release('')).length === 1, '555: release without Audit passed');
     equal(JSON.stringify(audit(release('- **Audit:** library-auditor answered [[letters/notes/audit-answer]].'))), '[]', '555: answered release refused');
     check(audit(release('- **Audit:** library-auditor answered.')).length === 1, '555: release without letter passed');
     check(audit(release('- **Audit:** someone answered [[letters/notes/audit-answer]].')).length === 1, '555: release without auditor passed');
     equal(JSON.stringify(audit(fixture('auditor-check', ''))), '[]', '555: non-release needs no audit');
+    // s293-r2 row 16: a release-prefixed TRAIN alone (a documentation-only Kickoff) needs no Audit; release content does,
+    // whatever the TRAIN id says.
+    equal(JSON.stringify(audit(fixture('release-notes-wording (lane:docs)', '', '\nROWS:\n1. **Reword the release recipe.**\n   Done when: committed.'))), '[]', '555 s293-r2: a documentation-only release-prefixed Kickoff needed an Audit');
+    check(audit(fixture('auditor-check', '', bump)).length === 1, '555 s293-r2: a version bump row under another TRAIN id passed without Audit');
+    check(audit(fixture('auditor-check', '', '\nCHARTER: Effective on the yes. Only Eric\'s named `publish 1.5.2` reply authorizes the public push.')).length === 1, '555 s293-r2: a publish CHARTER passed without Audit');
+    equal(JSON.stringify(audit(fixture('auditor-check', '', '\nCHARTER: Effective on the yes. No push, tag, release or publish.'))), '[]', '555 s293-r2: a CHARTER refusing publication needed an Audit');
+    check(audit(fixture('auditor-check', '', '\nRELEASE: 1.5.2')).length === 1, '555 s293-r2: a RELEASE header passed without Audit');
+    // The reader's F12: a CHARTER grants publishing only by naming `publish <version>`; a guide's name grants nothing.
+    equal(JSON.stringify(audit(fixture('auditor-check', '', '\nCHARTER: Effective on the yes. Update the publishing guide and publish its page.'))), '[]', '555 s293-r2: a CHARTER naming the publishing guide needed an Audit');
+    check(audit(fixture('auditor-check', '', '\nCHARTER: Effective on the yes. Covers the tag and publishes 1.5.2 on Eric\'s reply.')).length === 1, '555 s293-r2: a CHARTER publishing 1.5.2 passed without Audit');
+    check(audit(fixture('auditor-check', '', '\nCHARTER: Effective on the yes. After Eric names `publish 1.5.2`, push once, and write if `main` has not moved.')).length === 1, '555 s293-r2: a later "not" hid a CHARTER publishing 1.5.2');
+    equal(JSON.stringify(audit(fixture('auditor-check', '', '\nCHARTER: Effective on the yes. Never publish 1.5.2 here.'))), '[]', '555 s293-r2: a CHARTER refusing to publish 1.5.2 needed an Audit');
+    // The reader's F12, F13 and F18: the release itself, a noun naming a version, and a fenced example.
+    check(audit(fixture('auditor-check', '', '\nCHARTER: Effective on the yes. Publish the signed release after the audit, never before.')).length === 1, '555 s293-r2: a CHARTER publishing the release passed without Audit');
+    equal(JSON.stringify(audit(fixture('auditor-check', '', '\nCHARTER: Effective on the yes. Update the publishing guide for 1.7.4 and the publish folder note for 1.7.4.'))), '[]', '555 s293-r2: a guide naming a version needed an Audit');
+    equal(JSON.stringify(audit(fixture('auditor-check', '', '\nROWS:\n1. **Document the header.** The form:\n   ```text\n   RELEASE: 1.5.2\n   ```\n   Done when: committed.'))), '[]', '555 s293-r2: a fenced RELEASE example needed an Audit');
+    // The reader's F22 and F24: a heading naming the bump procedure, and a column-zero example inside a tilde fence.
+    equal(JSON.stringify(audit(fixture('auditor-check', '', '\nROWS:\n1. **Document the version bump procedure.**\n   Done when: committed.'))), '[]', '555 s293-r2: a row about the bump procedure needed an Audit');
+    equal(JSON.stringify(audit(fixture('auditor-check', '', '\nROWS:\n1. **Document the header.**\n~~~\nRELEASE: 1.5.2\n~~~\n   Done when: committed.'))), '[]', '555 s293-r2: a tilde-fenced RELEASE example needed an Audit');
+    check(audit(fixture('auditor-check', '', '\nROWS:\n1. **The 1.5.2 version bump.**\n   Done when: committed.')).length === 1, '555 s293-r2: a 1.5.2 version bump row passed without Audit');
+    // The reader's F23, F27 and F28.
+    check(audit(fixture('auditor-check', '', '\nCHARTER: Effective on the yes. Publish Deskpost when the audit is green.')).length === 1, '555 s293-r2: a CHARTER publishing Deskpost passed without Audit');
+    check(audit(fixture('auditor-check', '', '\nROWS:\n1. Use ```x``` here.\nRELEASE: 1.5.2\n   Done when: committed.')).length === 1, '555 s293-r2: an inline triple-backtick span hid a RELEASE header');
+    check(audit(fixture('auditor-check', '', '\nROWS:\n1. **Bump the version.**\n   Done when: kernel/package.json says 1.5.2.')).length === 1, '555 s293-r2: a row headed Bump the version passed without Audit');
+    // The reader's F29 and F30: documentation that bumps an example or publishes a guide is no release work.
+    equal(JSON.stringify(audit(fixture('auditor-check', '', '\nROWS:\n1. **Bump the example revision in the guide.**\n   Done when: committed.'))), '[]', '555 s293-r2: bumping a guide example needed an Audit');
+    equal(JSON.stringify(audit(fixture('auditor-check', '', '\nCHARTER: Effective on the yes. Publish the installation guide for Deskpost.'))), '[]', '555 s293-r2: publishing a guide needed an Audit');
+    check(audit(fixture('auditor-check', '', '\nROWS:\n1. Bump the version to 1.5.2.\n   Done when: committed.')).length === 1, '555 s293-r2: a row bumping the version passed without Audit');
     // The CLI must collect this rule even without a train register.
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'c73-audit-'));
     try {
       const block = kc.templateBlock(fs.readFileSync(path.join(PROGRAM_ROOT, 'docs/kickoff-template.md'), 'utf8'));
       const file = path.join(temp, 'kickoff.md');
-      fs.writeFileSync(file, block.replace(/^TRAIN:.*$/m, 'TRAIN: release-1-5-2').replace(/^- \*\*Audit:\*\*.*\r?\n/m, ''));
+      fs.writeFileSync(file, block.replace(/^TRAIN:.*$/m, 'TRAIN: release-1-5-2').replace(/^- \*\*Audit:\*\*.*\r?\n/m, '').replace(/^ROWS:/m, 'ROWS:\n0. **The 1.5.2 bump commit.**\n   Done when: committed.'));
       const child = spawnSync(process.execPath, [path.join(PROGRAM_ROOT, 'tools/kickoff-check.mts'), file], { env: kickoffFixtureEnv(temp),encoding:'utf8', windowsHide:true});
       check(child.status === 1 && child.stdout.includes('Audit'), '555: CLI did not refuse missing release audit');
     } finally { fs.rmSync(temp, {recursive:true, force:true}); }
@@ -38942,7 +39185,7 @@ async function section560(): Promise<void> {
 if (selected(560)) await section560();
 
 
-// --- 561. A CRASHED RECOVERY GUARD IS NEVER STOLEN (c78 row 1) ---------------------------------------------
+// --- 561. A CRASHED RECOVERY GUARD IS REAPED ONLY AFTER ITS STALE INTERVAL (c78 row 1, c266 row 3) ---------
 async function section561(): Promise<void> {
   const w = await seatClaimWorkspace('c78-guard', { pin: false });
   const children: ReturnType<typeof spawn>[] = [];
@@ -38965,16 +39208,35 @@ async function section561(): Promise<void> {
     const gone = spawnSync(process.execPath, ['-e', ''], { windowsHide: true }).pid!;
     const old = new Date(Date.now() - 120_000);
     const record = `pid=${gone}\nstart=1970-01-01T00:00:00.0000000Z\n`;
-    fs.writeFileSync(lock, record); fs.writeFileSync(guard, record);
+    fs.writeFileSync(lock, record);
     const signals = path.join(w.root, 'signals'), log = path.join(w.root, 'holders.log');
     fs.mkdirSync(signals);
     const script = path.join(w.root, 'recover.mjs');
     fs.writeFileSync(script, `import * as fs from 'node:fs';
+      import {createRequire,syncBuiltinESMExports} from 'node:module';
       import {enterBookLock,exitBookLock,setAfterJudgedStale} from ${JSON.stringify(pathToFileURL(path.join(PROGRAM_ROOT, 'kernel/src/locks.ts')).href)};
       const [ws,signals,log,role,mode]=process.argv.slice(2);
-      if(mode==='blocked') setAfterJudgedStale(()=>{setAfterJudgedStale(undefined);fs.writeFileSync(signals+'/'+role,'');
-        const end=Date.now()+15000;while(!fs.existsSync(signals+'/go')&&Date.now()<end)Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);});
-      try {const l=enterBookLock(ws,'shelf/demo',2);fs.appendFileSync(log,role+' enter\\n');
+      const wait=(name)=>{const end=Date.now()+30000;while(!fs.existsSync(signals+'/'+name)&&Date.now()<end)Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);};
+      const cjs=createRequire(import.meta.url)('node:fs');
+      const {unlinkSync,mkdirSync}=cjs;
+      cjs.unlinkSync=(file)=>{
+        if(String(file).endsWith('shelf-demo.lock')) {
+          if(mode==='crash') process.exit(0);
+          if(mode==='winner') {fs.writeFileSync(signals+'/winner','');wait('release-winner');}
+        }
+        if(String(file).endsWith('shelf-demo.lock.recover')) {
+          const guard=fs.readFileSync(file,'utf8');
+          if(fs.existsSync(signals+'/aged-guard')&&guard===fs.readFileSync(signals+'/aged-guard','utf8')) fs.appendFileSync(signals+'/reaped',role+'\\n');
+        }
+        unlinkSync(file);
+      };
+      cjs.mkdirSync=(dir,...args)=>{
+        if(mode==='late'&&String(dir).endsWith('.recovery-reaping')) {fs.writeFileSync(signals+'/late','');wait('release-late');}
+        return mkdirSync(dir,...args);
+      };
+      syncBuiltinESMExports();
+      if(mode==='blocked') setAfterJudgedStale(()=>{setAfterJudgedStale(undefined);fs.writeFileSync(signals+'/'+role,'');wait('go');});
+      try {const l=enterBookLock(ws,'shelf/demo',mode==='late'?0:2);fs.appendFileSync(log,role+' enter\\n');
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,100);fs.appendFileSync(log,role+' exit\\n');exitBookLock(l);process.stdout.write('entered');}
       catch(e){process.stdout.write(e.message);}`);
     const start = (role: string, mode: string) => new Promise<string>((resolve) => {
@@ -38983,31 +39245,52 @@ async function section561(): Promise<void> {
       child.stdout.on('data', c => output += String(c)); child.stderr.on('data', c => output += String(c));
       child.on('close', () => resolve(output));
     });
+    const waitForSignal = async (name: string) => {
+      const end = Date.now() + 15_000, file = path.join(signals, name);
+      while (!fs.existsSync(file) && Date.now() < end) await sleep(20);
+      if (!fs.existsSync(file)) throw Error(`561: no ${name} signal from a fixture process`);
+    };
+    equal(await start('Crash', 'crash'), '', '561: fixture crashes while the real recovery guard is held');
+    const guardRecord = fs.readFileSync(guard, 'utf8');
+    const crashedOwner = /^pid=(\d+)$/m.exec(guardRecord)?.[1] ?? '';
+    check(Boolean(crashedOwner), '561: the crashed recoverer wrote its own identity');
+    const fresh = new Date(Date.now() + 60_000); // Keep the fresh-age case stable on a loaded runner.
+    fs.utimesSync(guard, fresh, fresh);
     const a = start('A', 'blocked'), b = start('B', 'blocked');
-    const end = Date.now() + 15000;
-    while ((!fs.existsSync(path.join(signals, 'A')) || !fs.existsSync(path.join(signals, 'B'))) && Date.now() < end) await sleep(20);
-    check(fs.existsSync(path.join(signals, 'A')) && fs.existsSync(path.join(signals, 'B')), '561: both recoverers reached the seam');
+    await Promise.all([waitForSignal('A'), waitForSignal('B')]);
     fs.writeFileSync(path.join(signals, 'go'), '');
     const outputs = await Promise.all([a, b]);
     check(outputs.every(s => s !== 'entered'), `561: a recoverer stole the guard: ${outputs.join(' | ')}`);
-    check(fs.existsSync(guard) && fs.readFileSync(guard, 'utf8') === record, '561: crashed guard preserved');
+    check(fs.existsSync(guard) && fs.readFileSync(guard, 'utf8') === guardRecord, '561: fresh crashed guard preserved');
     check(!fs.existsSync(log), '561: no holder entered behind the guard');
     const forward = guard.replace(/\\/g, '/');
     for (const output of outputs) check(output.includes(process.platform === 'win32' ? 'Remove-Item -LiteralPath' : 'rm --'), '561: confirmed timeout includes copyable removal');
     // Manual removal is copyable; section 120 permits only locks.ts's removal-command form.
-    for (const output of outputs) check(output.includes(forward) && output.includes(String(gone)) && output.includes('safe') && output.includes('again'), `561: confirmed timeout names recovery: ${output}`);
+    for (const output of outputs) check(output.includes(forward) && output.includes(crashedOwner) && output.includes('safe') && output.includes('again'), `561: confirmed timeout names recovery: ${output}`);
     const view = deskOverview({ workspace: w.workspace, seat: 'first' });
     check(String(JSON.stringify(view['stale_recovery_guards'])).includes(forward), '561: Desk names guard');
     const frame = dashboardText(view, { width: 2000, now: Date.now() });
-    check(frame.includes(forward) && frame.includes(String(gone)) && frame.includes('again'), '561: dashboard names recovery');
+    check(frame.includes(forward) && frame.includes(crashedOwner) && frame.includes('again'), '561: dashboard names recovery');
     const doctor = JSON.parse(w.as(agent, ['doctor', '--json', '--workspace', w.workspace]).stdout) as { library_checks: { check: string; status: string; detail: string }[] };
     const row = doctor.library_checks.find(r => r.check === 'locks.stale-recovery-guard');
-    check(row?.status === 'warn' && row.detail.includes(forward) && row.detail.includes(String(gone)), `561: doctor WARN: ${JSON.stringify(row)}`);
-    // The copyable removal is exercised only in this fixture; no automatic removal is allowed.
-    fs.unlinkSync(guard);
-    const acquired = enterBookLock(w.workspace, 'shelf/demo', 2); exitBookLock(acquired);
-    const holders = await Promise.all([start('A', 'clear'), start('B', 'clear')]);
-    check(holders.every(s => s === 'entered'), '561: both holders can retry after manual removal');
+    check(row?.status === 'warn' && row.detail.includes(forward) && row.detail.includes(crashedOwner), `561: doctor WARN: ${JSON.stringify(row)}`);
+    const aged = guardRecord.replace(/^acquired=.*$/m, 'acquired=' + old.toISOString());
+    fs.writeFileSync(guard, aged);
+    fs.utimesSync(guard, old, old);
+    fs.writeFileSync(path.join(signals, 'aged-guard'), aged);
+    const late = start('Late', 'late');
+    await waitForSignal('late');
+    const winner = start('Winner', 'winner');
+    await waitForSignal('winner');
+    const winningGuard = fs.readFileSync(guard, 'utf8');
+    check(winningGuard !== aged, '561: the first recoverer replaced the stale guard');
+    fs.writeFileSync(path.join(signals, 'release-late'), '');
+    check((await late).includes('Another operation holds the lock'), '561: the late reaper could not enter');
+    equal(fs.readFileSync(guard, 'utf8'), winningGuard, '561: the late reaper leaves the winning guard intact');
+    equal(fs.readFileSync(path.join(signals, 'reaped'), 'utf8'), 'Winner\n', '561: exactly one contender removed the stale guard');
+    fs.writeFileSync(path.join(signals, 'release-winner'), '');
+    equal(await winner, 'entered', '561: ordinary contender recovers without manual removal');
+    check(!fs.existsSync(guard), '561: no recovery guard left after both contenders');
     let inside = 0, most = 0;
     for (const line of fs.readFileSync(log, 'utf8').trim().split('\n')) { inside += line.endsWith(' enter') ? 1 : -1; most = Math.max(most, inside); }
     equal(most, 1, '561: holders never overlap'); equal(inside, 0, '561: holders leave');
@@ -39021,6 +39304,19 @@ async function section561(): Promise<void> {
     check(message.includes(removal) && message.indexOf('check that pid is gone first') < message.indexOf(removal), '561: unconfirmed owner must be checked before manual removal');
     const unknown = dashboardText(deskOverview({ workspace: w.workspace, seat: 'first' }), { width: 2000, now: Date.now() });
     check(unknown.includes('could not confirm the owner is gone') && !unknown.includes('safe'), '561: unconfirmed Desk line');
+    for (const [field, malformed] of [
+      ['start', aged.replace(/^start=.*$/m, 'start=2001-02-30T00:00:00.0000000Z')],
+      ['acquired', aged.replace(/^acquired=.*$/m, 'acquired=2001-02-30T00:00:00.000Z')],
+    ] as const) {
+      fs.writeFileSync(lock, record);
+      fs.writeFileSync(guard, malformed);
+      fs.utimesSync(guard, old, old);
+      let blocked = false;
+      try { exitBookLock(enterBookLock(w.workspace, 'shelf/demo', 0)); }
+      catch (error) { blocked = (error as Error).message.includes('Another operation holds the lock'); }
+      check(blocked && fs.existsSync(guard) && fs.readFileSync(guard, 'utf8') === malformed,
+        `561: impossible ${field} date blocks recovery and preserves the guard`);
+    }
     console.log(`561 confirmed timeout: ${outputs[0]}\n561 dashboard: ${frame}\n561 doctor: ${JSON.stringify(row)}\n561 unconfirmed: ${message}`);
   } catch (error) { failures.push(`section 561 stopped early: ${(error as Error).message}`); }
   finally { for (const child of children) if (child.exitCode === null) child.kill(); w.dispose(); }
@@ -39902,6 +40198,19 @@ async function section579(): Promise<void> {
     put('loose.txt', 'unrelated\n'); put('README.md', '# Docs with unrelated file\n'); git('add', 'README.md');
     const docs = run('commit', '-qm', 'docs fast path'); equal(docs.status, 0, '579: docs commit with untracked file failed: ' + docs.stdout + docs.stderr);
     check(!(docs.stdout + docs.stderr).includes('selected sections'), '579: docs commit reached selection');
+    const docsGate = path.join(PROGRAM_ROOT, 'tools', 'docs-gate.ts');
+    const outside = path.join(root, 'outside');
+    fs.mkdirSync(outside);
+    const fallback = 'After checking that the working tree matches the index, the hook runs `node tools/gate.ts --tier commit`.';
+    const realGate = (cwd: string, extra: Record<string, string> = {}) =>
+      spawnSync(process.execPath, [docsGate], { cwd, env: { ...env, ...extra }, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+    put('code.ts', 'next staged change\n'); git('add', 'code.ts');
+    const declined = realGate(root);
+    equal(declined.status, 4, '579: real docs gate should decline the staged code');
+    check(declined.stdout.includes('not a docs-only commit') && declined.stdout.includes(fallback), `579: staged code diagnostic: ${declined.stdout}`);
+    const undecided = realGate(outside, { GIT_CEILING_DIRECTORIES: root });
+    equal(undecided.status, 1, '579: real docs gate should report an exception outside a repository');
+    check(undecided.stderr.includes('not in a git working tree') && undecided.stderr.includes(fallback), `579: exception diagnostic: ${undecided.stderr}`);
   } catch (error) { failures.push(`section 579 stopped early: ${(error as Error).message}`); }
   finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
@@ -41989,7 +42298,7 @@ if (selected(612)) await section612();
 async function section613(): Promise<void> {
   const module = await import('../src/bmstatus.ts');
   const access = (module as unknown as { BASIC_MEMORY_ACCESS?: string }).BASIC_MEMORY_ACCESS ?? '';
-  for (const word of ['Postbox', 'bm_project', 'bm_write', 'bm_move', 'import only reads the storage folder', 'shared-collection writers refuse on a Basic Memory 1.0 server', 'tool list cannot be read'])
+  for (const word of ['Postbox', 'bm_project', 'bm_write', 'bm_move', 'import only reads the storage folder', 'retired attached writers refuse on a Basic Memory 1.0 server', 'tool list cannot be read'])
     check(access.includes(word), '613: access names ' + word);
   check([...access.matchAll(/\b\d+\.\d+\b/g)].every(match => match[0] === '1.0'), '613: access has no stale version number');
   check(access.length > 0 && fs.readFileSync(path.join(PROGRAM_ROOT, 'docs/guides/basic-memory.md'), 'utf8').includes(access), '613: guide and status say the same thing');
@@ -44585,12 +44894,13 @@ async function section663(): Promise<void> {
     fs.mkdirSync(path.dirname(statePath), { recursive: true });
     fs.writeFileSync(statePath, JSON.stringify({ schema: 1, url: 'http://127.0.0.1:9/mcp', project_name: 'deskpost', project_id: 'aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa', library_id: 'bbbbbbbb-2222-4bbb-8bbb-bbbbbbbbbbbb', library_card: 'Home' }, null, 2) + '\n');
     const START = '# Start\n\nThe first text.\n';
+    const LISTED_START = '---\npermalink: books/demo/wiki/start\n---\n\n' + START;
     let made = 0;
-    const stand = async (extra: string[] = []) => {
+    const stand = async (extra: string[] = [], initial = START) => {
       const storage = path.join(w.root, `server-${(made += 1)}`);
       fs.mkdirSync(path.join(storage, 'books', 'demo', 'wiki'), { recursive: true });
       fs.writeFileSync(path.join(storage, 'books', 'demo', 'wiki', '_book.md'), '# Demo\n');
-      fs.writeFileSync(path.join(storage, 'books', 'demo', 'wiki', 'start.md'), START);
+      fs.writeFileSync(path.join(storage, 'books', 'demo', 'wiki', 'start.md'), initial);
       const server = await startFakeBasicMemory(storage, ['--call-log', ...extra]);
       servers.push(server);
       const connected = w.as(agent, ['basic-memory', 'setup', '--url', server.url, '--collection', 'stand-in-collection', '--shared-writes', 'on', '--workspace', lib, '--json']);
@@ -44604,8 +44914,8 @@ async function section663(): Promise<void> {
       fs.writeFileSync(file, value);
       return file;
     };
-    const run = (action: string, page: string, file: string, tail: string[], who = agent) =>
-      w.as(who, ['shared', action, 'demo', page, '--content-path', file, ...tail, '--seat', 'writer', '--workspace', lib, '--json']);
+    const run = (action: string, page: string, file: string, tail: string[], who = agent, extra: Record<string, string> = {}) =>
+      w.as(who, ['shared', action, 'demo', page, '--content-path', file, ...tail, '--seat', 'writer', '--workspace', lib, '--json'], extra);
     const json = (ran: { stdout: string }): Record<string, unknown> => {
       try { return JSON.parse(ran.stdout) as Record<string, unknown>; } catch { return {}; }
     };
@@ -44662,13 +44972,25 @@ async function section663(): Promise<void> {
     check(conflictId !== '' && records(a.storage).includes(`${conflictId}.md`), `663: the record of a refused write was not left: ${conflictId}`);
 
     // A lost page write: unsettled, its record id named, never sent again.
-    const lost = await stand(['--outcome-unknown', 'bm_write:4:lost']);
+    const lost = await stand(['--outcome-unknown', 'bm_write:4:lost'], LISTED_START);
     const lostWrite = write('replace-page', 'start', corrected);
     const lostId = /change record is (\S+);/.exec(lostWrite.applied.stderr)?.[1] ?? '';
     check(lostWrite.applied.exit !== 0 && lostWrite.applied.stderr.includes('is unsettled') && lostWrite.applied.stderr.includes('deskpost shared reconcile demo') && lostId !== '' && records(lost.storage).includes(`${lostId}.md`),
       `663: a lost page write was not reported unsettled with its record id: ${said(lostWrite.applied)}`);
+    check(lostWrite.applied.stderr.includes('books/demo/wiki/start.md holds other text') &&
+      lostWrite.applied.stderr.includes('reconcile demo to check which recorded text is current'),
+      `663: a lost page write states the read-back and what reconcile checks: ${said(lostWrite.applied)}`);
     equal(lost.writes(), 4, '663: a lost page write was sent again (base, body, record and page are four bm_write calls)');
-    equal(fs.readFileSync(path.join(lost.storage, 'books', 'demo', 'wiki', 'start.md'), 'utf8'), START, '663: a lost page write changed the page');
+    equal(fs.readFileSync(path.join(lost.storage, 'books', 'demo', 'wiki', 'start.md'), 'utf8'), LISTED_START, '663: a lost page write changed the page');
+
+    const timed = await stand(['--outcome-unknown', 'bm_write:4:lost', '--write-step', '4:hang'], LISTED_START);
+    const timedPreview = run('replace-page', 'start', corrected, ['--preflight']);
+    const timedApply = run('replace-page', 'start', corrected, ['--user-confirmed', '--plan-id', String(json(timedPreview)['plan_id'])],
+      agent, { LIBRARY_MCP_TIMEOUT_MS: '1500' });
+    check(timedApply.exit !== 0 && timedApply.stderr.includes('MCP tools/call (bm_write) failed') &&
+      timedApply.stderr.includes('did not answer within 1.5 s') && timedApply.stderr.includes('holds other text'),
+      `663: a lost request names the timed-out tool and the observed text: ${said(timedApply)}`);
+    equal(timed.writes(), 4, '663: a timed-out page write was not sent again');
 
     // An older cache can hold a stale receipt. The writer ignores and preserves it.
     await stand(['--drop-tool', 'bm_schema']);
@@ -48534,7 +48856,7 @@ if (selected(738)) await section738();
 async function section739(): Promise<void> {
   const help = runCli(['hub', 'edit', '--help']);
   equal(help.exit, 0, '739: help exit');
-  check(help.stdout.includes('[--preflight | [--user-confirmed] --plan-id <id>]'), '739: optional reader confirmation in usage');
+  check(help.stdout.includes('[--preflight [--show-sections] | [--user-confirmed] --plan-id <id>]'), '739: optional reader confirmation in usage');
   check(help.stdout.includes('remove-section, replace-section and replace-body need --user-confirmed'), '739: help names every gated mode');
 }
 if (selected(739)) await section739();
@@ -49504,7 +49826,12 @@ async function section763(): Promise<void> {
   same(trainProblems('TRAIN: a (lane:fixes; this unit also carries b, trailing prose)', record), [], '763: trailing prose remains allowed');
   const block = templateBlock(fs.readFileSync(path.join(PROGRAM_ROOT, 'docs/kickoff-template.md'), 'utf8'));
   const options = { adrFiles: fs.readdirSync(path.join(PROGRAM_ROOT, 'docs/adr')), train: { record: { schema: 1, items: [{ id: 'release-9-9-9', status: 'open' }] } } };
-  const release = (audit: string, push = '') => block.replace(/^TRAIN:.*$/m, 'TRAIN: `release-9-9-9` (foundation)').replace(/^WHY NOW:/m, 'WHY NOW:\n' + audit).replace(/^ROWS:/m, 'ROWS:\n' + push);
+  // A release Kickoff by its content (kickoffs/s293-r2 row 16): the publish CHARTER sentence makes it one.
+  const publish = (text: string) => text.replace(/^CHARTER\b.*$/m, line => line + ' Only Eric\'s named `publish 9.9.9` reply authorizes the public push.');
+  const docsOnly = (audit: string, push = '') => block.replace(/^TRAIN:.*$/m, 'TRAIN: `release-9-9-9` (foundation)').replace(/^WHY NOW:/m, 'WHY NOW:\n' + audit).replace(/^ROWS:/m, 'ROWS:\n' + push);
+  const release = (audit: string, push = '') => publish(docsOnly(audit, push));
+  check(release('') !== docsOnly(''), '763: the publish CHARTER fixture did not change the CHARTER');
+  same(kickoffVerdict(docsOnly(''), options).problems, [], '763 s293-r2: a release-prefixed TRAIN alone needed an Audit');
   check(kickoffVerdict(release(''), options).problems.some(p => p.includes('Audit:')), '763: backticked release without Audit refused');
   check(kickoffVerdict(release('- **Audit:** library-auditor answered.'), options).problems.some(p => p.includes('Audit:')), '763: backticked release Audit without letter refused');
   const audit = '- **Audit:** library-auditor answered [[letters/notes/audit-answer]].';
@@ -50137,6 +50464,9 @@ if (selected(780) && prerequisite(780, () => !isCompiled(), 'requires source CI 
 async function section781(): Promise<void> {
   const http = await import('node:http');
   const { childEnv } = await import('./gate-env.ts');
+  const { pythonCommand } = await import(pathToFileURL(path.join(PROGRAM_ROOT, 'tools/land.mts')).href);
+  if (!prerequisite(781, () => spawnSync(pythonCommand(), ['-I', '-c', 'pass'], { windowsHide: true }).status === 0,
+    'requires platform Python on PATH for the isolated secret reader')) return;
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-land-')));
   const repo = path.join(root, 'repo'), tool = path.join(PROGRAM_ROOT, 'tools/land.mts');
   fs.mkdirSync(repo);
@@ -50471,6 +50801,8 @@ if (selected(786) && prerequisite(786, () => !isCompiled(), 'requires source gat
 // --- 787. Landing chooses the interpreter and isolates the reader (c136). ---
 async function section787(): Promise<void> {
   const landing = await import(pathToFileURL(path.join(PROGRAM_ROOT, 'tools/land.mts')).href);
+  if (!prerequisite(787, () => spawnSync(landing.pythonCommand(), ['-I', '-c', 'pass'], { windowsHide: true }).status === 0,
+    'requires platform Python on PATH for the isolated secret reader')) return;
   const head = 'a'.repeat(40);
   for (const platform of ['linux', 'darwin', 'win32'])
     equal(landing.pythonCommand?.(platform), platform === 'win32' ? 'python' : 'python3', '787: interpreter for ' + platform);
@@ -50640,7 +50972,9 @@ if (selected(788) && prerequisite(788, () => !isCompiled(), 'requires source gat
 
 // --- 789. Production reader diagnostics and nonempty reader cleanup (c137). ---
 async function section789(): Promise<void> {
-  const {land, execute} = await import(pathToFileURL(path.join(PROGRAM_ROOT,'tools/land.mts')).href);
+  const {land, execute, pythonCommand} = await import(pathToFileURL(path.join(PROGRAM_ROOT,'tools/land.mts')).href);
+  if (!prerequisite(789, () => spawnSync(pythonCommand(), ['-I', '-c', 'pass'], { windowsHide: true }).status === 0,
+    'requires platform Python on PATH for the isolated secret reader')) return;
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'kernel-reader-boundary-')));
   const secret='fixture-reader-traceback-value'; // gitleaks:allow (a value this test plants)
   try {

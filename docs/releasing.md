@@ -293,7 +293,7 @@ core.autocrlf=false`) in the session's scratch folder:
    `node tools/test-built-release.ts --release <scratch>/rel --previous-release <pf>/v<prev>/rel --work <scratch>/fx-win`.
    For Linux, use the `deskpost-clean` procedure below with the same two releases.
 3. The compiled self-test sections (115-117, 129-138, 143, 144 with its built-release half, 146-151; also
-   10, 25-36, 40, 59, 60, 68, 85, 86, 97, 221-227, 229, 230, 232-239, 1051, 1053, 1072, 1088, 1093-1095, 1197 and 1954), named in
+   10, 25-36, 39, 40, 59, 60, 68, 85, 86, 97, 221-227, 229, 230, 232-239, 1051, 1053, 1072, 1088, 1093-1095, 1197 and 1954), named in
    `LIBRARY_SELFTEST_SECTIONS` and run under Node (`node test/run-parallel.ts` from `kernel/`). Use the
    compiled self-test child PATH above, with
    `LIBRARY_SELFTEST_KERNEL` naming the release's own extracted `library.exe` (Windows' `tar.exe -xf`) and
@@ -307,7 +307,10 @@ core.autocrlf=false`) in the session's scratch folder:
    Run 1197 in a quiet Windows fixture environment because its move check refuses while other Deskpost writers are active.
 
 **The Windows source gate**, after build and judge: `node tools/gate.ts --tier release --commit <candidate SHA>` from
-the reviewed checkout. Under Node on Windows the self-test runner's process reader (`kernel/test/run-parallel.ts`,
+the reviewed checkout. Before starting it, run `node kernel/test/gate-lock.ts --status`. If it lists a holder or a queued
+builder, coordinate the start with them. The release tier takes every slot.
+
+Under Node on Windows the self-test runner's process reader (`kernel/test/run-parallel.ts`,
 through `runInstalledProcess` in `kernel/src/win32proc.ts`) asks a Deskpost executable for each child's identity: the
 one `DESKPOST_KERNEL` names, else one found through PATH. The gate drops every PATH entry that holds a `deskpost` shim
 from its children, and the fenced child has no Deskpost folder on PATH, so there only `DESKPOST_KERNEL` can name it.
@@ -444,6 +447,8 @@ Kickoff names.
 ## Harness looks
 
 Once per release, use disposable fixture Libraries and real signed-in harness sessions to take each look below.
+Extract a separate copy from the judged archive for the harness looks and verify that its binary has the exact judged
+SHA-256. Point the harness sessions at that copy and reserve the compiled self-test extraction for the self-test.
 On the release review page record the candidate commit, exact binary SHA-256, harness version, step, observed
 result and evidence. A fresh binary needs fresh observations. If a model declines before a tool call, record
 that separately from a hook-level refusal; neither proves an event reached a model's context.

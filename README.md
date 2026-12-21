@@ -214,7 +214,7 @@ what is in them.
 
 ## Roadmap
 
-The current release is **1.7.11**, "Restart Recovery and Letter Archives". Deskpost reports what a restart left behind, can free a proven older seat binding on Windows while keeping its conversation, and can archive eligible closed letters after approval. Closeout and shared Book edits report more clearly what landed and what still needs checking. The full roadmap is [`docs/roadmap.md`](docs/roadmap.md).
+The current release is **1.7.12**, "Quieter Restarts and Clearer Library Feedback". The main menu opens without a restart notice, full-text search shares its page budget across open Books, and Hub item replacement previews explain what would be removed. The full roadmap is [`docs/roadmap.md`](docs/roadmap.md).
 In short:
 
 - **Next: builders working from Webtop**, reading and writing the shared collection, alongside the remaining work for builders to share the gate.

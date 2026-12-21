@@ -27,7 +27,9 @@ WHY NOW:
 - <goal, evidence at the base, and what already does it>
 - <when citing a push command as evidence, quote the exact form and name the run or record it came from. Put the evidence here. Put actual work in ROWS or OPEN and its authorization in CHARTER.>
 - **How this could cost time later:** <likeliest wasted run and what prevents it>
-- **Lane:** <one lane from docs/areas.json; an exception is Eric's yes, quoted here>
+- **Lane:** <the lane from docs/areas.json that holds most of the rows>
+- **Cross-lane:** <each OWNS PATHS file in another lane's area, in backticks, with its reason; one line per crossing, or leave the line out>
+- **Second read:** <when OWNS or OWNS PATHS holds a sensitive path: `library-auditor`, by letter. The request names the base and candidate head, and either the Hub to open and the exact Kickoff page the auditor can read (the build Hub's `projects/` path and its `kickoffs/` page for this unit) or, when that Hub route is unavailable, carries the approved Kickoff text with its SHA-256>
 
 OWNS PATHS:
 - `<path or pattern>`
@@ -61,9 +63,9 @@ A row whose proof needs Claude Code's or Codex's own decision (what the harness 
 permission) names a fixture model of that decision plus one recorded live check, because a self-test cannot run
 either harness (s238-r2).
 
-`lane:fixes` in TRAIN is an example: write the item's actual placement. A Kickoff stays in one lane, with shared
-files only where a row needs them. An exception is Eric's yes, quoted on that Kickoff; ordinary authoring has no
-field for it, and the checker's legacy `Cross-lane` input is covered in [the authoring guide](dev-loop-orchestrator.md).
+`lane:fixes` in TRAIN is an example: write the item's actual placement. A Kickoff may carry items from several
+lanes: name its main lane, and put each file it owns in another lane's area on a `Cross-lane` line with the reason
+([the authoring guide](dev-loop-orchestrator.md)). Its files still stay out of every other posted Kickoff's.
 
 Optional headings: SIZE, OWNS, WHERE THINGS STAND, MERGE, COMMANDS, NOT CHARTERED, RULES, STANDING ANSWERS, OPEN.
 Use them for unit-specific detail; keep their order from the authoring guide. The sensitive hold is not optional
