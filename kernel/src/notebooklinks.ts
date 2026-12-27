@@ -61,7 +61,7 @@ function markdownFiles(root: string, skip: (directory: string) => boolean = () =
   return found.sort();
 }
 
-/** Closed capture notes and reviewed directories: dated records, never rescanned. */
+/** Closed capture notes, and the folders of reviewed and filed ones: dated records, never rescanned. */
 function closedCaptureNotes(workspace: string): Set<string> {
   const closed = new Set<string>();
   const catalogFile = shelfCatalogPath(workspace);
@@ -79,6 +79,7 @@ function closedCaptureNotes(workspace: string): Set<string> {
     const slug = pathMatch[1]!;
     const book = convertFromShelfCatalogEntry({ workspace, slug, title: section.title, body: section.body, bookRoot: `shelf/${slug}` });
     closed.add(path.resolve(book.wikiPath, 'reviewed').toLowerCase());
+    closed.add(path.resolve(path.dirname(book.wikiPath), 'filed').toLowerCase());
     try {
       for (const note of shelfNotes(book)) if (note.review === 'done') closed.add(path.resolve(note.fullPath).toLowerCase());
     } catch {

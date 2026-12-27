@@ -152,9 +152,13 @@ Pull requests go through a queued lander with a Linux check, and self-test secti
 
 ### Archiving closed letters
 
-With `letters` open, run `deskpost shelf tidy letters --archive --preflight` to see which closed letters would move into read-only monthly Books. The preview selects eligible letters closed more than 14 days ago. After approval, apply `deskpost shelf tidy letters --archive --user-confirmed --plan-id <id>`. Deskpost can refuse if too few letters qualify. An interrupted archive has its own recovery preview and approval before you preview a new archive.
+From 1.7.13, old closed letters file themselves. Each time a letter is written or closed, up to 50 letters closed more than seven days ago move to a folder beside the letters Book's pages. Waiting letters stay, and so do letters to or from another office. You run nothing and approve nothing, because a filed letter is unchanged.
 
-Use the archive Book and open command named by a letter lookup or by `deskpost letters list --closed`. Open that Book alongside `letters` to read the old address or, if you are the recipient and the sender can still be resolved, answer with a linked follow-up. The archived letter remains read-only.
+With `letters` open, a filed letter opens by its old name, such as `notes/2026-12-01-a-question`. `deskpost letters list --closed` lists it, and its recipient can still answer it. A search of the open Books reads filed letters last, newest month first, and says when it did not reach them all.
+
+You no longer need to archive letters by hand to make room. The command is still there: `deskpost shelf tidy letters --archive --preflight` shows which closed letters would move into read-only monthly Books. It selects eligible letters closed before yesterday began in UTC, so a closed letter waits one to two days. Kickoffs and handbacks stay. After approval, apply `deskpost shelf tidy letters --archive --user-confirmed --plan-id <id>`. Deskpost can refuse if too few letters qualify. Preview again if a planned letter was reopened, edited or filed by itself meanwhile, or if more letters qualify after midnight UTC. An interrupted archive has its own recovery preview and approval, and letters cannot be written until it is recovered.
+
+If a letter is in a monthly archive Book, the lookup or `deskpost letters list --closed` names that Book and the command that opens it. Open it alongside `letters` to read the old address or, if you are the recipient and the sender can still be resolved, answer with a linked follow-up. The archived letter remains read-only.
 
 ## Basic Memory 1.0 and checked Kickoffs
 

@@ -2752,7 +2752,7 @@ async function section1272(): Promise<void> {
       f.put(`ws/shelf/first-book/wiki/page-${index}.md`, '# Unrelated page\n');
     }
     const result = await findOpenBookLines({
-      workspace: f.workspace, query: 'unique needle', deskStateDirectory,
+      workspace: f.workspace, query: 'unique needle', deskStateDirectory, limits: { maxFilesScanned: 5000 },
     });
     same(result.results.map(hit => [hit.book, hit.page]), [['later-book', 'answer']], `1272: the later shared Book supplies the only hit: ${formatFullTextResult(result)}`);
     equal(result.pages_scanned, 5000, '1272: the first Book uses the remaining pages without exceeding the cap');

@@ -35,6 +35,7 @@ import type { PsJsonValue } from './psjson.ts';
 import { parseArguments } from './argv.ts';
 import { getShelfBook } from './shelfbook.ts';
 import { archivedLetter, letterAddresses, archiveOpenCommand } from './capture.ts';
+import { filedPlace, isFiled } from './letterfiling.ts';
 import { argumentTable } from './verbs.ts';
 import { writeAtomicText } from './fsx.ts';
 import { readMarker, requireWorkspace } from './workspace.ts';
@@ -571,7 +572,18 @@ async function readValidatedBookPageContent(context: ReaderContext, slug: string
       return readShelfBookPage(context.workspace, root + '/wiki', row.page);
     }
   }
-  if (bookRoot.form === 'shelf') return readShelfBookPage(context.workspace, bookRoot.wikiRoot, page);
+  if (bookRoot.form === 'shelf') {
+    // A FILED LETTER OPENS BY ITS OLD NAME (kickoffs/s299), in the letters Book and in one renamed or archived since.
+    // `notes/` is read first, since a letter only moves out of it.
+    try {
+      return readShelfBookPage(context.workspace, bookRoot.wikiRoot, page);
+    } catch (error) {
+      const book = { bookRoot: bookRoot.root, wikiPath: path.join(context.workspace, ...bookRoot.wikiRoot.split('/')) };
+      const place = filedPlace(book, page);
+      if (place === null || !isFiled(book, page)) throw error;
+      return readShelfBookPage(context.workspace, place.folder, place.name);
+    }
+  }
   const words = {
     rejected: 'The shared Library rejected this exact page request.',
     unreadable: 'The shared Library returned an unreadable page response.',

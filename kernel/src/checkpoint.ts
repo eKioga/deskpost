@@ -140,7 +140,6 @@ export function checkCheckpoint(state: CheckpointState, id: string, answer: stri
       if (v.verdict === 'needs update') gaps.push(`${label}: still needs an update.`);
       if (isWaiting(v)) waits.push(`${label}${v.detail ? ': ' + v.detail : ''}`);
       if (v.verdict === 'updated') {
-        if (o.kind === 'hub' && o.name !== r.hub) gaps.push(`${label}: cannot update another seat's Hub.`);
         const written = state.writes.filter((w, i) => i >= state.savedWrites && w.kind === o.kind && w.name === o.name && (!o.where || w.where === o.where.toLowerCase()));
         if (!written.length) gaps.push(`${label}: said updated, but no successful write since the last clean save.`);
         else {
@@ -242,7 +241,7 @@ export function fillText(
     '   - `nothing new: <why>`.',
     '   - `needs update`: then make the update before you answer, and answer `updated`.',
     '   - `waits for Eric: <what needs his yes>`: for a gated edit you could not make. Never write "updated" with a note that it still waits.',
-    '   - A Hub that belongs to another seat is never written: answer `nothing new` and say where the work went instead.',
+    '   - A Hub that belongs to another seat: answer `updated <page>` only for a write already made there within this seat\'s permissions; otherwise answer `nothing new` and say where the work went. This closeout gives no permission to write there.',
     seatHub
       ? `3. **Your own Hub** (\`${seatHub}\`): close what is done (\`hub edit --mode close-item\`) and add pointers only to \`## Now\` and \`## Next\`, so a fresh session can resume from the Hub alone.`
       : '3. This seat\'s Hub is not open, so Now and Next cannot be updated. Say where the next session should resume from.',
@@ -305,7 +304,7 @@ export function saveText(
       ? [
           `For each open Book and Hub below: is the work since ${since} saved where the next session will find it? If not, make that update now.`,
           ...lines,
-          'For each, answer "updated" (name the page), "nothing new" (say why), or "needs update". A Hub that belongs to another seat is never written: answer "nothing new" and say where the work went instead.',
+          'For each, answer "updated" (name the page), "nothing new" (say why), or "needs update". A Hub that belongs to another seat: answer "updated" (name the page) only for a write already made there within this seat\'s permissions; otherwise answer "nothing new" and say where the work went. This save gives no permission to write there.',
           WAITS_RULE,
         ]
       : []),

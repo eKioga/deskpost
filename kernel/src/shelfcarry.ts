@@ -33,6 +33,7 @@ import { sha256OfBytes, sha256OfText } from './sha.ts';
 import { getShelfBook, type ShelfBook } from './shelfbook.ts';
 import { parseShelfNote } from './shelfnote.ts';
 import { letterReservations, updateShelfNoteIndex } from './capture.ts';
+import { filedLetterFiles, filedPlace } from './letterfiling.ts';
 import { findWorkspaceByMarker } from './workspace.ts';
 
 class CarryRefusal extends Error {}
@@ -45,6 +46,8 @@ type CarryAction = 'carry' | 'already-here' | 'conflict' | 'not-pending';
 
 interface CarryRow {
   name: string;
+  /** Where the plan found it in the old workspace: `notes/`, or a filed letter's month folder. */
+  from: string;
   sha256: string;
   review: string;
   action: CarryAction;
@@ -76,26 +79,41 @@ function captureBook(workspace: string, slug: string, which: string): ShelfBook 
   return book;
 }
 
+/** One note of the old workspace. A letter it filed since `from` was listed is read where it went: it moves once, one way. */
+function readOldNote(source: ShelfBook, name: string, from: string): Buffer {
+  try {
+    return fs.readFileSync(from);
+  } catch (error) {
+    const filed = filedPlace(source, 'notes/' + name.slice(0, -3))?.file;
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || filed === undefined) throw error;
+    return fs.readFileSync(filed);
+  }
+}
+
 function planCarry(workspace: string, old: string, slug: string) {
   const source = captureBook(old, slug, `The old workspace ${old}`);
   const destination = captureBook(workspace, slug, 'This Library');
-  const reserved = letterReservations(destination);
+  const reserved = letterReservations(destination, false);
   const pendingOnly = slug === 'reports';
   const rows: CarryRow[] = [];
   const names = fs.existsSync(source.notesPath)
     ? fs.readdirSync(source.notesPath, { withFileTypes: true }).filter((entry) => entry.isFile() && !entry.name.startsWith('.') && entry.name.toLowerCase().endsWith('.md')).map((entry) => entry.name).sort()
     : [];
-  for (const name of names) {
-    const bytes = fs.readFileSync(path.join(source.notesPath, name));
+  // LETTERS THE OLD WORKSPACE FILED COME TOO (kickoffs/s299), into `notes/` here; `notes/` is listed first and wins a name.
+  const files = new Map(names.map((name) => [name, path.join(source.notesPath, name)]));
+  for (const { file } of filedLetterFiles(source)) if (!files.has(path.basename(file))) files.set(path.basename(file), file);
+  for (const [name, from] of files) {
+    const bytes = readOldNote(source, name, from);
     const sha256 = sha256OfBytes(bytes);
     const review = reviewOf(bytes);
     if (reserved.has('notes/' + name.slice(0, -3))) refuse(name + ' is reserved by letter history.');
-    const here = path.join(destination.notesPath, name);
+    const filedHere = filedPlace(destination, 'notes/' + name.slice(0, -3))?.file;
+    const here = filedHere && fs.existsSync(filedHere) ? filedHere : path.join(destination.notesPath, name);
     let action: CarryAction;
     if (pendingOnly && review !== 'pending') action = 'not-pending';
     else if (!fs.existsSync(here)) action = 'carry';
     else action = sha256OfBytes(fs.readFileSync(here)) === sha256OfBytes(carriedBytes(bytes)) ? 'already-here' : 'conflict';
-    rows.push({ name, sha256, review, action });
+    rows.push({ name, from, sha256, review, action });
   }
   const planId = sha256OfText(rows.map((row) => `${row.name}\t${row.sha256}\t${row.action}`).join('\n'));
   return { source, destination, pendingOnly, rows, planId };
@@ -171,7 +189,7 @@ export function shelfCarryVerb(argv: string[], workspace: string): Record<string
       paths: [...carrying.map((row) => path.join(book.notesPath, row.name)), mapPath],
     }).journalPath;
     for (const row of carrying) {
-      const bytes = fs.readFileSync(path.join(held.source.notesPath, row.name));
+      const bytes = readOldNote(held.source, row.name, row.from);
       if (sha256OfBytes(bytes) !== row.sha256) refuse(`${row.name} changed in the old workspace while it was being carried.`);
       const target = path.join(book.notesPath, row.name);
       // `wx` is CreateNew, as capture writes a note: a name taken since the plan fails rather than overwrites.

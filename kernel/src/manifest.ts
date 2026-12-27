@@ -33,6 +33,7 @@ const BOOK_MANIFEST_SCHEMA = 2;
 // untrusted input than to something this codebase wrote.
 const MAX_TEXT_LENGTH = 300;
 const MAX_HEADINGS_PER_PAGE = 200;
+/** For curated Books, and for the parts `shelf tidy letters --archive` fills. */
 export const MAX_PAGES_PER_BOOK = 5000;
 const MAX_UPSTREAMS_PER_BOOK = 100;
 
@@ -290,7 +291,8 @@ export function newBookManifestFromPages(options: {
   linkPrefix?: string;
 }): Record<string, PsJsonValue> {
   const pages = options.pages;
-  if (pages.length > MAX_PAGES_PER_BOOK) {
+  // A capture Book's manifest lists no page, so there the cap would bound nothing (kickoffs/s299).
+  if (!options.isCapture && pages.length > MAX_PAGES_PER_BOOK) {
     throw new Error(`Book '${options.slug}' holds ${pages.length} pages, above the manifest cap of ${MAX_PAGES_PER_BOOK}.`);
   }
 
@@ -395,7 +397,8 @@ export function newBookManifestForShelfBook(book: ShelfBook): Record<string, PsJ
     throw new Error(`Book '${book.slug}' has no pages directory at ${book.bookRoot}/wiki.`);
   }
   const files = listFilesRecursive(book.wikiPath).filter((file) => file.toLowerCase().endsWith('.md'));
-  if (files.length > MAX_PAGES_PER_BOOK) {
+  const isCapture = testBookIsCapture(book);
+  if (!isCapture && files.length > MAX_PAGES_PER_BOOK) {
     throw new Error(`Book '${book.slug}' holds ${files.length} pages, above the manifest cap of ${MAX_PAGES_PER_BOOK}.`);
   }
   const pages: ManifestPage[] = files.map((file) => ({
@@ -405,7 +408,6 @@ export function newBookManifestForShelfBook(book: ShelfBook): Record<string, PsJ
     bytes: fs.readFileSync(file),
   }));
 
-  const isCapture = testBookIsCapture(book);
   let captureCount: number | null = null;
   let pendingCount: number | null = null;
   if (isCapture) {

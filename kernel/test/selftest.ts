@@ -23755,7 +23755,27 @@ async function section245(): Promise<void> {
   equal(parseReportsLine(answer)?.detail, 'no failures', 'Reports parser lost reason');
   const peer = { ...request, open: [...open, {kind:'hub' as const,name:'beta'}] };
   const peerState = observeCheckpoint(wrote, [{kind:'hub',name:'beta',page:'_project',at:70}]);
-  check(run(answer.replace('\n```', '\nhub beta: updated _project\n```'), peerState, peer, peer.open).gaps.some(g => g.includes("another seat's Hub")), 'peer Hub updated accepted');
+  // A SECOND HUB'S `updated` IS JUDGED BY ITS RECORDED WRITE (kickoffs/s296), for closeout and for save.
+  for (const kind of ['closeout', 'save'] as const) {
+    const ask = { ...peer, kind, at: kind === 'save' ? 300 : 100 };
+    const judge = (state: typeof wrote, page = '_project') => {
+      const text = answer.replace('\n```', `\nhub beta: updated ${page}\n\`\`\``).replaceAll('closeout', kind);
+      const judged = checkCheckpoint(beginCheckpoint(state, ask), ask.id, text, ask.open, 400);
+      return kind === 'save' ? { verdict: judged.saveState, gaps: judged.saveGaps } : { verdict: judged.closeout, gaps: judged.gaps };
+    };
+    const recorded = judge(peerState);
+    same(recorded.gaps, [], `${kind}: a recorded write to a second Hub was refused`);
+    equal(recorded.verdict, kind === 'save' ? 'saved' : 'done', `${kind}: a recorded write to a second Hub did not end clean`);
+    same(judge(tracked).gaps, ['Hub beta: said updated, but no successful write since the last clean save.'], `${kind}: a second Hub with no recorded write`);
+    const otherPage = observeCheckpoint(tracked, [{kind:'hub',name:'beta',page:'notes/other',at:70}]);
+    same(judge(otherPage).gaps, ['Hub beta: named page does not match a successful write.'], `${kind}: a second Hub with a write to another page`);
+    for (const page of ['_project', 'projects/alpha/_project'])
+      same(judge(wrote, page).gaps, ['Hub beta: said updated, but no successful write since the last clean save.'], `${kind}: this seat's own write satisfied a second Hub (${page})`);
+    const asked = checkpointPrompt(ask);
+    check(!/another seat is never written/.test(asked), `${kind}: the request still says a second Hub is never written`);
+    for (const words of ['only for a write already made there within this seat\'s permissions', 'say where the work went', `This ${kind} gives no permission to write there`])
+      check(asked.includes(words), `${kind}: the request omits: ${words}`);
+  }
   const multi = { ...request, open: [...open, {kind:'book' as const,name:'reports',where:'collection'}] };
   check(run(answer, tracked, multi, multi.open).gaps.some(g => g.includes('ambiguous')), 'same slug locations collapsed');
   const qualified = answer.replace('book reports:', 'book reports@shelf:').replace('\n```', '\nbook reports@collection: nothing new: no work\n```');

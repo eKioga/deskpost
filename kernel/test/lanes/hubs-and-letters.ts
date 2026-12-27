@@ -38,6 +38,9 @@ async function letterWorkspace(label: string) {
   });
   const cli = (who: number, args: string[], assistant = 'claude') => runCli([...args, '--workspace', ws],
     { cwd: root, env: { ...env, CLAUDE_PID: String(agents[who]?.pid ?? process.pid), DESKPOST_ASSISTANT: assistant } });
+  /** The same command without waiting for it, so two seats can act at once. */
+  const start = (who: number, args: string[]) => runCliAsync([...args, '--workspace', ws],
+    { cwd: root, env: { ...env, CLAUDE_PID: String(agents[who]?.pid ?? process.pid), DESKPOST_ASSISTANT: 'claude' } });
   const json = (ran: ReturnType<typeof cli>): Record<string, any> => {
     equal(ran.exit, 0, `${label}: command succeeds: ${ran.stderr}`);
     try { return JSON.parse(ran.stdout); } catch { return {}; }
@@ -74,7 +77,7 @@ async function letterWorkspace(label: string) {
       last_seen_utc: '2999-01-01T00:00:00Z', session_id: session, conversation_recorded_utc: '2999-01-01T00:00:00Z',
       message_session_id: session, ...extra }));
   };
-  return { root, ws, cli, json, capture, file, activity, dispose };
+  return { root, ws, cli, start, json, capture, file, activity, dispose };
 }
 
 /**
@@ -7382,7 +7385,7 @@ async function section1482(): Promise<void> {
         const preview = shelfTidyVerb([...args.slice(2),'--preflight'],w.ws,now);
         return shelfTidyVerb([...args.slice(2),'--user-confirmed','--plan-id',String(preview.plan_id)],w.ws,now);
       };
-      const edge = new Date(future-14*86400000).toISOString();
+      const edge = new Date(Math.floor(future/86400000)*86400000-86400000).toISOString();
       fs.writeFileSync(w.file('notes/exact'),body.replace('2020-01-01T00:00:00Z',edge));
       fs.writeFileSync(w.file('notes/bad'),body.replace('2020-01-01','2020-02-30'));
       const retained = ['W32 handback - pull request 61 at a59c34c1','w24 Handback to deskpost-lead',
@@ -7432,6 +7435,604 @@ async function section1482(): Promise<void> {
       if(was===undefined) delete process.env['LIBRARY_SEAT']; else process.env['LIBRARY_SEAT']=was;
     }
   } finally { await w.dispose(); }
+
+  // CLOSED LETTERS ARE FILED AFTER ONE FULL UTC DAY, UNDER A LOCK A NEW LETTER DOES NOT CANCEL (kickoffs/s297 row 1).
+  const d = await letterWorkspace('1482-daily');
+  const seat = process.env['LIBRARY_SEAT'], open = fs.openSync, readFile = fs.readFileSync;
+  try {
+    process.env['LIBRARY_SEAT']='first';
+    const {createRecord} = await import('../../src/intent.ts');
+    const {getStoredBookManifest} = await import('../../src/manifeststore.ts');
+    const day = 86400000, now = Date.now(), today = Math.floor(now/day)*day;
+    const stamp = (time:number) => new Date(time).toISOString().slice(0,19)+'Z';
+    const text = (title:string,closed:number|null) => '---\nreview: '+(closed===null?'pending':'done\nreviewed: '+stamp(closed))+
+      '\nfrom_seat: first\nfor_seat: second\n---\n# '+title+'\nBody\n';
+    const put = (page:string,title:string,closed:number|null,book='letters') => {
+      const file = path.join(d.ws,'shelf',book,'wiki',page+'.md');
+      fs.mkdirSync(path.dirname(file),{recursive:true});
+      fs.writeFileSync(file,text(title,closed));
+    };
+    const reserveLetter = (id:string,page:string) => {
+      createRecord(d.ws,{delivery_id:id,kind:'fixture',direction:'outgoing',book:'letters',payload:{},
+        identities:{delivery_ids:[id],pages:[{book:'letters',page}]},stages:[{name:'fixture',book:'letters'}]});
+      return path.join(d.ws,'internal','postbox','outbox',id+'.intent.json');
+    };
+    const daily = ['letters','--archive'];
+    const preview = () => archive([...daily,'--preflight'],d.ws,now) as Record<string,any>;
+    // `atLock` runs once, after the full plan and just before the first lock file is created.
+    const apply = (planId:string,atLock:()=>void = ()=>{}) => {
+      fs.openSync = (...args: Parameters<typeof open>) => {
+        if (args[1]==='wx' && /^shelf-(?:_archive-)?letters.*\.lock$/.test(path.basename(String(args[0])))) {
+          fs.openSync = open;
+          syncBuiltinESMExports();
+          atLock();
+        }
+        return open(...args);
+      };
+      syncBuiltinESMExports();
+      try { return archive([...daily,'--user-confirmed','--plan-id',planId],d.ws,now) as Record<string,any>; }
+      finally { fs.openSync = open; syncBuiltinESMExports(); }
+    };
+    const dayBefore = today-day-1000, yesterday = today-day;
+    put('notes/due','Due',dayBefore);
+    put('notes/older','Older',Date.parse('2020-01-05T00:00:00Z'));
+    put('notes/yesterday','Yesterday',yesterday);
+    put('notes/unanswered','Unanswered',null);
+    put('notes/reserved','Reserved',dayBefore);
+    put('notes/handed','w93 handback: parked',dayBefore);
+    put('notes/chartered','Kickoff: w93',dayBefore);
+    reserveLetter('s297-kept','notes/reserved');
+    const stays = ['yesterday','unanswered','reserved','handed','chartered'];
+    const one = preview();
+    same((one.moves as {page:string}[]).map(row=>row.page),['notes/due','notes/older'],'1482: a letter closed the day before yesterday is due, one closed yesterday is not');
+
+    // Another capture Book keeps its own 14 days, and so does plain tidy of letters.
+    equal(d.cli(0,['desk','open','book','reports','--location','shelf']).exit,0,'1482: Reports open');
+    put('notes/thirteen','Thirteen',now-13*day,'reports');
+    put('notes/fifteen','Fifteen',now-15*day,'reports');
+    const reports = archive(['reports','--preflight'],d.ws,now) as Record<string,any>;
+    equal(reports.days,14,'1482: another capture Book still waits 14 days');
+    same((reports.move as {page:string}[]).map(row=>row.page),['notes/fifteen'],'1482: only the older Report is due');
+    same((archive(['letters','--preflight'],d.ws,now).move as {page:string}[]).map(row=>row.page),['notes/older'],'1482: plain tidy of letters keeps 14 days');
+
+    // A letter captured and another closed do not cancel the run, before the apply or between its plan and its lock.
+    const waiting = [0,1].map(i=>String(d.capture(0,['--for','second','--title','Waiting '+i]).page));
+    const agreed = preview();
+    const arrived: string[] = [];
+    const arrive = (i:number) => {
+      arrived.push(String(d.capture(0,['--for','second','--title','Arrived '+i]).page));
+      d.json(d.cli(1,['letters','close',waiting[i]!]));
+    };
+    arrive(0);
+    equal(preview().plan_id,agreed.plan_id,'1482: a new letter leaves the plan id alone');
+    let filed: Record<string,any> = {}, refused = '';
+    try { filed = apply(agreed.plan_id,()=>arrive(1)); } catch (error) { refused = String(error); }
+    equal(filed.status,'archived','1482: a new letter does not cancel the run '+refused);
+    const pages = files(path.join(d.ws,'shelf','letters','wiki')).filter(file=>file.endsWith('.md'));
+    equal(filed.remaining,pages.length,'1482: the page count holds the letters that arrived');
+    const map = fs.readFileSync(d.file('_index'),'utf8');
+    for (const page of [...arrived,...waiting,...stays.map(stem=>'notes/'+stem)])
+      check(fs.existsSync(d.file(page)) && map.includes('[['+page+'|'),'1482: kept, and in the map: '+page);
+    check(waiting.every(page=>/^review: done$/m.test(fs.readFileSync(d.file(page),'utf8'))),'1482: both letters stay closed');
+    const stored = getStoredBookManifest(d.ws,'letters');
+    equal(stored.status,'ok','1482: the letters Book is described after the run');
+    equal((stored.manifest as {page_count?:number}|null)?.page_count,pages.filter(file=>path.basename(path.dirname(file))==='notes').length,'1482: its stored count holds them too');
+
+    const {newBookManifestForShelfBook} = await import('../../src/manifest.ts');
+    const {getShelfBook,getArchivedShelfBook} = await import('../../src/shelfbook.ts');
+    same(stored.manifest,newBookManifestForShelfBook(getShelfBook(d.ws,'letters')),'1482: the stored manifest is the ordinary one');
+    for (const {slug} of (filed.parts ?? []) as {slug:string}[])
+      same(getStoredBookManifest(d.ws,slug,'shelf-archive').manifest,newBookManifestForShelfBook(getArchivedShelfBook(d.ws,slug)),'1482: so is the one of '+slug);
+
+    // What the lock protects: any change to what the run moves or writes to stops it before anything moves.
+    const part = 'letters-'+stamp(dayBefore).slice(0,7);
+    const wiki = path.join(d.ws,'shelf','_archive',part,'wiki');
+    const lookup = path.join(d.ws,'shelf','letters','_letter-addresses.json');
+    const state = () => {
+      const hash = createHash('sha256');
+      for (const root of ['shelf/letters','shelf/_archive','internal/book-manifests','internal/shelf-journals'])
+        for (const file of files(path.join(d.ws,root))) hash.update(file).update(fs.readFileSync(file));
+      return hash.digest('hex');
+    };
+    const rewrite = (file:string,change:(before:string)=>string) => {
+      const before = fs.readFileSync(file,'utf8');
+      fs.writeFileSync(file,change(before));
+      return () => fs.writeFileSync(file,before);
+    };
+    if (refused) try { apply(preview().plan_id); } catch { /* the check above failed; the next one says what is missing */ }
+    check(fs.existsSync(lookup) && fs.existsSync(wiki),'1482: the monthly Book was written');
+    if (!fs.existsSync(lookup) || !fs.existsSync(wiki)) return;
+    put('notes/next','Next',dayBefore);
+    put('notes/also','Also',dayBefore);
+    const changes: Record<string,()=>()=>void> = {
+      'a letter reopened': ()=>rewrite(d.file('notes/next'),()=>text('Next',null)),
+      'a letter edited': ()=>rewrite(d.file('notes/next'),before=>before+'Edited\n'),
+      'a letter gone': ()=>{ const undo = rewrite(d.file('notes/next'),before=>before); fs.unlinkSync(d.file('notes/next')); return undo; },
+      'a letter reserved': ()=>{ const record = reserveLetter('s297-late','notes/next'); return ()=>fs.unlinkSync(record); },
+      'an address list changed': ()=>rewrite(lookup,before=>JSON.stringify((JSON.parse(before) as unknown[]).slice(1))+'\n'),
+      'a page added to its monthly Book': ()=>{ const file = path.join(wiki,'notes','stray.md'); fs.writeFileSync(file,text('Stray',dayBefore)); return ()=>fs.unlinkSync(file); },
+      'a page missing from its monthly Book': ()=>{ const file = path.join(wiki,'notes','due.md'); const undo = rewrite(file,before=>before); fs.unlinkSync(file); return undo; },
+    };
+    for (const [name,change] of Object.entries(changes)) for (const moment of ['before the apply','before the lock']) {
+      const plan = preview();
+      equal(plan.moves.length,2,'1482: positive control: '+name);
+      let undo = () => {}, changed = '', stopped = '';
+      const act = () => { undo = change(); changed = state(); };
+      if (moment==='before the apply') act();
+      try { apply(plan.plan_id,moment==='before the lock' ? act : undefined); } catch (error) { stopped = String(error); }
+      check(!!changed && !!stopped && state()===changed,'1482: '+name+' '+moment+' stops the run before anything moves: '+stopped);
+      undo();
+    }
+
+    // Under the lock no filed letter is read again, unless its monthly Book is written to: the whole second plan is gone.
+    const reread: string[] = [];
+    let locked = false;
+    fs.readFileSync = ((...args: Parameters<typeof readFile>) => {
+      if (locked && /[\\/]letters-2020-01[\\/]wiki[\\/]/.test(String(args[0]))) reread.push(String(args[0]));
+      return readFile(...args);
+    }) as typeof readFile;
+    try { equal(apply(preview().plan_id,()=>{ locked = true; }).status,'archived','1482: the unchanged plan still runs'); }
+    finally { fs.readFileSync = readFile; syncBuiltinESMExports(); }
+    check(locked,'1482: the lock was reached');
+    same(reread,[],'1482: filed letters are not read again under the lock');
+  } finally {
+    fs.openSync = open; fs.readFileSync = readFile;
+    syncBuiltinESMExports();
+    if (seat===undefined) delete process.env['LIBRARY_SEAT']; else process.env['LIBRARY_SEAT']=seat;
+    await d.dispose();
+  }
+
+  // THE LETTER BOX CLEANS ITSELF (kickoffs/s299): filing by a letter write, and finding a filed letter by its name.
+  const b = await letterWorkspace('1482-filing');
+  const real = { read: fs.readFileSync, list: fs.readdirSync, now: Date.now }, asSeat = process.env['LIBRARY_SEAT'];
+  const patched = () => syncBuiltinESMExports();
+  const restore = () => { fs.readFileSync = real.read; fs.readdirSync = real.list; Date.now = real.now; patched(); };
+  try {
+    const {createRecord} = await import('../../src/intent.ts');
+    const {getShelfBook} = await import('../../src/shelfbook.ts');
+    const {getStoredBookManifest} = await import('../../src/manifeststore.ts');
+    const {newBookManifestForShelfBook} = await import('../../src/manifest.ts');
+    const {readerContext,answerReaderTool} = await import('../../src/reader.ts');
+    const {lettersListVerb,letterReservations} = await import('../../src/capture.ts');
+    const {findOpenBookLines,formatFullTextResult} = await import('../../src/fulltext.ts');
+    const {hubStatus} = await import('../../src/hubstatus.ts');
+    const {triageInventory} = await import('../../src/triageinventory.ts');
+    process.env['LIBRARY_SEAT'] = 'second';
+    const day = 86400000, start = Date.now();
+    const iso = (time:number) => new Date(time).toISOString().slice(0,19)+'Z';
+    const home = path.join(b.ws,'shelf','letters'), filedRoot = path.join(home,'filed');
+    const filedAt = (page:string) => path.join(filedRoot,page.slice(6,13),page.slice(6)+'.md');
+    const put = (page:string,options:{closed?:number|null;extra?:string;body?:string} = {}) => {
+      const closed = options.closed===undefined ? start-30*day : options.closed;
+      const text = '---\ncaptured: 2026-01-02T00:00:00Z\nreview: '+(closed===null?'pending':'done\nreviewed: '+iso(closed))+
+        '\nfrom_seat: first\nfor_seat: second\n'+(options.extra??'')+'---\n\n# Subject '+page.slice(6)+'\n\n'+(options.body??'Token'+page.replace(/\W/g,''))+'\n';
+      fs.mkdirSync(path.dirname(b.file(page)),{recursive:true});
+      fs.writeFileSync(b.file(page),text);
+      if (closed!==null) fs.utimesSync(b.file(page),new Date(closed),new Date(closed));
+      return text;
+    };
+    const inNotes = () => fs.readdirSync(path.join(home,'wiki','notes')).filter(name=>name.endsWith('.md')).map(name=>'notes/'+name.slice(0,-3));
+    const inFiled = () => files(filedRoot).map(file=>'notes/'+path.basename(file,'.md'));
+    const map = () => fs.readFileSync(b.file('_index'),'utf8');
+    const write = (title:string) => {
+      const made = routeLetter(['letters','--for','first','--title',title,'--body','Please look.'],b.ws);
+      equal(made.refusal,null,'1482: a letter write succeeds: '+title);
+      return made.value as Record<string,any>;
+    };
+
+    // The command's own output is the same with something to file as without.
+    const plainCapture = Object.keys(b.capture(0,['--for','second','--title','Plain'])).sort();
+    const plainClose = Object.keys(b.json(b.cli(1,['letters','close',inNotes()[0]!]))).sort();
+
+    // A2 and A6: what moves, what never does, fifty at a time, past sixty that cannot.
+    const originals = new Map<string,string>();
+    const blocked = Array.from({length:60},(_,i)=>'notes/2025-01-01-blocked-'+String(i).padStart(2,'0'));
+    for (const page of blocked) {
+      originals.set(page,put(page));
+      fs.mkdirSync(path.dirname(filedAt(page)),{recursive:true});
+      fs.writeFileSync(filedAt(page),'Another letter');
+    }
+    const due = Array.from({length:120},(_,i)=>'notes/2025-'+String(2+i%9).padStart(2,'0')+'-03-due-'+String(i).padStart(3,'0'));
+    for (const page of due) originals.set(page,put(page));
+    const stays: Record<string,{closed?:number|null;extra?:string}> = {
+      'notes/2025-01-01-waiting':{closed:null}, 'notes/2025-01-01-six-days':{closed:start-6*day},
+      'notes/2025-01-01-malformed':{extra:'review: done\n'}, 'notes/undated-letter':{}, 'notes/2025-13-01-no-such-month':{},
+      'notes/2025-01-01-reserved':{},
+    };
+    for (const key of ['from_library_id','for_library_id','origin_library_id'])
+      stays['notes/2025-01-01-office-'+key.replace(/_/g,'-')] = {extra:key+': 11111111-1111-4111-8111-111111111111\n'};
+    stays['notes/2025-01-01-office-delivery'] = {extra:'delivery_id: w1-delivery\n'};
+    for (const [page,options] of Object.entries(stays)) originals.set(page,put(page,options));
+    put('notes/2025-01-01-bad-stamp');
+    originals.set('notes/2025-01-01-bad-stamp',fs.readFileSync(b.file('notes/2025-01-01-bad-stamp'),'utf8').replace(/reviewed: .*/,'reviewed: 2025-02-30T00:00:00Z'));
+    fs.writeFileSync(b.file('notes/2025-01-01-bad-stamp'),originals.get('notes/2025-01-01-bad-stamp')!);
+    createRecord(b.ws,{delivery_id:'s299-kept',kind:'fixture',direction:'outgoing',book:'letters',payload:{},
+      identities:{delivery_ids:['s299-kept'],pages:[{book:'letters',page:'notes/2025-01-01-reserved'}]},stages:[{name:'fixture',book:'letters'}]});
+    const keep = [...blocked,...Object.keys(stays),'notes/2025-01-01-bad-stamp'];
+    const ask = String(b.capture(0,['--for','second','--title','Close me']).page);
+    const moved = () => due.filter(page=>fs.existsSync(filedAt(page)));
+    equal(moved().length,50,'1482: one letter write files fifty, past sixty that cannot move');
+    same(Object.keys(b.capture(0,['--for','second','--title','Same output'])).sort(),plainCapture,'1482: a capture that files says nothing new');
+    same(Object.keys(b.json(b.cli(1,['letters','close',ask]))).sort(),plainClose,'1482: nor does a close');
+    equal(moved().length,120,'1482: captures and closes alone file every old letter');
+    check(due.every(page=>!fs.existsSync(b.file(page))),'1482: a filed letter is no longer in notes/');
+    check(keep.every(page=>fs.existsSync(b.file(page))),'1482: kept: '+keep.filter(page=>!fs.existsSync(b.file(page))));
+    check(blocked.every(page=>fs.readFileSync(filedAt(page),'utf8')==='Another letter'),'1482: a taken place is never written over');
+    check([...originals].every(([page,text])=>fs.readFileSync(due.includes(page)?filedAt(page):b.file(page),'utf8')===text),'1482: every letter is there byte for byte');
+    check(due.every(page=>!map().includes('[['+page+'|')) && map().includes('[['+ask+'|'),'1482: the map lists what notes/ holds');
+    same(getStoredBookManifest(b.ws,'letters').manifest,newBookManifestForShelfBook(getShelfBook(b.ws,'letters')),'1482: and so does the index');
+    for (const page of blocked) { fs.unlinkSync(b.file(page)); fs.unlinkSync(filedAt(page)); }
+
+    // A4: found by its old name with the Book open, and by nothing with it closed.
+    const one = due[0]!;
+    const context = readerContext(b.ws,path.join(b.ws,'.claude'),'second');
+    const read = async (page:string) => (await answerReaderTool(context,'read_open_book_page',{required:name=>name==='slug'?'letters':page,optional:()=>undefined})).text;
+    check((await read(one)).includes('# Subject '+one.slice(6)),'1482: a filed letter opens by its old name');
+    const guard = (file:string) => runCli(['hook','shelf-read','--workspace',b.ws,'--seat','second'],
+      {cwd:b.root,input:JSON.stringify({tool_name:'Read',tool_input:{file_path:file}})}).stdout;
+    const hubFolder = path.join(b.ws,'collection','projects','second');
+    const hubPage = path.join(hubFolder,'_project.md');
+    fs.writeFileSync(hubPage,fs.readFileSync(hubPage,'utf8').replace('## Now','## Now\n\n- Follow '+one));
+    equal(b.cli(1,['desk','open','project','second']).exit,0,'1482: the Hub opens');
+    const pointers = () => JSON.stringify(hubStatus(b.ws,'second','second').lines);
+    check(pointers().includes('letter '+one+': closed'),'1482: a Hub pointer to a filed letter still reads closed');
+    const openVerdict = [guard(filedAt(one)),guard(b.file(ask))];
+    equal(b.cli(1,['desk','close','book','letters','--location','shelf']).exit,0,'1482: letters closes');
+    let refusal = '';
+    try { await read(one); } catch (error) { refusal = String(error); }
+    check(/closed/.test(refusal) && !refusal.includes('Subject'),'1482: refused with the Book closed: '+refusal);
+    const closedVerdict = [guard(filedAt(one)),guard(b.file(ask))];
+    check(closedVerdict.every(text=>/deny/.test(text) && text.includes('desk open book letters')),'1482: the guard refuses a direct read of both: '+closedVerdict);
+    equal(/deny/.test(openVerdict[0]!),/deny/.test(openVerdict[1]!),'1482: and judges both alike with the Book open');
+    check(!pointers().includes(one),'1482: no pointer state with letters closed');
+    equal(b.cli(1,['desk','open','book','letters','--location','shelf']).exit,0,'1482: letters opens again');
+
+    // A letter written in January and closed months later is listed from the day it was closed.
+    const late = 'notes/2025-01-20-long-open', closedOn = start-20*day;
+    put(late,{closed:closedOn});
+    write('File the late one');
+    check(fs.existsSync(filedAt(late)),'1482: filed under the month in its name');
+    const listed = (since?:number) => (lettersListVerb(['--closed',...(since===undefined?[]:['--since',iso(since)])],b.ws).value as {letters:{page:string}[]}).letters.map(row=>row.page);
+    check(listed(closedOn).includes(late) && !listed(closedOn).includes(one),'1482: --closed --since the day it was closed');
+    check(!listed(closedOn+1000).includes(late),'1482: and not since a later time');
+    const everything = listed();
+    check([...due,late].every(page=>everything.filter(row=>row===page).length===1),'1482: with no date each filed letter is listed once');
+
+    // A real close, aged and filed: a repeat close, an answer, a newer note and a new letter of the same title.
+    const age = (page:string) => {
+      const old = iso(start-40*day), proof = fs.readFileSync(b.file(page),'utf8').replace(/reviewed: .*/,'reviewed: '+old).replace(/closed_read_hash: .*\n/,'');
+      const hash = createHash('sha256').update(proof).digest('hex');
+      fs.writeFileSync(b.file(page),proof.replace(/\n---\n/,'\nclosed_read_hash: '+hash+'\n---\n'));
+    };
+    const asked = String(b.capture(0,['--for','second','--title','Asked once']).page);
+    b.json(b.cli(1,['letters','close',asked]));
+    age(asked);
+    const agedText = fs.readFileSync(b.file(asked),'utf8');
+    const twin = String(b.capture(0,['--for','second','--title','Asked once']).page);
+    check(fs.existsSync(filedAt(asked)) && twin!==asked,'1482: the twin capture filed it');
+    const third = String(b.capture(0,['--for','second','--title','Asked once']).page);
+    check(third!==asked && third!==twin,'1482: a filed name is not used again: '+third);
+    equal(b.json(b.cli(1,['letters','close',asked])).status,'already closed','1482: a repeat close of a filed letter');
+    const reply = b.capture(1,['--answers',asked,'--title','Follow up']);
+    check(fs.readFileSync(b.file(String(reply.page)),'utf8').includes('answers: '+asked) && (reply.answered as {status?:string}).status==='unchanged','1482: an answer links to it');
+    const newer = b.capture(1,['--for','first','--title','Newer note','--supersedes',asked]);
+    equal((newer.superseded as {status?:string}).status,'unchanged','1482: a newer note names it');
+    equal(fs.readFileSync(filedAt(asked),'utf8'),agedText,'1482: none of these changed it');
+    const routedOn = b.capture(1,['--routes',asked,'--for','first','--title','On']);
+    check(!fs.existsSync(b.file(asked)) && fs.readFileSync(filedAt(asked),'utf8').includes('routed_to: '+routedOn.page),'1482: this seat can still route a letter it closed, and it stays filed');
+    check(letterReservations(getShelfBook(b.ws,'letters')).has(asked),'1482: a carry or a conflict copy finds the name taken');
+    check((await read('notes/2025-02-03-no-such-letter').then(()=>'',error=>String(error))).includes('not in this Book'),'1482: a name never used is still refused');
+
+    // One filed between a listing and the read: seen once, whichever side it was read on.
+    const racing = ['notes/2025-03-01-race-a','notes/2025-03-01-race-b'];
+    const race = (victim:string,when:string) => {
+      let done = false;
+      fs.readFileSync = ((...args: Parameters<typeof real.read>) => {
+        if (!done && path.resolve(String(args[0]))===path.resolve(b.file(when))) {
+          const result = when===victim ? null : real.read(...args);
+          done = true;
+          fs.mkdirSync(path.dirname(filedAt(victim)),{recursive:true});
+          fs.renameSync(b.file(victim),filedAt(victim));
+          if (result!==null) return result;
+        }
+        return real.read(...args);
+      }) as typeof real.read;
+      patched();
+      return () => { restore(); check(done,'1482: the rename was forced on '+victim); fs.renameSync(filedAt(victim),b.file(victim)); };
+    };
+    for (const page of racing) put(page);
+    const find = (query:string,limits?:{maxFilesScanned?:number}) => findOpenBookLines({workspace:b.ws,deskStateDirectory:path.join(b.ws,'.claude','seats','second'),query,books:['letters'],...(limits?{limits}:{})});
+    for (const [victim,when] of [[racing[0]!,racing[0]!],[racing[0]!,racing[1]!],[racing[1]!,racing[0]!]] as const) {
+      const token = 'Token'+victim.replace(/\W/g,'');
+      let settle = race(victim,when);
+      const rows = listed().filter(page=>page===victim);
+      settle();
+      same(rows,[victim],'1482: the closed list has '+victim+' once, moved at '+when);
+      settle = race(victim,when);
+      const hits = await find(token);
+      settle();
+      same(hits.results.map(hit=>hit.page),[victim],'1482: a search has '+victim+' once, moved at '+when);
+      equal(hits.books_searched,1,'1482: and searched the Book whole');
+    }
+    let settle = race(racing[0]!,racing[1]!);
+    const inventory = triageInventory(b.ws);
+    settle();
+    check((inventory['holding_notes'] as {page:string}[]).some(row=>row.page===racing[0]),'1482: triage uses the text it read');
+
+    // A search reads the filed letters last, newest month first, and says when it did not reach them all.
+    const newest = inFiled().sort().reverse();
+    const whole = await find('Token');
+    check(whole.results.length>0 && !whole.match_count_is_floor && whole.books_partly_searched.length===0,'1482: a search covers notes/ and filed letters');
+    let jump = 0;
+    const order: string[] = [];
+    Date.now = () => real.now()+jump;
+    fs.readFileSync = ((...args: Parameters<typeof real.read>) => {
+      if (String(args[0]).startsWith(filedRoot)) { order.push('notes/'+path.basename(String(args[0]),'.md')); if (order.length===3) jump = 11000; }
+      return real.read(...args);
+    }) as typeof real.read;
+    patched();
+    const cut = await find('Token');
+    restore();
+    same(order,newest.slice(0,3),'1482: the newest filed letters are read first, until the time is up');
+    check(cut.match_count_is_floor && cut.books_searched===0 && /letters \(its older, filed letters were not all searched\)/.test(formatFullTextResult(cut)),
+      '1482: a search out of time names the filed letters: '+formatFullTextResult(cut).slice(0,600));
+
+    // The coverage words are true at the edges: a budget spent inside the last filed letter, and one spent with none filed.
+    const lastFiled = inFiled().sort()[0]!, lastText = fs.readFileSync(filedAt(lastFiled),'utf8');
+    fs.writeFileSync(filedAt(lastFiled),lastText+'Token again\n');
+    const pagesInAll = (await find('Token')).pages_scanned;
+    const edge = await find('Token',{maxFilesScanned:pagesInAll});
+    check(edge.books_searched===0 && edge.books_partly_searched[0]?.['filed_letters']==='not all searched','1482: a budget spent inside the last filed letter says so');
+    fs.writeFileSync(filedAt(lastFiled),lastText);
+    const exact = await find('Nowhere at all',{maxFilesScanned:pagesInAll});
+    check(exact.books_searched===1 && !exact.books_partly_searched.length,'1482: a budget that just covers every page is a whole search');
+    const aside = path.join(home,'aside');
+    fs.renameSync(filedRoot,aside);
+    const noneFiled = await find('Token',{maxFilesScanned:1});
+    fs.renameSync(aside,filedRoot);
+    check(noneFiled.books_partly_searched.length===1 && !('filed_letters' in noneFiled.books_partly_searched[0]!),'1482: with none filed, a cut search does not speak of filed letters');
+
+    // A Book renamed since keeps its filed letters readable and searchable.
+    const renamed = path.join(b.ws,'shelf','old-letters'), catalog = path.join(b.ws,'shelf','_catalog.md'), desk = path.join(b.ws,'.claude','seats','second','.open-books');
+    const saved = [catalog,desk].map(file=>[file,fs.readFileSync(file,'utf8')] as const);
+    fs.renameSync(home,renamed);
+    for (const [file,text] of saved) fs.writeFileSync(file,text.replaceAll('shelf/letters','shelf/old-letters'));
+    try {
+      const text = (await answerReaderTool(context,'read_open_book_page',{required:name=>name==='slug'?'old-letters':one,optional:()=>undefined})).text;
+      check(text.includes('# Subject '+one.slice(6)),'1482: a filed letter opens in a renamed Book');
+      const hits = await findOpenBookLines({workspace:b.ws,deskStateDirectory:path.dirname(desk),query:'Token'+one.replace(/\W/g,''),books:['old-letters']});
+      same(hits.results.map(hit=>hit.page),[one],'1482: and a search finds it there');
+      // Two such Books, open together: their filed letters are read newest first across both.
+      const other = path.join(b.ws,'shelf','older-letters'), crossed: string[] = [];
+      const entry = fs.readFileSync(catalog,'utf8').split(/^(?=## )/m).find(section=>section.includes('shelf/old-letters'))!;
+      fs.appendFileSync(catalog,'\n'+entry.replace(/^## .*/,'## Older Letters').replaceAll('old-letters','older-letters')+'\n');
+      fs.appendFileSync(desk,'shelf/older-letters\n');
+      fs.mkdirSync(path.join(other,'wiki','notes'),{recursive:true});
+      fs.copyFileSync(path.join(renamed,'wiki','_book.md'),path.join(other,'wiki','_book.md'));
+      for (const name of ['2025-03-02-between','2099-01-01-newest']) {
+        fs.mkdirSync(path.join(other,'filed',name.slice(0,7)),{recursive:true});
+        fs.writeFileSync(path.join(other,'filed',name.slice(0,7),name+'.md'),'Elsewhere\n');
+      }
+      fs.readFileSync = ((...args: Parameters<typeof real.read>) => {
+        if (/[\\/]filed[\\/]/.test(String(args[0]))) crossed.push(path.basename(String(args[0]),'.md'));
+        return real.read(...args);
+      }) as typeof real.read;
+      patched();
+      await findOpenBookLines({workspace:b.ws,deskStateDirectory:path.dirname(desk),query:'Elsewhere',books:['old-letters','older-letters']});
+      restore();
+      fs.rmSync(other,{recursive:true});
+      check(crossed[0]==='2099-01-01-newest' && crossed.includes('2025-03-02-between') && crossed.length>100,'1482: positive control: both Books were read '+crossed.length);
+      same(crossed,[...crossed].sort().reverse(),'1482: filed letters of two Books are read newest first');
+    } finally {
+      fs.renameSync(renamed,home);
+      for (const [file,text] of saved) fs.writeFileSync(file,text);
+    }
+
+    // A3: the same files of the Book are read with 20,000 filed letters as with 1,000.
+    for (const page of inNotes()) if (/^notes\/2025-/.test(page)) fs.unlinkSync(b.file(page));
+    const bulk = path.join(filedRoot,'2024-05');
+    fs.mkdirSync(bulk,{recursive:true});
+    const grow = (from:number,to:number) => { for (let i=from;i<to;i++) fs.writeFileSync(path.join(bulk,'2024-05-01-bulk-'+i+'.md'),'Filed'); };
+    const touched = (title:string) => {
+      const seen: string[] = [];
+      const note = (kind:string,target:unknown) => { const name = path.resolve(String(target)); if (name.startsWith(home+path.sep) || name===home) seen.push(kind+' '+path.relative(home,name)); };
+      fs.readFileSync = ((...args: Parameters<typeof real.read>) => { note('read',args[0]); return real.read(...args); }) as typeof real.read;
+      fs.readdirSync = ((...args: any[]) => { note('list',args[0]); return (real.list as any)(...args); }) as typeof real.list;
+      patched();
+      let page = '';
+      try { page = String(write(title).page); } finally { restore(); }
+      fs.unlinkSync(b.file(page));
+      return seen.filter(line=>!line.includes(path.basename(page))).sort();
+    };
+    grow(0,1000);
+    const small = touched('Counted');
+    grow(1000,20000);
+    const large = touched('Counted');
+    check(small.length>5,'1482: positive control: the count sees the Book read');
+    same(large,small,'1482: 20,000 filed letters cost a write no more files than 1,000');
+    check(!large.some(line=>line.includes('filed')),'1482: and none of them is listed or read');
+    fs.rmSync(bulk,{recursive:true});
+
+    // A5: killed between two renames. Nothing is lost or doubled, and the next letter write brings the map up to date.
+    const crash = Array.from({length:12},(_,i)=>'notes/2025-04-01-crash-'+i);
+    const crashText = new Map(crash.map(page=>[page,put(page)]));
+    write('Before');
+    for (const page of crash) if (!fs.existsSync(b.file(page))) fs.renameSync(filedAt(page),b.file(page));
+    const {spawnSync} = await import('node:child_process');
+    const killed = spawnSync(isCompiled()?'node':process.execPath,['--input-type=module','-e',`
+      import fs from 'node:fs';
+      import {syncBuiltinESMExports} from 'node:module';
+      const rename = fs.renameSync;
+      let left = 5;
+      fs.renameSync = (from,to) => { if (/[\\\\/]filed[\\\\/]/.test(String(to)) && left-- === 0) process.exit(9); return rename(from,to); };
+      syncBuiltinESMExports();
+      const {captureVerb} = await import('./src/capture.ts');
+      captureVerb(['letters','--for','first','--title','Cut off','--body','Cut off'],process.argv[1]);
+    `,b.ws],{cwd:path.join(PROGRAM_ROOT,'kernel'),encoding:'utf8',env:{...process.env,LIBRARY_SEAT:'second'}});
+    equal(killed.status,9,'1482: the write was killed between two renames: '+killed.stderr);
+    equal(crash.filter(page=>fs.existsSync(filedAt(page))).length,5,'1482: five were filed');
+    const once = () => crash.every(page=>Number(fs.existsSync(b.file(page)))+Number(fs.existsSync(filedAt(page)))===1 &&
+      fs.readFileSync(fs.existsSync(b.file(page))?b.file(page):filedAt(page),'utf8')===crashText.get(page));
+    check(once(),'1482: no letter is missing or doubled');
+    // A Windows source run records no start time in its lock, so a dead holder's is taken by its age.
+    const leftLock = path.join(b.ws,'internal','book-locks','shelf-letters.lock');
+    if (fs.existsSync(leftLock)) fs.utimesSync(leftLock,new Date(start-day),new Date(start-day));
+    check(listed().filter(page=>crash.includes(page)).length===12,'1482: the next command lists all of them');
+    write('After');
+    check(once() && crash.every(page=>fs.existsSync(filedAt(page)) && !map().includes('[['+page+'|')) && getStoredBookManifest(b.ws,'letters').status==='ok',
+      '1482: the next write files the rest and brings the map up to date');
+
+    // A5: two seats write and read while letters are filed, and none is refused.
+    for (let i=0;i<240;i++) put('notes/2025-05-01-busy-'+String(i).padStart(3,'0'));
+    const busy = await Promise.all([0,1].flatMap(who=>[
+      (async()=>{ const out = []; for (let i=0;i<3;i++) out.push(await b.start(who,['capture','letters','--for',who?'first':'second','--title','Busy '+who+' '+i,'--body','Busy','--json'])); return out; })(),
+      (async()=>{ const out = []; for (let i=0;i<3;i++) out.push(await b.start(1,who?['letters','list','--closed']:['letters','close',ask])); return out; })(),
+    ]));
+    for (const ran of busy.flat()) equal(ran.exit,0,'1482: not refused beside another seat: '+ran.stderr);
+    write('Finish');
+    const filedNow = inFiled(), left = inNotes();
+    check(Array.from({length:240},(_,i)=>'notes/2025-05-01-busy-'+String(i).padStart(3,'0')).every(page=>filedNow.includes(page)!==left.includes(page)),'1482: each busy letter is in one place');
+    equal(filedNow.filter(page=>page.includes('busy')).length,240,'1482: and all are filed');
+
+    // A filed letter is history to the Notebook link scan, which a reset and doctor ask (kickoffs/s299-r2 row 1a).
+    const {inboundNotebookLinks,deadNotebookLinks} = await import('../../src/notebooklinks.ts');
+    const linking = 'notes/2025-06-02-names-a-page';
+    put(linking,{body:'See notebook/second/gone/page for it.'});
+    put('notes/2025-06-03-still-waiting',{closed:null,body:'See notebook/second/gone/other for it.'});
+    write('File the linking one');
+    check(fs.existsSync(filedAt(linking)),'1482: the letter naming a Notebook page is filed');
+    same(deadNotebookLinks(b.ws).map(link=>link.path),['notebook/second/gone/other'],'1482: doctor warns of the waiting letter only');
+    check(!JSON.stringify(inboundNotebookLinks(b.ws,'notebook/second',['gone'])).includes(linking.slice(6)),'1482: and a reset is not stopped by the filed one');
+    check(JSON.stringify(inboundNotebookLinks(b.ws,'notebook/second',['gone'])).includes('still-waiting'),'1482: positive control: a waiting letter still stops it');
+    fs.unlinkSync(b.file('notes/2025-06-03-still-waiting'));
+
+    // A carry takes the old workspace's filed letters, once, and knows one filed here already (row 1a).
+    const oldHome = path.join(b.root,'old'), carriedName = 'notes/2025-07-01-carried';
+    const oldFiled = path.join(oldHome,'shelf','letters','filed','2025-07',carriedName.slice(6)+'.md');
+    fs.mkdirSync(path.dirname(oldFiled),{recursive:true});
+    fs.mkdirSync(path.join(oldHome,'shelf','letters','wiki','notes'),{recursive:true});
+    fs.copyFileSync(path.join(b.ws,'shelf','_catalog.md'),path.join(oldHome,'shelf','_catalog.md'));
+    const carriedText = put(carriedName);
+    fs.renameSync(b.file(carriedName),oldFiled);
+    const carryArgs = ['shelf','carry',oldHome,'--book','letters'];
+    const carryPlan = b.json(b.cli(1,[...carryArgs,'--preflight']));
+    same(carryPlan.carry,[carriedName.slice(6)+'.md'],'1482: the carry preview counts a filed letter');
+    b.json(b.cli(1,[...carryArgs,'--plan-id',String(carryPlan.plan_id),'--user-confirmed']));
+    equal(fs.existsSync(b.file(carriedName)) && fs.readFileSync(b.file(carriedName),'utf8'),carriedText,'1482: it arrives in notes/ byte for byte');
+    // The old workspace files a letter between the listing and the read.
+    const {shelfCarryVerb} = await import('../../src/shelfcarry.ts');
+    const inOldNotes = path.join(oldHome,'shelf','letters','wiki','notes',carriedName.slice(6)+'.md');
+    fs.renameSync(oldFiled,inOldNotes);
+    fs.unlinkSync(b.file(carriedName));
+    let listedOld = false;
+    fs.readdirSync = ((...args: any[]) => {
+      const result = (real.list as any)(...args);
+      if (!listedOld && path.resolve(String(args[0]))===path.dirname(inOldNotes)) { listedOld = true; fs.renameSync(inOldNotes,oldFiled); }
+      return result;
+    }) as typeof real.list;
+    patched();
+    let midway: unknown = null;
+    const inPlace = fs.existsSync;
+    // Whatever asks first is told the letter is still in notes/, as it would be an instant before the move.
+    (fs as any).existsSync = (target: any) => path.resolve(String(target))===inOldNotes || inPlace(target);
+    patched();
+    try { midway = shelfCarryVerb([oldHome,'--book','letters','--preflight'],b.ws)['carry']; } catch (error) { midway = String(error); }
+    (fs as any).existsSync = inPlace;
+    restore();
+    check(listedOld,'1482: the old workspace filed it after the listing');
+    same(midway,[carriedName.slice(6)+'.md'],'1482: a carry follows a letter filed while it reads');
+    // And a letter changed there between the plan and its write is refused, as before.
+    const again = shelfCarryVerb([oldHome,'--book','letters','--preflight'],b.ws);
+    let reads = 0, refusedCarry = '';
+    fs.readFileSync = ((...args: Parameters<typeof real.read>) => {
+      // Read by the plan, by the plan made again under the lock, and then to be written.
+      if (path.resolve(String(args[0]))===oldFiled && ++reads===3) fs.appendFileSync(oldFiled,'Changed\n');
+      return real.read(...args);
+    }) as typeof real.read;
+    patched();
+    try { shelfCarryVerb([oldHome,'--book','letters','--user-confirmed','--plan-id',String(again['plan_id'])],b.ws); } catch (error) { refusedCarry = String(error); }
+    restore();
+    check(reads===3 && /changed in the old workspace/.test(refusedCarry) && !fs.existsSync(b.file(carriedName)),'1482: a letter changed while it is carried is refused: '+reads+' '+refusedCarry);
+    fs.writeFileSync(oldFiled,carriedText);
+    fs.writeFileSync(b.file(carriedName),carriedText);
+    write('File the carried one');
+    check(fs.existsSync(filedAt(carriedName)),'1482: a later letter write files it here');
+    const secondCarry = b.json(b.cli(1,[...carryArgs,'--preflight']));
+    same([secondCarry.carry,secondCarry.already_here],[[],[carriedName.slice(6)+'.md']],'1482: a second carry finds it here');
+
+    // The undo list passes over an undo file removed after it was listed (row 1a).
+    const {undoList} = await import('../../src/undo.ts');
+    const statSync = fs.statSync;
+    const extra = path.join(b.root,'extra.md');
+    // Twice, so the first edit is stale and the list looks for the later journal that touched its page.
+    for (const text of ['A first purpose.','A second purpose.']) {
+      fs.writeFileSync(extra,text);
+      const edit = ['hub','edit','second','--mode','replace-section','--section','Purpose','--content-path',extra];
+      b.json(b.cli(1,[...edit,'--user-confirmed','--plan-id',String(b.json(b.cli(1,[...edit,'--preflight'])).plan_id)]));
+    }
+    for (const call of [1,2]) {
+      const victim = path.join(b.ws,'internal','shelf-journals','20250101-000000-shelf-letters-0000000'+call+'.json');
+      fs.writeFileSync(victim,'{}');
+      let calls = 0, problem = '', listedRows = -1;
+      (fs as any).statSync = (...args: any[]) => {
+        if (path.resolve(String(args[0]))===path.resolve(victim) && ++calls===call) fs.unlinkSync(victim);
+        return (statSync as any)(...args);
+      };
+      patched();
+      try { listedRows = (undoList(b.ws)['entries'] as unknown[]).length; } catch (error) { problem = String(error); }
+      finally { (fs as any).statSync = statSync; patched(); }
+      check(calls===call && listedRows>0 && !problem,'1482: undo --list goes on when a listed file has gone, at read '+call+' '+calls+' '+problem);
+      fs.rmSync(victim,{force:true});
+    }
+
+    // A route takes the letter's text from its own reading, so one filed just after it was checked is still routed whole.
+    const passing = String(b.capture(0,['--for','second','--title','Passing on']).page);
+    b.json(b.cli(1,['letters','close',passing]));
+    let handed = false;
+    fs.readFileSync = ((...args: Parameters<typeof real.read>) => {
+      const result = real.read(...args);
+      if (!handed && path.resolve(String(args[0]))===path.resolve(b.file(passing))) {
+        handed = true;
+        fs.mkdirSync(path.dirname(filedAt(passing)),{recursive:true});
+        fs.renameSync(b.file(passing),filedAt(passing));
+      }
+      return result;
+    }) as typeof real.read;
+    patched();
+    const onward = routeLetter(['letters','--routes',passing,'--for','first','--title','Onward','--body','Onward'],b.ws);
+    restore();
+    check(handed && onward.refusal===null && fs.readFileSync(b.file(String((onward.value as {page?:string}|null)?.page)),'utf8').includes('Please look.'),'1482: a letter filed while it is routed is routed whole: '+onward.refusal);
+
+    // Old undo files of the letters Book go, ten a write; every other one stays.
+    const journals = path.join(b.ws,'internal','shelf-journals');
+    const stampOf = (time:number) => iso(time).replace(/[-:]/g,'').replace('T','-').slice(0,15);
+    const undoFile = (time:number,root:string,id:string,value:Record<string,unknown> = {}) => {
+      const name = stampOf(time)+'-'+root.replace(/\//g,'-')+'-'+id+'.json';
+      fs.writeFileSync(path.join(journals,name),JSON.stringify({schema:1,operation:'fixture',book_root:root,entries:[],...value}));
+      return name;
+    };
+    const gone = Array.from({length:14},(_,i)=>undoFile(start-15*day-i*1000,'shelf/letters','0000000'+i.toString(16)));
+    const kept = [undoFile(start-13*day,'shelf/letters','aaaaaaa1'), undoFile(start-20*day,'shelf/letters','aaaaaaa2',{undo:{schema:1}}),
+      undoFile(start-20*day,'shelf/reports','aaaaaaa3'), undoFile(start-20*day,'shelf/_archive/letters-2025-01','aaaaaaa4'),
+      undoFile(start-20*day,'shelf/letters','aaaaaaa5',{book_root:'shelf/letters-abc'})];
+    const present = (names:string[]) => names.filter(name=>fs.existsSync(path.join(journals,name))).length;
+    // An interrupted archive run: a letter write refuses as before, and neither letters nor undo files move.
+    const recovery = path.join(b.ws,'internal','letter-archive-recovery.json');
+    put('notes/2025-06-01-during-recovery');
+    fs.writeFileSync(recovery,JSON.stringify({plan_id:'x',roots:['shelf/letters'],journal:gone[0],digest:'x',created:[]}));
+    const waits = routeLetter(['letters','--for','first','--title','Waits','--body','Waits'],b.ws);
+    check(/interrupted letters archive/.test(waits.refusal??'') && fs.existsSync(b.file('notes/2025-06-01-during-recovery')) && present(gone)===14,'1482: nothing is filed or removed while an archive waits: '+waits.refusal);
+    fs.unlinkSync(recovery);
+    write('Undo one');
+    check(present(gone)>=4 && present(gone)<14,'1482: at most ten undo files a write, left '+present(gone));
+    for (let i=0;i<20 && present(gone);i++) write('Undo '+i);
+    equal(present(gone),0,'1482: the old undo files are gone');
+    equal(present(kept),kept.length,'1482: a newer one, one with an undo block and those of other Books stay');
+  } finally {
+    restore();
+    if (asSeat===undefined) delete process.env['LIBRARY_SEAT']; else process.env['LIBRARY_SEAT']=asSeat;
+    await b.dispose();
+  }
 }
 
 async function section1483(): Promise<void> {
@@ -7484,34 +8085,38 @@ async function section1483(): Promise<void> {
     write('reviewed/2020-01/old','2020-01-01T00:00:00Z');
     write('reviewed/2020-01/_index','');
     for(let i=count();i<5000;i++) write('notes/n'+i, i<30?'2020-01-01T00:00:00Z':'',i<30?'done':'pending');
-    const memory = (n:number) => newBookManifestFromPages({slug:'letters', title:'Letters',isCapture:true,
+    const memory = (n:number,isCapture = true) => newBookManifestFromPages({slug:'letters', title:'Letters',isCapture,
       pages:Array.from({length:n},(_,i)=>({path:'notes/p'+i,text:'# Page',bytes:Buffer.from('# Page')}))});
     equal(count(),5000,'1483: exact cap including maps');
-    check(!!memory(5000) && !!newBookManifestForShelfBook(book),'1483: both builders accept cap');
+    check(!!memory(5000,false) && !!newBookManifestForShelfBook(book),'1483: both builders accept cap');
     for(let i=0;i<8;i++) write('notes/extra'+i,'2020-01-01T00:00:00Z');
-    for(const build of [()=>memory(5008),()=>newBookManifestForShelfBook(book)]) {
-      let message = '';
-      try { build(); } catch(e) { message=String(e); }
-      check(message.includes('5008') && message.includes('5000'),'1483: both builders refuse over cap');
+    // THE CAP IS FOR CURATED BOOKS (kickoffs/s299): a capture Book's manifest lists no page, so there it bounded nothing.
+    const attempt = (build:()=>unknown) => { try { build(); return ''; } catch(e) { return String(e); } };
+    for(const build of [()=>memory(5008),()=>newBookManifestForShelfBook(book)]) equal(attempt(build),'','1483: both builders accept a capture Book over the cap');
+    const curated = path.join(w.root,'curated');
+    fs.mkdirSync(curated);
+    for(let i=0;i<5001;i++) fs.writeFileSync(path.join(curated,'p'+i+'.md'),'# Page');
+    for(const [build,pages] of [[()=>memory(5008,false),'5008'],[()=>newBookManifestForShelfBook({...book,slug:'curated',isCapture:false,wikiPath:curated,notesPath:path.join(curated,'notes')}),'5001']] as const) {
+      const message = attempt(build);
+      check(message.includes(pages) && message.includes('5000'),'1483: both builders refuse a curated Book over the cap: '+message);
     }
+    fs.rmSync(curated,{recursive:true});
     const tidy = ['shelf','tidy','letters'];
     const apply = (args:string[]) => {
       const plan = w.json(w.cli(0,[...args,'--preflight']));
       return w.json(w.cli(0,[...args,'--plan-id',plan.plan_id ?? '', '--user-confirmed']));
     };
     const excess = w.cli(0,['shelf','rebuild','letters']);
-    check((excess.stdout+excess.stderr).includes('5008'),'1483: real over-limit failure '+excess.stderr);
+    equal(excess.exit,0,'1483: a letters Book over 5,000 pages is indexed '+excess.stderr);
     apply(tidy);
     check(count() >= 5008,'1483: ordinary tidy does not reduce inventory');
-    equal(getStoredBookManifest(w.ws,'letters').status,'dirty','1483: failed commit retains marker');
+    equal(getStoredBookManifest(w.ws,'letters').status,'ok','1483: and stays indexed after a write');
     fs.writeFileSync(path.join(w.root,'.open-books'),'shelf/letters\n');
     const discovery = findBookPages({workspace:w.ws,deskStateDirectory:w.root,query:'Heading'});
-    const failure = discovery.books_unavailable.find(b=>b.book==='letters');
-    check(!!failure && /commit failed/.test(String(failure.reason)) && String(failure.repair).includes('tidy letters --archive --preflight'), '1483: failed writer after exit '+JSON.stringify(failure));
-    equal(discovery.results.filter(hit=>hit.book==='letters').length,0,'1483: no stale results');
+    check(!discovery.books_unavailable.some(b=>b.book==='letters'),'1483: Discovery reads the letters Book '+JSON.stringify(discovery.books_unavailable));
     const {setBookManifestDirty} = await import('../../src/manifeststore.ts');
     setBookManifestDirty({workspace:w.ws,slug:'letters',reason:'legacy'});
-    check(findBookPages({workspace:w.ws,deskStateDirectory:w.root,query:'Heading'}).books_unavailable.some(b=>b.book==='letters' && String(b.repair).includes('--archive --preflight')),'1483: legacy oversized marker gets archive remedy');
+    check(findBookPages({workspace:w.ws,deskStateDirectory:w.root,query:'Heading'}).books_unavailable.some(b=>b.book==='letters' && String(b.repair).includes('shelf rebuild letters') && !String(b.repair).includes('--archive')),'1483: an over-limit marker left by an older program points to the rebuild');
     setBookManifestDirty({workspace:w.ws,slug:'reports',reason:'legacy'});
     check(findBookPages({workspace:w.ws,deskStateDirectory:w.root,query:'Heading'}).books_unavailable.some(b=>b.book==='reports' && String(b.repair).includes('shelf rebuild reports')),'1483: ordinary repair');
     equal(w.cli(0,['shelf','rebuild','reports']).exit,0,'1483: ordinary rebuild succeeds');
@@ -7559,6 +8164,63 @@ async function section1483(): Promise<void> {
     const short = w.json(w.cli(0,[...tidy,'--archive','--preflight']));
     equal(short.shortfall,9,'1483: insufficient eligibility counts room needed below cap');
     equal(short.moves?.length,0,'1483: never relax the age boundary');
+
+    // THE ROOM RULE HOLDS FOR THE PAGES PRESENT UNDER THE LOCK (kickoffs/s297 row 1): 4,999 left is room, one more is not.
+    const {syncBuiltinESMExports} = await import('node:module');
+    const {shelfTidyVerb} = await import('../../src/shelftidy.ts');
+    const seat = process.env['LIBRARY_SEAT'], open = fs.openSync;
+    try {
+      process.env['LIBRARY_SEAT']='first';
+      for(let i=5007;count()>4999;i--) fs.unlinkSync(w.file('notes/new'+i));
+      const now = Date.now(), args = ['letters','--archive'];
+      write('notes/due',new Date(Math.floor(now/86400000)*86400000-86401000).toISOString());
+      const full = shelfTidyVerb([...args,'--preflight'],w.ws,now);
+      equal(full.remaining,4999,'1483: 4,999 pages left');
+      equal(full.shortfall,0,'1483: 4,999 pages left is room');
+      const run = () => shelfTidyVerb([...args,'--user-confirmed','--plan-id',String(full.plan_id)],w.ws,now);
+      const addresses = fs.readFileSync(lookup,'utf8');
+      let late = false, stopped = '';
+      fs.openSync = (...given: Parameters<typeof open>) => {
+        if (!late && given[1]==='wx' && /^shelf-(?:_archive-)?letters.*\.lock$/.test(path.basename(String(given[0])))) {
+          late = true;
+          write('notes/late','','pending');
+        }
+        return open(...given);
+      };
+      syncBuiltinESMExports();
+      try { run(); } catch (error) { stopped = String(error); }
+      finally { fs.openSync = open; syncBuiltinESMExports(); }
+      check(late && /room for 1 page/.test(stopped),'1483: one new letter breaks the room rule under the lock: '+stopped);
+      check(fs.existsSync(w.file('notes/due')) && fs.readFileSync(lookup,'utf8')===addresses &&
+        getStoredBookManifest(w.ws,'letters').status==='ok','1483: the broken room rule moves nothing');
+      fs.rmSync(w.file('notes/late'),{force:true});
+      let again = '';
+      try { again = String(run().status); } catch (error) { again = String(error); }
+      equal(again,'archived','1483: the same plan runs once the room is back');
+      equal(count(),4999,'1483: 4,999 pages after the move');
+
+      // A1 (kickoffs/s299): 6,300 letters are indexed, searched to the last page, and leave a small undo file.
+      const {captureVerb} = await import('../../src/capture.ts');
+      for(let i=count();i<6299;i++) write('notes/2025-01-01-z'+i,'','pending');
+      const made = captureVerb(['letters','--for','second','--title','Over six thousand','--body','Bodytokenovertop'],w.ws);
+      equal(made.refusal,null,'1483: a letter is written past 6,000 pages');
+      equal(count(),6300,'1483: 6,300 pages');
+      equal(getStoredBookManifest(w.ws,'letters').status,'ok','1483: the index is built past the old limit');
+      const desk = {workspace:w.ws,deskStateDirectory:deskStateDirectory(path.join(w.ws,'.claude'),'first')};
+      check(!findBookPages({...desk,query:'Letters'}).books_unavailable.some(b=>b.book==='letters'),'1483: discover_book_pages reads the letters Book');
+      const last = listFilesRecursive(book.wikiPath).filter(f=>f.endsWith('.md')).at(-1)!;
+      fs.appendFileSync(last,'Lastpageword\n');
+      const deep = await findOpenBookLines({...desk,query:'Lastpageword',books:['letters']});
+      equal(deep.results.length,1,'1483: a search finds a word on the last page');
+      check(deep.pages_scanned===6299 && !deep.match_count_is_floor && deep.books_searched===1,'1483: and covers every page: '+deep.pages_scanned);
+      const undoFolder = path.join(w.ws,'internal','shelf-journals');
+      const newest = fs.readdirSync(undoFolder).filter(name=>name.includes('-shelf-letters-'))
+        .map(name=>({name,at:fs.statSync(path.join(undoFolder,name)).mtimeMs})).sort((x,y)=>y.at-x.at)[0]!.name;
+      const undo = JSON.parse(fs.readFileSync(path.join(undoFolder,newest),'utf8'));
+      check(undo.trimmed_after_commit==='reader-map' && fs.statSync(path.join(undoFolder,newest)).size<20000,'1483: the undo file no longer holds the reader map');
+    } finally {
+      if (seat===undefined) delete process.env['LIBRARY_SEAT']; else process.env['LIBRARY_SEAT']=seat;
+    }
   } finally { await w.dispose(); }
 }
 

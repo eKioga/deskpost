@@ -506,8 +506,9 @@ function laterJournal(workspace: string, relative: string, self: string, since: 
     for (const name of fs.readdirSync(root).filter((item) => item.endsWith('.json'))) {
       const file = path.join(root, name);
       if (path.resolve(file) === path.resolve(self)) continue;
-      const time = fs.statSync(file).mtimeMs;
-      if (time < since || (best !== null && time <= best.time)) continue;
+      // A letter write may have removed an old one since the listing (kickoffs/s299).
+      const time = fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+      if (time === undefined || time < since || (best !== null && time <= best.time)) continue;
       try {
         if (touchedPaths(workspace, readJson(file)).includes(relative)) best = { file, time };
       } catch {
@@ -848,8 +849,8 @@ export function undoList(workspace: string, now: Date = new Date()): Record<stri
     if (!fs.existsSync(root)) continue;
     for (const name of fs.readdirSync(root).filter((item) => item.endsWith('.json')).sort()) {
       const file = path.join(root, name);
-      const time = fs.statSync(file).mtimeMs;
-      if (time < since) continue;
+      const time = fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+      if (time === undefined || time < since) continue;
       let json: Record<string, unknown>;
       try {
         json = readJson(file);

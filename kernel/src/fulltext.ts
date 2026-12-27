@@ -32,6 +32,7 @@ import {
   type SearchBudget,
 } from './rawsearch.ts';
 import { getArchivedShelfBook, getShelfBook, listFilesRecursive, readUtf8, type ShelfBook } from './shelfbook.ts';
+import { filedLetterFiles } from './letterfiling.ts';
 import { parseBookRoot, placeOfRoot, type BookPlace, type BookRootParts } from './places.ts';
 import { isLocalBackend, markerConnection, McpSession, readListedContent, resolveMcpUrl, configuredCollectionId } from './basicmemory.ts';
 import { sharedPages } from './sharedmanifests.ts';
@@ -48,7 +49,7 @@ const MAX_LINE_CHARACTERS = 400;
 const WALL_CLOCK_SECONDS = 10;
 const SINGLE_SHARED_BOOK_SECONDS = 30;
 const SHARED_READ_CONCURRENCY = 4;
-const MAX_FILES_SCANNED = 5000;
+const MAX_FILES_SCANNED = 100_000;
 const MAX_FILE_BYTES = 2097152;
 
 const CLOSED_NOTE =
@@ -241,7 +242,68 @@ export async function findOpenBookLines(options: {
   };
 
   const partlySearched: Record<string, unknown>[] = [];
+  // FILED LETTERS (kickoffs/s299), read after every open Book so they take no other Book's time.
+  const filedScans: { book: ShelfBook; openBook: ParsedRoot; order: number; seen: Set<string> }[] = [];
   const notReachedLocal: Record<string, unknown>[] = [];
+  /** One local page's text, or null when it is withheld (and named) or gone since the listing. */
+  const readLocalPage = (openBook: ParsedRoot, within: string, file: string, page: string): string | null => {
+    const withhold = (reason: string): null => {
+      withheld.push({ book: openBook.slug, book_root: openBook.root, page, reason });
+      return null;
+    };
+    try {
+      // Containment, applied to every page BEFORE it is opened: a junction inside a Book's wiki
+      // would otherwise let this read another Book, because every file below it still reports a
+      // path under this Book's root.
+      if (!pathIsContained(within, file)) {
+        if (!fs.existsSync(file)) return null;
+        return withhold('the page resolves outside this Book, or through a reparse point; its content was withheld');
+      }
+      const size = fs.statSync(file).size;
+      if (size > MAX_FILE_BYTES) return withhold(`the page is ${size} bytes, above the ${MAX_FILE_BYTES}-byte per-page cap; it was not scanned`);
+      const text = fs.readFileSync(file, 'utf8');
+      budget.filesScanned += 1;
+      pagesScanned += 1;
+      return text;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+  };
+  /** The filed letters of every open Book that has some, newest first across them all. */
+  const scanFiledLetters = (): void => {
+    // Listed only now, so a letter filed while its Book was being read is met here, and one already read is not read twice.
+    const rows = filedScans.map((scan) => {
+      const files = filedLetterFiles(scan.book);
+      return { ...scan, files, at: files.next(), contributed: false, cut: false };
+    });
+    for (;;) {
+      let row: (typeof rows)[number] | undefined;
+      for (const other of rows) if (!other.at.done && (row === undefined || row.at.done || other.at.value.page > row.at.value.page)) row = other;
+      if (row === undefined || row.at.done) break;
+      const { page, file } = row.at.value;
+      if (!row.seen.has(page)) {
+        if (testSearchBudgetSpent(budget)) {
+          row.cut = true;
+          row.at = { done: true, value: undefined };
+          continue;
+        }
+        const text = readLocalPage(row.openBook, path.dirname(path.resolve(row.book.wikiPath)), file, page);
+        if (text !== null) row.contributed = scanPage(row.openBook, row.order, row.book.title, 'capture', page, text) || row.contributed;
+        // A budget met inside a letter cut that letter short.
+        row.cut = budget.collectedMatchesHit || budget.wallClockHit || budget.filesScannedHit;
+      }
+      row.at = row.files.next();
+    }
+    for (const { openBook, contributed, cut } of rows) {
+      if (contributed && !captureBooks.includes(openBook.root)) captureBooks.push(openBook.root);
+      if (!cut) continue;
+      searched = searched.filter((root) => root !== openBook.root);
+      const partly = partlySearched.find((entry) => entry['book_root'] === openBook.root);
+      if (partly) partly['filed_letters'] = 'not all searched';
+      else partlySearched.push({ book: openBook.slug, book_root: openBook.root, filed_letters: 'not all searched' });
+    }
+  };
   function* scanLocalBook(openBook: ParsedRoot, order: number): Generator<void, void> {
     const slug = openBook.slug;
     const isArchived = openBook.shelf === 'archive';
@@ -299,39 +361,17 @@ export async function findOpenBookLines(options: {
     const wikiRoot = path.resolve(book.wikiPath);
     let contributed = false;
     let stopped = false;
+    const seen = new Set<string>();
+    if (kind === 'capture') filedScans.push({ book, openBook, order, seen });
 
     for (const file of bookPageFiles(book.wikiPath)) {
       if (!testSearchBudgetSpent(budget) && budget.filesScanned >= bookPageLimit) yield;
       if (testSearchBudgetSpent(budget)) { stopped = true; break; }
 
-      // Containment, applied to every page BEFORE it is opened: a junction inside a Book's wiki
-      // would otherwise let this read another Book, because every file below it still reports a
-      // path under this Book's root.
-      if (!pathIsContained(wikiRoot, file)) {
-        withheld.push({
-          book: slug,
-          book_root: openBook.root,
-          page: convertToCanonicalPagePath(wikiRoot, file),
-          reason: 'the page resolves outside this Book, or through a reparse point; its content was withheld',
-        });
-        continue;
-      }
-      const size = fs.statSync(file).size;
-      if (size > MAX_FILE_BYTES) {
-        withheld.push({
-          book: slug,
-          book_root: openBook.root,
-          page: convertToCanonicalPagePath(wikiRoot, file),
-          reason: `the page is ${size} bytes, above the ${MAX_FILE_BYTES}-byte per-page cap; it was not scanned`,
-        });
-        continue;
-      }
-
-      budget.filesScanned += 1;
-      pagesScanned += 1;
       const page = convertToCanonicalPagePath(wikiRoot, file);
-      const text = fs.readFileSync(file, 'utf8');
-
+      const text = readLocalPage(openBook, wikiRoot, file, page);
+      if (text === null) continue;
+      seen.add(page);
       contributed = scanPage(openBook, order, book.title, kind, page, text) || contributed;
     }
 
@@ -448,6 +488,7 @@ export async function findOpenBookLines(options: {
   }
   bookPageLimit = budget.maxFilesScanned;
   for (const scanner of deferred) await scanner.next();
+  scanFiledLetters();
 
   // SECOND READ, unconditional. Compared as ROOTS rather than as a composed `shelf/<slug>`: an
   // archived Book's root is `shelf/_archive/<slug>`, so a composed form would declare every
@@ -530,7 +571,7 @@ export function formatFullTextResult(result: FullTextResult): string {
     lines.push(`Showing the first ${result.result_count} of ${total} matching lines; ask for more with a larger result cap.`);
   }
   if (result.budget_note.trim()) lines.push(result.budget_note);
-  if (result.books_partly_searched.length) lines.push(`Books partly searched: ${result.books_partly_searched.map(book => book['book']).join(', ')}.`);
+  if (result.books_partly_searched.length) lines.push(`Books partly searched: ${result.books_partly_searched.map(book => `${book['book']}${book['filed_letters'] ? ' (its older, filed letters were not all searched)' : ''}`).join(', ')}.`);
   if (result.books_not_reached.length) lines.push(`Books not reached: ${result.books_not_reached.map(book => book['book']).join(', ')}.`);
   if (result.books_unavailable.length) {
     lines.push('');

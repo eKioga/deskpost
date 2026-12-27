@@ -270,9 +270,19 @@ A `review` note stays on disk as the record. Deleting one is `discard`, with its
   moves one back to `notes/` first, previewed the same way. It refuses a name already in `notes/`
   rather than renaming.
 
-**Archiving closed letters by month.** `deskpost shelf tidy letters --archive` moves closed letters out
+**Old closed letters file themselves.** Each letter written or closed also moves up to 50 letters whose
+`reviewed:` stamp is more than 7 days old to `shelf/letters/filed/<yyyy-mm>/`, beside the Book's pages,
+by the date in their names. No command or yes is needed. Letters still pending, malformed, reserved or
+to or from another office stay in `notes/`. With `letters` open, a filed letter opens by its old name,
+`notes/<page>`, through `read_open_book_page`; `--answers`, `letters close`, `--supersedes`, Hub status and
+`letters list --closed` find it too. A search reads filed letters last and says when it did not reach
+them all. A filed letter is not a triage source: to take it up again, answer it or write a new letter. The
+same write removes up to 10 of the letters Book's undo files that are more than 14 days old.
+
+**Archiving closed letters by month, by hand.** This is no longer needed to make room. `deskpost shelf tidy letters --archive` moves closed letters out
 of the Letters Book itself (`letters` is the only Book it accepts, and it takes neither `--days` nor
-`--restore`). Each eligible `done` letter whose `reviewed:` stamp is more than 14 days old moves into an archived
+`--restore`). Each eligible `done` letter whose `reviewed:` stamp is before yesterday began in UTC,
+so after one to two days, moves into an archived
 Shelf Book named for the month of that stamp, `letters-<yyyy-mm>`; when a month's Book is full, the rest
 go to numbered parts, `letters-<yyyy-mm>-2`, `letters-<yyyy-mm>-3` and so on. Kickoffs and handbacks
 stay in the Letters Book, as do letters still pending or with malformed metadata. It previews with `--preflight` and runs with `--user-confirmed --plan-id`.
@@ -333,7 +343,7 @@ so whoever reads it verifies it against the code before acting. It licenses an i
 it is never a task. Reading one means opening `reports` on the Desk, like any other Shelf Book.
 Triage reaches it as `source: "holding"` with `source_slug: "reports"` (the slug defaults to `holding`),
 for example `{"kind":"review","source":"holding","source_slug":"reports","source_match":"<title>"}`.
-Full design: [cross-seat reports](https://github.com/eKioga/deskpost/blob/v1.7.12/docs/cross-seat-reports.md).
+Full design: [cross-seat reports](https://github.com/eKioga/deskpost/blob/v1.7.13/docs/cross-seat-reports.md).
 
 ## Reports across Libraries
 

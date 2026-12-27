@@ -32,6 +32,7 @@ import { deskEntriesForSeat, requireSeat } from './seatdesk.ts';
 import { seatIncarnation } from './seatincarnation.ts';
 import { getShelfBook } from './shelfbook.ts';
 import { shelfNotes } from './shelfnote.ts';
+import { filedLetter } from './letterfiling.ts';
 import { frontCar, readTrain } from './train.ts';
 
 /** The terminal view's width: Eric's terminal drawings are about 69 columns. */
@@ -279,6 +280,11 @@ export function hubStatus(workspace: string, slug: string, seatOption?: string):
           }
           try { letterReview.set(page, archivedLetter(lettersBook, moved).review); }
           catch { add('pointers','letters/notes/' + page,'Archived letter is unreadable.'); continue; }
+        }
+        // A FILED LETTER, by its old name (kickoffs/s299), and like the rest only with the Book open.
+        if (lettersOpen && lettersBook && !letterReview.has(page)) {
+          const filed = filedLetter(lettersBook, `notes/${page}`);
+          if (filed) letterReview.set(page, filed.review);
         }
         if (!letterReview.has(page) || !once(`letter:${page}`)) continue;
         if (!lettersOpen) continue;

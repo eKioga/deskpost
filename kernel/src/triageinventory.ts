@@ -33,7 +33,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { repositoryNeutralEnv } from './gitenv.ts';
 import type { PsJsonValue } from './psjson.ts';
-import { sha256OfBytes } from './sha.ts';
+import { sha256OfBytes, sha256OfText } from './sha.ts';
 import { listFilesRecursive, readUtf8, shelfCatalogSections, type ShelfBook } from './shelfbook.ts';
 import { isAddressedTo, letterStatus, shelfNotes, type SeatIncarnation, type ShelfNoteRow } from './shelfnote.ts';
 
@@ -57,6 +57,16 @@ const REFERENCE_RULE =
 
 function utf8Hash(file: string): string {
   return sha256OfBytes(fs.readFileSync(file));
+}
+
+/** A listed note's hash: its file's bytes, or the text the listing read when its letter was filed since. */
+function noteHash(note: ShelfNoteRow): string {
+  try {
+    return utf8Hash(note.fullPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return sha256OfText(note.text);
+  }
 }
 
 /**
@@ -377,7 +387,7 @@ export function pendingCaptureNotes(workspace: string, bookSlug: string): Record
   return shelfNotes(book)
     .filter((note) => note.review !== 'done')
     .map((note) => {
-      const hash = utf8Hash(note.fullPath);
+      const hash = noteHash(note);
       return holdingRow(book, note, hash, resolveCopyRecords(`${book.bookRoot}/wiki/${note.page}.md`, hash)) as unknown as Record<string, PsJsonValue>;
     });
 }
@@ -480,7 +490,7 @@ export function triageInventory(
       if (options.forSeat && isAddressedTo(note, options.forSeat)) addressed.add(relative);
       const hidden = options.pendingOnly && (note.review === 'done'
         || (options.forSeat && !addressed.has(relative)) || (options.book && book.slug !== options.book));
-      const hash = !hidden || hasComparableCopy(relative) ? utf8Hash(note.fullPath) : '';
+      const hash = !hidden || hasComparableCopy(relative) ? noteHash(note) : '';
       return holdingRow(book, note, hash, resolveCopyRecords(relative, hash));
     }),
   );

@@ -73,7 +73,7 @@ back door around the Desk.
 
 Applied at generation so no query has to re-apply them: Unicode NFC normalisation, control-character
 stripping, whitespace flattening, 300 characters per text field with a truncation marker, 200
-headings per page, 5,000 pages per Book. Heading extraction is Markdown-aware — fenced blocks are
+headings per page, 5,000 pages per curated Book (a capture Book's manifest lists no page, so it has no page limit). Heading extraction is Markdown-aware — fenced blocks are
 skipped in both the backtick and tilde forms, and frontmatter is removed before anything looks for
 structure. Page paths are canonical: relative to `wiki/`, forward slashes, no extension, so a
 Discovery result feeds `read_open_book_page` directly instead of needing translation.

@@ -117,10 +117,13 @@ is the same kind of note, filed where a defect belongs, with the command that fa
 printed. And a note meant for **another seat** is a letter: say "leave a letter for *that seat*", and
 it waits in the `letters` Book until that seat reads it.
 
-See [Archiving closed letters](README.md#archiving-closed-letters) for the preview, approval and opening an archive Book from an old address.
+Old closed letters file themselves; see [Archiving closed letters](README.md#archiving-closed-letters) for opening one by its old name.
 
 Closed notes do not pile up: "tidy the Holding Shelf" moves notes closed more than two weeks ago out
 of the way, after a preview, and deletes none of them.
+
+From 1.7.13, a save or closeout accepts `updated <page>` for another seat's Hub when a successful
+write to that page was recorded since the last clean save. It gives no permission to write there.
 
 ## 6. See a preview, and stop there
 

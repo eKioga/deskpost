@@ -14,7 +14,8 @@ commands were observed. The `save` block is always required, even for unchanged 
 Closeout asks for Reports first, then each open Book and Hub, then this seat's Hub Now and Next.
 Its `fillText` and `reportsStep` preserve the words of steps 1-5 of the Letters procedure
 `notes/2026-10-11-how-to-close-out-a-session-until-closeout-ships`, substituting this request's open
-items, own Hub and examples. The harness command is a parameter. The older letter lacks the mod's
+items, own Hub and examples, except the line on another seat's Hub (below).
+The harness command is a parameter. The older letter lacks the mod's
 newer duplicate-search and fix-location sentences: C21 standing answer 8 gives the letter's words
 precedence for requests, the mod's code for checking rules. The mod's R9 last-save line is added
 between Reports and the item list when a clean save exists; a closed own Hub is named as unavailable.
@@ -51,9 +52,14 @@ reason, `none` is a gap. Closeout includes failures observed during its own run 
 save asks only about its original trouble snapshot. Clean checks clear only trouble included in
 the request (`checkSave` R5).
 
-Deliberate tightening over the mod: duplicate item lines are ambiguous and fail; an `updated`
-for another seat's Hub fails as the request forbids it; named pages must match observed evidence,
-not merely the item; Book locations remain distinct even when slugs match. Same-slug Books can
+An `updated` for another seat's Hub is judged like any other line, by a recorded successful write
+to that Hub and page (`checkCheckpoint`). Both requests say to answer `updated <page>` there only
+for a write already made within the seat's permissions, otherwise `nothing new` and where the work
+went; a closeout or save itself gives no permission to write there. A write to this seat's own Hub
+never counts for another Hub.
+
+Deliberate tightening over the mod: duplicate item lines are ambiguous and fail;
+named pages must match observed evidence, not merely the item; Book locations remain distinct even when slugs match. Same-slug Books can
 be qualified as `book name@shelf`, `book name@collection` or `book name@shared`; an unqualified
 line is ambiguous when more than one location is open.
 

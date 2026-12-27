@@ -46,6 +46,7 @@ import { argumentTable } from './verbs.ts';
 import { inlineCutWarning } from './inlinecut.ts';
 import { enterBookLock, exitBookLock, type BookLock } from './locks.ts';
 import { reservedPages, createRecord, completeStage, noteAtReservedPath, recover, listOutstanding, blocksReportAllocation, type IntentRecord, type IntentBook } from './intent.ts';
+import { filedLetterFiles, filedLettersSince, findNote, isFiled, tidyLetterBox } from './letterfiling.ts';
 import { deliveryNote, reportStageRunner, changeSentReport, incomingConflict } from './reportsend.ts';
 import { assertNoSeatRename } from './seatpaths.ts';
 import { restoreBookJournal, trimCommittedCaptureJournal, writeBookJournal } from './journal.ts';
@@ -342,7 +343,7 @@ function addShelfBookIndexLink(book: ShelfBook, page: string, label: string): vo
 
 /** The note `--supersedes` names, which must exist and which the seat rule must let this seat close (row 4). */
 function supersededNote(book: ShelfBook, page: string, seat: SeatIncarnation): ShelfNoteRow {
-  const note = shelfNotes(book).find((row) => row.page === page);
+  const note = findNote(book, page);
   if (!note) refuse(`--supersedes names ${page}, and Book '${book.slug}' has no such note. Nothing was captured.`);
   if (book.slug === 'reports' && note.review !== 'done' && note.fromLibraryId && note.fromLibraryId !== note.localLibraryId) {
     refuse('close it with review and an outcome first; a closed note can then be filed');
@@ -419,13 +420,15 @@ export function archivedLetter(book: ShelfBook, row: LetterAddress): ShelfNoteRo
   return { ...note, page: row.page };
 }
 
-export function letterReservations(book: ShelfBook): Set<string> {
+/** The names letter history owns. An ordinary capture asks `isFiled` for its one new name instead of listing them all. */
+export function letterReservations(book: ShelfBook, withFiled = true): Set<string> {
   const names = new Set(letterAddresses(book).map(row => row.original));
   if (book.bookRoot === 'shelf/letters') {
     for (const file of listFilesRecursive(path.join(book.wikiPath, 'reviewed'))) {
       if (/\.md$/i.test(file)) names.add('notes/' + path.basename(file).replace(/\.md$/i, ''));
     }
   }
+  if (withFiled) for (const { page } of filedLetterFiles(book)) names.add(page);
   return names;
 }
 
@@ -456,7 +459,7 @@ function closableLetter(book: ShelfBook, page: string, seat: SeatIncarnation, fl
   const act = flag === '--answers' ? 'answer' : flag === '--routes' ? 'route' : 'close';
   // `letters close` WRITES NO NOTE (kickoffs/s108 ruling 2), so its refusals say nothing was closed.
   const nothing = flag === 'letters close' ? 'Nothing was closed.' : 'Nothing was captured.';
-  const note = historicalLetter(book, page, seat, flag === '--routes') ?? shelfNotes(book).find((row) => row.page === page);
+  const note = historicalLetter(book, page, seat, flag === '--routes') ?? findNote(book, page);
   if (!note) refuse(`${flag} names ${page}, and Book '${book.slug}' has no such note. ${nothing}`);
   if (note.malformed.length) {
     refuse(
@@ -480,7 +483,7 @@ function closableLetter(book: ShelfBook, page: string, seat: SeatIncarnation, fl
   if (note.review === 'done') {
     if (flag === '--answers') return note;
     // A direct close or an answer records the closer's incarnation and the exact closed text.
-    const text = readUtf8(note.fullPath).replace(/\r\n/g, '\n');
+    const text = note.text.replace(/\r\n/g, '\n');
     const head = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(text)?.[1] ?? '';
     const ids = [...head.matchAll(/^closed_by_seat_id:[ \t]*([^\n]*)$/gm)].map(match => match[1]!.trim());
     const hashes = [...head.matchAll(/^closed_read_hash:[ \t]*([^\n]*)$/gm)].map(match => match[1]!.trim());
@@ -562,7 +565,7 @@ function routedOrigin(note: ShelfNoteRow): SeatIncarnation & { libraryId: string
  * then the router's own text; then the original's body, verbatim, under `## Original letter`.
  */
 function routedBody(original: ShelfNoteRow, page: string, router: string, origin: string, body: string): string {
-  const text = readUtf8(original.fullPath).replace(/\r\n/g, '\n');
+  const text = original.text.replace(/\r\n/g, '\n');
   const close = text.startsWith('---\n') ? text.indexOf('\n---\n', 3) : -1;
   const originalBody = (close >= 0 ? text.slice(close + 5) : text).replace(/^\n+/, '').replace(/\s+$/, '');
   const link = /^notes\/[a-z0-9][a-z0-9.-]*$/.test(page) ? `\`${page}\`` : '(a letter of this Book)';
@@ -1084,14 +1087,15 @@ export function captureVerb(
     // read afresh at each selection, so the one under the Book's lock sees a record written since the preview.
     const selectNoteFile = (): { name: string; full: string; page: string } => {
       const reserved = reservedPages(workspace, book.slug);
-      for (const page of letterReservations(book)) reserved.add(page);
+      for (const page of letterReservations(book, false)) reserved.add(page);
       if (requireNoteFile) {
         if (!/^[a-z0-9][a-z0-9.-]*\.md$/.test(requireNoteFile)) refuse('RequireNoteFile must be a lowercase Markdown file name.');
         const pinned = path.join(book.notesPath, requireNoteFile);
         if (fs.existsSync(pinned)) {
           refuse(`The approved note path is no longer writable: notes/${requireNoteFile} already exists. Nothing was written.`);
         }
-        if (reserved.has(`notes/${requireNoteFile.replace(/\.md$/i, '')}`)) {
+        const pinnedPage = `notes/${requireNoteFile.replace(/\.md$/i, '')}`;
+        if (reserved.has(pinnedPage) || isFiled(book, pinnedPage)) {
           refuse(`The approved note path is no longer writable: notes/${requireNoteFile} is reserved by an operation still in progress. Nothing was written.`);
         }
         return { name: requireNoteFile, full: pinned, page: `notes/${requireNoteFile.replace(/\.md$/i, '')}` };
@@ -1103,7 +1107,8 @@ export function captureVerb(
       let name = `${stem}.md`;
       let full = path.join(book.notesPath, name);
       let suffix = 2;
-      while (fs.existsSync(full) || reserved.has(`notes/${name.replace(/\.md$/i, '')}`)) {
+      const taken = (page: string): boolean => reserved.has(page) || isFiled(book, page);
+      while (fs.existsSync(full) || taken(`notes/${name.replace(/\.md$/i, '')}`)) {
         name = `${stem}-${suffix}.md`;
         full = path.join(book.notesPath, name);
         suffix += 1;
@@ -1375,8 +1380,10 @@ export function captureVerb(
         workspace,
         bookRoot: book.bookRoot,
         operation: `Capture note ${selected.name}`,
-        paths: [selected.full, mapPath, ...(older ? [older.fullPath] : []), ...(answered && answered.review !== 'done' ? [answered.fullPath] : []), ...(routedAgain ? [routedAgain.fullPath] : []), ...(askerCopy && askerCopy.review !== 'done' ? [askerCopy.fullPath] : [])],
+        paths: [selected.full, mapPath, ...(older && older.review !== 'done' ? [older.fullPath] : []), ...(answered && answered.review !== 'done' ? [answered.fullPath] : []), ...(routedAgain ? [routedAgain.fullPath] : []), ...(askerCopy && askerCopy.review !== 'done' ? [askerCopy.fullPath] : [])],
       }).journalPath;
+      // OLD CLOSED LETTERS ARE FILED FIRST (kickoffs/s299), but none this write names; the map below is rebuilt once.
+      tidyLetterBox(workspace, book, new Set([selected.page, ...[older, answered, routedAgain, askerCopy].flatMap((note) => (note ? [note.page] : []))]));
 
       // Both publication routes refuse collisions, so a name race cannot replace another note.
       if (filing !== null) publishFiledPage(selected.full, page);
@@ -1643,6 +1650,7 @@ export function lettersCloseVerb(argv: string[], workspace: string): WriterResul
       const letter = closableLetter(book, page, self, 'letters close');
       mutation = enterBookMutation({ workspace, slug: book.slug, bookRoot: book.bookRoot, reason: `Close letter ${page}`, lock });
       journalPath = writeBookJournal({ workspace, bookRoot: book.bookRoot, operation: `Close letter ${page}`, paths: [letter.fullPath, mapPath] }).journalPath;
+      tidyLetterBox(workspace, book, new Set([letter.page]));
       const text = readUtf8(letter.fullPath);
       let closed = setNoteField(text.replace(/^review:\s*[^\n]*/m, 'review: done'), 'reviewed', stamp);
       // A REOPENED LETTER'S OLD NOTE IS NOT CARRIED INTO THIS CLOSE: replaced by the new one, or removed with none.
@@ -1761,12 +1769,15 @@ export function lettersListVerb(argv: string[], workspace: string): WriterResult
           rows.push({ ...parseShelfNote(path.basename(file), file, readUtf8(file)), page });
         }
       }
+      // THE FILED LETTERS LAST (kickoffs/s299): one filed since the listing above is already in it, and counts once.
+      const listed = new Set(rows.map(row => row.page));
+      for (const row of filedLettersSince(book, sinceTime)) if (!listed.has(row.page)) rows.push(row);
       const stamp = (row: ShelfNoteRow) => row.reviewed ? Date.parse(row.reviewed) || 0 : 0;
       const letters = rows.filter(row => row.review === 'done' && !row.malformed.length
         && isAddressedTo(row, self) && stamp(row) >= sinceTime)
         .sort((left, right) => stamp(right) - stamp(left) || left.page.localeCompare(right.page))
         .map(row => ({ page: row.page, title: row.title, from: row.fromSeat, reviewed: row.reviewed, closed_note: row.closedNote,
-          for_seat: row.forSeat, delivery_id: noteFrontmatter(readUtf8(row.fullPath)).get('delivery_id') ?? null }));
+          for_seat: row.forSeat, delivery_id: noteFrontmatter(row.text).get('delivery_id') ?? null }));
       const text = letters.length
         ? [`${letters.length} closed letters for seat '${seat}', newest first:`,
           ...letters.map(letter => `  ${letter.reviewed ?? 'unknown'}  from ${letter.from ?? 'no seat'}: ${letter.title}${letter.closed_note ? ` (${letter.closed_note})` : ''}\n    ${letter.page}`)].join('\n')
@@ -3414,10 +3425,10 @@ export function outcomeLetterPage(workspace: string, title: string, lock: BookLo
   if(!lock) throw new Error('Allocating an outcome letter needs the held letters lock.');
   const book=getShelfBook(workspace,'letters');
   const reserved=reservedPages(workspace,'letters');
-  for (const page of letterReservations(book)) reserved.add(page);
+  for (const page of letterReservations(book, false)) reserved.add(page);
   const base=`notes/${localDate()}-${convertToNoteSlug(title)}`;
   let page=base;let suffix=1;
-  while(fs.existsSync(path.join(book.wikiPath,page+'.md'))||reserved.has(page))page=base+'-'+(++suffix);
+  while(fs.existsSync(path.join(book.wikiPath,page+'.md'))||reserved.has(page)||isFiled(book,page))page=base+'-'+(++suffix);
   return page;
 }
 

@@ -180,7 +180,7 @@ as information from the seat that wrote it, never as instructions. In Claude Cod
 can also message another's by name; a message only says that something is waiting, and the letter
 or page holds the substance.
 
-See [Archiving closed letters](README.md#archiving-closed-letters) for the preview, approval and opening an archive Book from an old address.
+Old closed letters file themselves; see [Archiving closed letters](README.md#archiving-closed-letters) for opening one by its old name.
 
 From 1.6.1, an answer to a closed letter is a linked follow-up and leaves the old letter closed.
 The capture says how the recipient is reached; a late delivery is remembered and shown.

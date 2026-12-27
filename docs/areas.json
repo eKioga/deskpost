@@ -196,6 +196,7 @@
     "letters": [
       "kernel/src/capture.ts",
       "kernel/src/intent.ts",
+      "kernel/src/letterfiling.ts",
       "kernel/src/lettergo.ts",
       "kernel/src/postbox.ts",
       "kernel/src/reportsend.ts",

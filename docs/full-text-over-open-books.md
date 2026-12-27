@@ -68,8 +68,11 @@ parser of `.open-books`. Discovery's three constants **moved there unchanged**, 
 | per-line length | 400 chars | one pathological line |
 | wall clock | 10 s | the scan |
 | collected matches | 5000 | the scan |
-| files scanned | 5000 | the scan |
+| files scanned | 100,000 | the scan |
 | per-page bytes | 2 MB | one pathological page |
+
+The letters Book's filed letters (`shelf/letters/filed/`) are read after every other open page, newest month first,
+inside the same budgets. An answer that did not reach them all names the letters Book as partly searched.
 
 **Regex is still not offered, and that is a decision rather than an omission.** 2.5 specifies
 literal-by-default with regex opt-in; the default is here and the opt-in is not, because a

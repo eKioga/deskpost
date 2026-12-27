@@ -25,7 +25,7 @@ import * as path from 'node:path';
 import type { PsJsonValue } from './psjson.ts';
 import { parseArguments } from './argv.ts';
 import { argumentTable } from './verbs.ts';
-import { MAX_PAGES_PER_BOOK, newBookManifestForShelfBook } from './manifest.ts';
+import { MAX_PAGES_PER_BOOK, newBookManifestFromPages } from './manifest.ts';
 import { bookManifestStorePath } from './manifeststore.ts';
 import { writeAtomicText } from './fsx.ts';
 import { withBookLocks, enterBookLock, exitBookLock, type BookLock } from './locks.ts';
@@ -212,13 +212,18 @@ function runMoves(options: {
   }
 }
 
-const LETTER_ARCHIVE_DAYS = DEFAULT_TIDY_DAYS;
+/**
+ * A CLOSED LETTER WAITS ONE FULL UTC DAY (PLAN-letters-daily, signed 2026-12-23): it is filed once it was closed before
+ * yesterday began, so after one to two days. Whole days keep the list the same between a preview and its apply. Every
+ * other capture Book, and plain `shelf tidy letters`, keeps DEFAULT_TIDY_DAYS.
+ */
+const LETTER_ARCHIVE_DAYS = 1;
 
 function eligibleLetter(note: ShelfNoteRow, text: string, now: number): boolean {
   if (note.malformed.length || note.review !== 'done' || !note.reviewed) return false;
   const stamp = stampTime(note.reviewed);
   if (stamp === null || new Date(stamp).toISOString().slice(0, 19) !== note.reviewed.slice(0, 19) ||
-      now - stamp <= LETTER_ARCHIVE_DAYS * DAY_MS) return false;
+      stamp >= (Math.floor(now / DAY_MS) - LETTER_ARCHIVE_DAYS) * DAY_MS) return false;
   if (/^Kickoff:\s| handback:/i.test(note.title) ||
       /^# Kickoff: [a-z0-9-]+\r?\nkickoff-envelope: [12]\r?$/im.test(text)) return false;
   // A bare handback needs a Ran line for the complete id, including internal hyphens.
@@ -234,15 +239,48 @@ function eligibleLetter(note: ShelfNoteRow, text: string, now: number): boolean 
   return !suffix || !/\bhandback\b/i.test(suffix);
 }
 
-function inventory(book: ShelfBook): Map<string,string> {
+/** A Book's pages by name, each with its file. It lists folders and reads no page. */
+function pageFiles(book: ShelfBook): Map<string,string> {
   const pages = new Map<string,string>();
   for (const file of listFilesRecursive(book.wikiPath)) {
     if (!/\.md$/i.test(file)) continue;
     const page = path.relative(book.wikiPath,file).split(path.sep).join('/').slice(0,-3);
     if (pages.has(page) || !file.endsWith('.md')) refuse('Ambiguous Markdown path: ' + page);
-    pages.set(page,sha256OfBytes(fs.readFileSync(file)));
+    pages.set(page,file);
   }
   return pages;
+}
+
+function inventory(book: ShelfBook): Map<string,string> {
+  return new Map([...pageFiles(book)].map(([page,file]) => [page,sha256OfBytes(fs.readFileSync(file))]));
+}
+
+/**
+ * The manifest `newBookManifestForShelfBook` gives a capture Book, from one read of each page where that takes three:
+ * page names, titles and text are withheld from it, so it needs the bytes for its digest and the counts the map gave.
+ */
+function letterManifest(book: ShelfBook, pendingCount: number) {
+  const pages = [...pageFiles(book)].map(([page,file]) => ({path:page,text:'',bytes:fs.readFileSync(file)}));
+  return newBookManifestFromPages({slug:book.slug,title:book.title,summary:book.summary,topics:book.topics,isCapture:true,pages,
+    capturePageCount:pages.filter(page=>/^notes\/[^/]+$/.test(page.path)).length,capturePendingCount:pendingCount});
+}
+
+/** The letters Book's page counts once `moves` have left it: its map stays, and a month's map while the month has a letter. */
+function countsAfter(pages: Iterable<string>, moves: LetterAddress[], months: Set<string>) {
+  const remaining = new Set(pages);
+  const source_pages = remaining.size;
+  for (const row of moves) remaining.delete(row.page);
+  for (const month of months) {
+    const prefix = 'reviewed/' + month + '/';
+    remaining.delete(prefix + '_index');
+    if ([...remaining].some(p=>p.startsWith(prefix))) remaining.add(prefix + '_index');
+  }
+  remaining.add('_index');
+  return { source_pages, remaining:remaining.size, shortfall:Math.max(0,remaining.size - MAX_PAGES_PER_BOOK + 1) };
+}
+
+function refuseWithoutRoom(shortfall: number): void {
+  if (shortfall) refuse('Not enough eligible letters. Missing room for ' + shortfall + ' pages.');
 }
 
 function planArchive(workspace: string, book: ShelfBook, now: number) {
@@ -257,7 +295,7 @@ function planArchive(workspace: string, book: ShelfBook, now: number) {
     if (row.delivery) deliveries.add(key);
   };
   const parts = new Map<string, Map<string,string>>();
-  const snapshot: string[] = [];
+  const partPages = new Map<string, string[]>();
   const archiveRoot = path.join(workspace,'shelf','_archive');
   if (fs.existsSync(archiveRoot) && fs.lstatSync(archiveRoot).isSymbolicLink()) refuse('The archive root must not be a link.');
   for (const slug of fs.existsSync(archiveRoot) ? fs.readdirSync(archiveRoot).sort() : []) {
@@ -271,7 +309,7 @@ function planArchive(workspace: string, book: ShelfBook, now: number) {
     const pages = inventory(part);
     if (!pages.has('_book') || !pages.has('_index')) refuse('Missing archive maps in ' + slug);
     parts.set(slug,pages);
-    snapshot.push(sha256OfText(JSON.stringify([slug,readUtf8(record),...pages])));
+    partPages.set(slug,[...pages.keys()]);
   }
   const indexed = new Set<string>();
   for (const row of addresses) {
@@ -285,7 +323,6 @@ function planArchive(workspace: string, book: ShelfBook, now: number) {
   }
   const moves: LetterAddress[] = [];
   const changed = new Set<string>();
-  const remaining = new Set(source.keys());
   const months = new Set<string>();
   for (const [page,sha256] of source) {
     if (/^(?:notes|reviewed)\//.test(page) && !/(^|\/)_index$/.test(page) &&
@@ -316,24 +353,51 @@ function planArchive(workspace: string, book: ShelfBook, now: number) {
       changed.add(slug);
       row.slug = slug;
       moves.push(row);
-      remaining.delete(page);
       break;
     }
   }
-  for (const month of months) {
-    const prefix = 'reviewed/' + month + '/';
-    remaining.delete(prefix + '_index');
-    if ([...remaining].some(p=>p.startsWith(prefix))) remaining.add(prefix + '_index');
-  }
-  remaining.add('_index');
   const projected = [...changed].map(slug => ({ slug, pages:parts.get(slug)!.size,
     maps:[...parts.get(slug)!.keys()].filter(p=>p.endsWith('_index')) }));
   const preview = { schema:1, book:book.bookRoot, operation:'Archive closed letters', days:LETTER_ARCHIVE_DAYS, moves, parts:projected,
-    source_pages:source.size, remaining:remaining.size, shortfall:Math.max(0,remaining.size - MAX_PAGES_PER_BOOK + 1),
+    ...countsAfter(source.keys(),moves,months),
     source_maps:['_index', ...[...months].map(month=>'reviewed/'+month+'/_index')],
     reservations:letterLookupFile(book), shared_library_write:false };
-  const plan_id = sha256OfText(JSON.stringify([workspace,preview,...source,snapshot,addresses]));
-  return {preview:{...preview,plan_id},addresses,months,roots:[book.bookRoot,...[...parts.keys()].map(archivedBookRoot)]};
+  // Only what the run moves and writes to: another letter arriving or closing leaves the id alone.
+  const plan_id = sha256OfText(JSON.stringify([workspace,moves,projected,addresses]));
+  return {preview:{...preview,plan_id},addresses,months,partPages,roots:[book.bookRoot,...[...parts.keys()].map(archivedBookRoot)]};
+}
+
+/**
+ * THE PLAN'S PREMISES, CHECKED AGAIN UNDER THE LOCK, before anything moves. The full plan read every filed letter just
+ * before the lock and is not made again, so a letter waits less for it. A letter with the same bytes is still closed.
+ * Answers the page counts for the pages present now, letters that arrived since the plan included.
+ */
+function confirmArchive(workspace: string, book: ShelfBook, plan: ReturnType<typeof planArchive>) {
+  const {moves,parts} = plan.preview;
+  const stop = (what: string): never => refuse(what + ' since the archive was planned. Nothing was moved. Preview again.');
+  if (JSON.stringify(letterAddresses(book)) !== JSON.stringify(plan.addresses)) stop('The letter address list changed');
+  const reserved = reservedPages(workspace,'letters');
+  const present = pageFiles(book);
+  const moving = new Set(moves.map(row=>row.page)), originals = new Set(moves.map(row=>row.original));
+  for (const row of moves) {
+    const file = present.get(row.page);
+    if (!file || sha256OfBytes(fs.readFileSync(file)) !== row.sha256) stop(row.page + ' changed');
+    if (reserved.has(row.page) || reserved.has(row.original)) stop(row.page + ' was reserved');
+  }
+  for (const page of present.keys())
+    if (!moving.has(page) && originals.has('notes/' + path.posix.basename(page))) stop('Another letter took the name of ' + page);
+  for (const {slug} of parts) {
+    const planned = plan.partPages.get(slug);
+    if (planned === undefined) {
+      if (fs.existsSync(path.dirname(archiveRecordPath(workspace,slug))) || fs.existsSync(path.join(workspace,'shelf',slug)))
+        stop('A Book named ' + slug + ' appeared');
+    } else if (JSON.stringify([...pageFiles(getArchivedShelfBook(workspace,slug)).keys()]) !== JSON.stringify(planned)) {
+      stop('The pages of ' + slug + ' changed');
+    }
+  }
+  const counts = countsAfter(present.keys(),moves,plan.months);
+  refuseWithoutRoom(counts.shortfall);
+  return counts;
 }
 
 type ArchiveRecovery = {
@@ -387,10 +451,10 @@ function archiveLetters(workspace:string, book:ShelfBook, now:number, preflight:
   const plan = planArchive(workspace,book,now);
   if (preflight) return {...plan.preview,confirmation_required:true};
   if (!approved || approved !== plan.preview.plan_id) refuse('Missing approval or changed archive plan. Preview again with --preflight.');
-  if (plan.preview.shortfall) refuse('Not enough eligible letters. Missing room for ' + plan.preview.shortfall + ' pages.');
+  refuseWithoutRoom(plan.preview.shortfall);
   return withBookLocks(workspace,plan.roots,20,locks=>{
-    const {preview,addresses,months} = planArchive(workspace,book,now);
-    if (preview.plan_id !== approved) refuse('The archive plan changed under lock. Preview again.');
+    const {addresses,months} = plan;
+    const preview = {...plan.preview,...confirmArchive(workspace,book,plan)};
     if (!preview.moves.length) return {...preview,status:'nothing to archive'};
     const paths = [letterLookupFile(book), ...preview.source_maps.map(p=>pageFile(book,p))];
     const created:string[] = [];
@@ -454,17 +518,17 @@ function archiveLetters(workspace:string, book:ShelfBook, now:number, preflight:
       for (const row of preview.moves) fs.unlinkSync(pageFile(book,row.page));
       if (process.env['LIBRARY_LETTER_ARCHIVE_FAULT'] === 'after-removal') throw new ArchiveInterrupted('Interrupted after source removal.');
       for (const month of months) updateMonthIndex(book,month);
-      updateShelfNoteIndex(book);
+      const waiting = new Map([[book.slug,updateShelfNoteIndex(book).pendingCount]]);
       for (const part of preview.parts) {
         const target = getArchivedShelfBook(workspace,part.slug);
         for (const map of part.maps) if (map.startsWith('reviewed/')) updateMonthIndex(target,map.split('/')[1]!);
-        updateShelfNoteIndex(target);
-        if (inventory(target).size !== part.pages) refuse('Archive count differs from preview.');
+        waiting.set(part.slug,updateShelfNoteIndex(target).pendingCount);
+        if (pageFiles(target).size !== part.pages) refuse('Archive count differs from preview.');
       }
-      if (inventory(book).size !== preview.remaining) refuse('Active count differs from preview.');
+      if (pageFiles(book).size !== preview.remaining) refuse('Active count differs from preview.');
       for (const mutation of mutations.reverse()) {
         const source = mutation.slug === book.slug ? book : getArchivedShelfBook(workspace,mutation.slug);
-        const result = completeBookMutation(mutation,newBookManifestForShelfBook(source));
+        const result = completeBookMutation(mutation,letterManifest(source,waiting.get(mutation.slug)!));
         if (result.status !== 'committed') refuse(result.summary);
       }
       fs.unlinkSync(pending);

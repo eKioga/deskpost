@@ -96,7 +96,7 @@ answers to, one of two ways: name the Hub to open and the exact Kickoff page the
 read there (for example `projects/deskpost-dev`, page `kickoffs/s292`), or, when the auditor
 cannot reach that Hub, carry the approved Kickoff text whole in the letter with its SHA-256
 (the hash the Run pointer names: UTF-8, LF line endings, no byte-order mark). See the
-[second-reader rule](https://github.com/eKioga/deskpost/blob/v1.7.12/docs/dev-loop-orchestrator.md#the-second-reader).
+[second-reader rule](https://github.com/eKioga/deskpost/blob/v1.7.13/docs/dev-loop-orchestrator.md#the-second-reader).
 The following Claude Code reviewer profile is an optional proven profile: a fresh Claude
 session can read Codex-authored work from a staging folder containing clean review files. As orchestrator, write
 `claude-settings.json` with `{"permissions":{"allow":["Read","Grep","Glob"]}}` and
@@ -127,7 +127,7 @@ Choose gates that catch the unit's defects. Deskpost uses targeted test sections
 working, the pre-commit hook on each clean staged commit, a fresh reader's review of the whole
 diff before the pull request opens, and the pull request's own check before the lander merges.
 Record each commit and its hook result together. Its
-[development loop](https://github.com/eKioga/deskpost/blob/v1.7.12/docs/dev-session-loop.md)
+[development loop](https://github.com/eKioga/deskpost/blob/v1.7.13/docs/dev-session-loop.md)
 shows the full procedure; you need only the extras your project uses, but an adopted extra
 brings its safeguards with it.
 

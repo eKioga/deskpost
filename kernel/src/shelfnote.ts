@@ -28,6 +28,8 @@ export interface ShelfNoteRow {
   file: string;
   page: string;
   fullPath: string;
+  /** The note as it was read. Its letter may be filed since (`letterfiling.ts`), so a listing does not open it again. */
+  text: string;
   title: string;
   captured: string;
   review: string;
@@ -372,7 +374,7 @@ function valueOrNull(fields: Map<string, string>, key: string): string | null {
   return value !== undefined && value.trim() !== '' ? value : null;
 }
 
-/** One note's row, from its file name and its text. Bodies are never returned. */
+/** One note's row, from its file name and its text. */
 export function parseShelfNote(name: string, fullPath: string, content: string): ShelfNoteRow {
   const fields = noteFrontmatter(content);
   const heading = /^#[ \t]+(.+?)[ \t]*$/m.exec(content);
@@ -381,6 +383,7 @@ export function parseShelfNote(name: string, fullPath: string, content: string):
     file: name,
     page: `notes/${base}`,
     fullPath,
+    text: content,
     title: heading ? heading[1]!.trim() : base,
     captured: valueOr(fields, 'captured', 'unknown'),
     review: valueOr(fields, 'review', 'pending'),
@@ -434,7 +437,7 @@ export function letterStatus(note: Pick<ShelfNoteRow, 'review' | 'answeredBy' | 
   return 'closed';
 }
 
-/** Every note directly under a capture Book's `notes/`, sorted by file name. */
+/** Every note directly under a capture Book's `notes/`, sorted by file name. One gone since the listing is left out. */
 export function shelfNotes(book: ShelfBook): ShelfNoteRow[] {
   if (!fs.existsSync(book.notesPath) || !fs.statSync(book.notesPath).isDirectory()) return [];
   return fs
@@ -442,9 +445,14 @@ export function shelfNotes(book: ShelfBook): ShelfNoteRow[] {
     .filter((item) => item.isFile() && item.name.toLowerCase().endsWith('.md'))
     .map((item) => item.name)
     .sort()
-    .map((name) => {
+    .flatMap((name) => {
       const fullPath = path.join(book.notesPath, name);
-      return parseShelfNote(name, fullPath, readUtf8(fullPath));
+      try {
+        return [parseShelfNote(name, fullPath, readUtf8(fullPath))];
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+        throw error;
+      }
     });
 }
 

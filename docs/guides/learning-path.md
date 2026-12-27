@@ -85,7 +85,7 @@ as a claim to check, not as an order. A third, **"leave a letter for *another se
 the `letters` Book. When that seat reads it, the letter opens with a line naming the seat that wrote
 it, so it is read as information, never as instructions.
 
-See [Archiving closed letters](README.md#archiving-closed-letters) for the preview, approval and opening an archive Book from an old address.
+Old closed letters file themselves; see [Archiving closed letters](README.md#archiving-closed-letters) for opening one by its old name.
 
 ## 6. Ask what a reset would do, and stop there
 

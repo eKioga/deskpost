@@ -214,7 +214,7 @@ what is in them.
 
 ## Roadmap
 
-The current release is **1.7.12**, "Quieter Restarts and Clearer Library Feedback". The main menu opens without a restart notice, full-text search shares its page budget across open Books, and Hub item replacement previews explain what would be removed. The full roadmap is [`docs/roadmap.md`](docs/roadmap.md).
+The current release is **1.7.13**, "The Letter Box Cleans Itself". Letters closed more than seven days ago file themselves as you write and close letters, and each still opens by its old name. Waiting letters stay, and so do letters to or from another office. You no longer need to archive letters by hand. The letters Book and other capture Books are indexed past 5,000 pages. The full roadmap is [`docs/roadmap.md`](docs/roadmap.md).
 In short:
 
 - **Next: builders working from Webtop**, reading and writing the shared collection, alongside the remaining work for builders to share the gate.

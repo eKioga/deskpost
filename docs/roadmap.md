@@ -29,7 +29,7 @@ The next milestones are listed below.
 
 ## Next
 
-**1.7.12 is released.** The main menu opens without a restart notice, full-text search shares its page budget across open Books, and Hub item replacement previews explain what would be removed. Next are seats working from Webtop and the remaining work for builders sharing the gate.
+**1.7.13 is released.** Letters closed more than seven days ago file themselves as you write and close letters, and each still opens by its old name. The letters Book and other capture Books are indexed past 5,000 pages. Next are seats working from Webtop and the remaining work for builders sharing the gate.
 
 ### Libraries on more than one computer (plan signed off 2026-10-08)
 
@@ -132,6 +132,15 @@ Set aside on purpose, not planned, until real use calls for them again:
   may see your material.
 
 ## Released
+
+### 1.7.13: The Letter Box Cleans Itself (released 2026-12-26)
+
+- Each time a letter is written or closed, Deskpost sets aside up to 50 letters that were closed more than seven days ago, in a folder beside the letters Book's pages. Nobody runs a command. Waiting letters stay, and so do letters to or from another office.
+- With `letters` open, a filed letter opens by its old name. Answers, a repeat close, Hub pointers and `deskpost letters list --closed` still find it. A search reads filed letters last, newest month first, and says when it did not reach them all.
+- The letters Book, Reports and other capture Books are indexed past 5,000 pages. A search can read up to 100,000 pages within its time limit. A curated Book still holds at most 5,000 pages.
+- Each letter write also removes up to 10 of the letters Book's own undo files that are more than 14 days old.
+- You no longer need `deskpost shelf tidy letters --archive` to make room. If you still use it, a letter can qualify one to two days after it closes instead of 14, and the run holds its lock for a shorter time.
+- Closeout and save accept `updated <page>` for another seat's Hub when a successful write to that page was recorded since the last clean save. They give no permission to write there.
 
 ### 1.7.12: Quieter Restarts and Clearer Library Feedback (released 2026-12-21)
 
